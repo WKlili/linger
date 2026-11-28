@@ -42,6 +42,8 @@ const DEFAULT_R2_KEEP_VERSIONS = 4;
 const REQUIRED_INSTALLER_SUFFIXES = [
   "macos-arm64.dmg",
   "macos-arm64.app.tar.gz",
+  "macos-x64.dmg",
+  "macos-x64.app.tar.gz",
   "windows-x64-setup.exe",
   "linux-x64.tar.gz",
 ];
@@ -642,6 +644,14 @@ const DOWNLOAD_SPECS = [
     description:
       "Signed & notarized Apple Silicon image (macOS 14+). Drag Linger Canary.app to Applications.",
     suffix: "macos-arm64.dmg",
+    primary: true,
+  },
+  {
+    platform: "macOS (Intel)",
+    label: "macOS Intel Installer",
+    description:
+      "Signed & notarized Intel x64 image (macOS 14+). Drag Linger Canary.app to Applications.",
+    suffix: "macos-x64.dmg",
     primary: true,
   },
   {

@@ -1,0 +1,61 @@
+{
+  "platform": "darwin",
+  "arch": "x64",
+  "localmodelsTool": {
+    "version": "0.2.0",
+    "url": "https://releases.heylinger.com/cli/localmodels/0.2.0/darwin-x64.tgz",
+    "mirrors": [
+      "https://registry.npmjs.org/@simplexai/localmodels-darwin-x64/-/localmodels-darwin-x64-0.2.0.tgz",
+      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-darwin-x64/0.2.0/localmodels-darwin-x64-0.2.0.tgz"
+    ],
+    "sha256": "71ce41fa24d732eef08fb73661051becdf65d12acfbca43b131f1af9176f7a26",
+    "bytes": 2189581,
+    "sourceCommit": "2b2e3b266ec72c7258579f3344592817fd67c82c",
+    "manifestSha256": "aee05874b321ca275f1d791c248cbc06e92849314705d91bf375ad7595f93ae8",
+    "pythonRuntime": {
+      "package": "@simplexai/localmodels-python-darwin-x64",
+      "version": "3.12.16-r20261026.h32fd714fca58",
+      "url": "https://releases.heylinger.com/cli/localmodels/python/3.12.16-r20261026.h32fd714fca58/darwin-x64.tgz",
+      "mirrors": [
+        "https://registry.npmjs.org/@simplexai/localmodels-python-darwin-x64/-/localmodels-python-darwin-x64-3.12.16-r20261026.h32fd714fca58.tgz",
+        "https://cdn.npmmirror.com/packages/@simplexai/localmodels-python-darwin-x64/3.12.16-r20261026.h32fd714fca58/localmodels-python-darwin-x64-3.12.16-r20261026.h32fd714fca58.tgz"
+      ],
+      "sha256": "649f04f7ce8a8b6b1bbcbef4412ed39632c1d12ffb50e15d85bf6ff7fbf114ae",
+      "bytes": 11218377,
+      "manifestSha256": "467235a6d44d665bbfdc4b5e52490e4f7b59e267676fa37c4e197648f9289899",
+      "python": "python/bin/python3.12"
+    },
+    "runtimeVersions": {
+      "antigravity": "1.5.20",
+      "claude": "2.1.326",
+      "codex": "0.171.0",
+      "pi": "1.5.2"
+    },
+    "runtimeBaselines": {
+      "antigravity": "1.5.12",
+      "claude": "2.1.282",
+      "codex": "0.166.0",
+      "pi": "1.2.0"
+    }
+  },
+  "nativeSources": [
+    {
+      "target": "darwin-x64",
+      "file": "native/postgres-17.10-pgvector-0.8.6-darwin-x64-1f089fa0ac2ed2037276957c04742064f0be846db86d334c19c3ae680c5d4834.tar.gz",
+      "sha256": "1f089fa0ac2ed2037276957c04742064f0be846db86d334c19c3ae680c5d4834",
+      "bytes": 10603641,
+      "postgresVersion": "17.10",
+      "pgvectorVersion": "0.8.6"
+    }
+  ],
+  "voiceTools": [
+    {
+      "target": "darwin-x64",
+      "file": "native/voice-tools-livekit-1.13.6-ffmpeg-8.1.2-darwin-x64-6f7c84657eb6f0f451233cff12c3d11b818b61a13f50c53d187511b86cf7aaf9.tar.gz",
+      "sha256": "6f7c84657eb6f0f451233cff12c3d11b818b61a13f50c53d187511b86cf7aaf9",
+      "bytes": 45577201,
+      "livekitVersion": "1.13.6",
+      "ffmpegVersion": "8.1.2"
+    }
+  ]
+}
