@@ -110,6 +110,15 @@ export function isAllowedNvidiaDownloadUrl(rawUrl: string): boolean {
   return parsed.pathname.toLowerCase().endsWith(".exe");
 }
 
+const NVIDIA_GPU_NAME_PATTERN = /nvidia|geforce|rtx|gtx|quadro|tesla/i;
+
+/**
+ * Reports whether a graphics adapter display name belongs to an NVIDIA GPU.
+ */
+export function isNvidiaGpuName(name: unknown): boolean {
+  return typeof name === "string" && NVIDIA_GPU_NAME_PATTERN.test(name.trim());
+}
+
 /**
  * Classifies a Windows GPU display name for unified GeForce RTX DCH WHQL
  * direct installation. Enterprise/Workstation (Quadro, RTX PRO, Tesla) and

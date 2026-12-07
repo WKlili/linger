@@ -135,8 +135,11 @@ tool completions and the next call, until a narrative beat or Run stop.
   decides fit, availability, placement, the recommendation and memory; the page
   only orders and labels them, picks the Make room default (including
   external-app cleanup & `Recheck memory` prompts when other apps occupy pool
-  memory or unified memory is constrained), keeps memory in each model row and
-  `Details` rather than a page-level summary, offers a header `Recheck memory`
+  memory or unified memory is constrained, and checking all GPU pools on
+  multi-GPU hosts before opening Make room), keeps memory in each model row and
+  `Details` rather than a page-level summary (showing a compact GPU count on
+  `Details` and grouped GPUs with a scrollable pool list in `AdvancedDialog`
+  only when `host.gpus.length > 1`), offers a header `Recheck memory`
   button (`POST .../local-models`), keeps the per-row `Use` action to switch
   the active local model (rows show only the model's own state; the Agents' model simply offers no `Use`) (returning from BYOK on both direct-Pi and legacy
   Bifrost Daemons) alongside `Start` / `Stop`, enables cross-mode per-agent

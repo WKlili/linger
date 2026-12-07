@@ -9,12 +9,14 @@ import { defineGlobalProperty } from "@/test/global-properties";
 
 import { UpdateDriverDialog } from "./local-model-driver-dialog";
 import type { LocalModel, LocalModelsView } from "./local-models-queries";
+import { selectDriverDialogGpu } from "./local-models-rules";
 
 function makeView(
   overrides: {
     platform?: "windows" | "linux" | "darwin";
     osLabel?: string;
     gpuName?: string;
+    gpus?: NonNullable<LocalModelsView["computer"]["host"]>["gpus"];
     downloadable?: boolean;
   } = {},
 ): LocalModelsView {
@@ -54,7 +56,7 @@ function makeView(
         arch: "x86_64",
         disk_free_bytes: 200_000_000_000,
         engine_label: "PolyStrata",
-        gpus: [
+        gpus: overrides.gpus ?? [
           {
             free_bytes: 7_500_000_000,
             index: 0,
@@ -386,5 +388,137 @@ describe("UpdateDriverDialog", () => {
     fireEvent.keyDown(fedora, { key: "Home" });
     expect(ubuntu).toHaveAttribute("aria-selected", "true");
     expect(ubuntu).toHaveFocus();
+  });
+
+  it("selects the NVIDIA adapter on hybrid iGPU+dGPU hosts and shows N× display while passing a single GPU name", async () => {
+    expect(
+      selectDriverDialogGpu([
+        { name: "Intel(R) UHD Graphics 770" },
+        { name: "NVIDIA GeForce RTX 5060" },
+      ]),
+    ).toEqual({ gpuName: "NVIDIA GeForce RTX 5060", identicalCount: 1 });
+    expect(
+      selectDriverDialogGpu([
+        { name: "NVIDIA GeForce RTX 4090" },
+        { name: "NVIDIA GeForce RTX 4090" },
+        { name: "NVIDIA GeForce RTX 4090" },
+        { name: "NVIDIA GeForce RTX 4090" },
+      ]),
+    ).toEqual({ gpuName: "NVIDIA GeForce RTX 4090", identicalCount: 4 });
+    expect(
+      selectDriverDialogGpu([
+        { name: "NVIDIA GeForce RTX 4090" },
+        { name: "NVIDIA GeForce RTX 3060" },
+      ]),
+    ).toEqual({ gpuName: "NVIDIA GeForce RTX 4090", identicalCount: 1 });
+    expect(selectDriverDialogGpu([{ name: "AMD Radeon RX 7900 XTX" }])).toEqual(
+      { gpuName: "AMD Radeon RX 7900 XTX", identicalCount: 1 },
+    );
+
+    const startInstall = vi.fn(async () => ({ ok: true as const }));
+    const writeText = vi.fn(async () => {});
+    Object.assign(navigator, { clipboard: { writeText } });
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      driverUpdate: {
+        getCapabilities: vi.fn(async () => ({
+          directInstallSupported: true,
+          nvidiaApp: "none",
+          platform: "win32",
+        })),
+        getInstallState: vi.fn(async () => ({ phase: "idle" })),
+        onInstallState: vi.fn(() => () => {}),
+        openGuide: vi.fn(async () => ({ ok: true as const })),
+        openNvidiaApp: vi.fn(async () => ({
+          ok: false as const,
+          reason: "not_installed" as const,
+        })),
+        openOfficialDownload: vi.fn(async () => ({ ok: true as const })),
+        startInstall,
+      },
+    };
+
+    // Hybrid iGPU at index 0 + NVIDIA dGPU at index 1 still unlocks Windows direct install.
+    const hybridView = makeView({
+      gpus: [
+        {
+          free_bytes: 1_000_000_000,
+          index: 0,
+          name: "Intel(R) UHD Graphics 770",
+          total_bytes: 2_000_000_000,
+        },
+        {
+          free_bytes: 7_500_000_000,
+          index: 1,
+          name: "NVIDIA GeForce RTX 5060",
+          total_bytes: 8_589_934_592,
+        },
+      ],
+    });
+    const { unmount } = render(
+      <UpdateDriverDialog
+        isLocalDesktop
+        model={hybridView.models[0]!.model}
+        onClose={vi.fn()}
+        onRecheck={vi.fn()}
+        reason={{
+          detected_cuda: "12.8",
+          driver_version: "572.83",
+          required_cuda: "13.0",
+        }}
+        view={hybridView}
+      />,
+    );
+    expect(screen.getByText("NVIDIA GeForce RTX 5060")).toBeVisible();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install driver update" }),
+    );
+    await waitFor(() =>
+      expect(startInstall).toHaveBeenCalledWith({
+        gpuName: "NVIDIA GeForce RTX 5060",
+        requiredCuda: "13.0",
+        resumeModelId: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+      }),
+    );
+    unmount();
+    startInstall.mockClear();
+
+    // Homogeneous multi-GPU displays "4× NVIDIA GeForce RTX 4090" but passes single name to install/copy.
+    const multiGpuView = makeView({
+      gpus: Array.from({ length: 4 }, (_, index) => ({
+        free_bytes: 22_000_000_000,
+        index,
+        name: "NVIDIA GeForce RTX 4090",
+        total_bytes: 25_769_803_776,
+      })),
+    });
+    render(
+      <UpdateDriverDialog
+        isLocalDesktop
+        model={multiGpuView.models[0]!.model}
+        onClose={vi.fn()}
+        onRecheck={vi.fn()}
+        reason={{
+          detected_cuda: "12.8",
+          driver_version: "572.83",
+          required_cuda: "13.0",
+        }}
+        view={multiGpuView}
+      />,
+    );
+    expect(screen.getByText("4× NVIDIA GeForce RTX 4090")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Copy GPU name" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("NVIDIA GeForce RTX 4090"),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install driver update" }),
+    );
+    await waitFor(() =>
+      expect(startInstall).toHaveBeenCalledWith({
+        gpuName: "NVIDIA GeForce RTX 4090",
+        requiredCuda: "13.0",
+        resumeModelId: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+      }),
+    );
   });
 });

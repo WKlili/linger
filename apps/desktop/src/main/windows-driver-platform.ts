@@ -101,7 +101,17 @@ export function parseWindowsInstallerRunOutput(
 }
 
 /**
- * Probes the first NVIDIA graphics adapter display name on Windows via CIM.
+ * PowerShell snippet that queries active NVIDIA graphics adapters via CIM.
+ * When multiple active NVIDIA adapters exist, enriches VRAM size from 64-bit
+ * `HardwareInformation.qwMemorySize` under the Display Adapters registry class
+ * (falling back to 32-bit `Win32_VideoController.AdapterRAM`, which caps at
+ * ~4 GiB) so heterogeneous >4 GiB cards still order by real VRAM while never
+ * returning stale uninstalled registry entries.
+ */
+export const WINDOWS_NVIDIA_GPU_DETECT_SCRIPT = `${ISOLATE_PS_MODULE_PATH}$active = @(Get-CimInstance -ClassName Win32_VideoController | Where-Object { $_.Name -match 'NVIDIA' }); if ($active.Count -le 1) { $active | Select-Object -First 1 -ExpandProperty Name } else { $regMem = @{}; Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\*' -ErrorAction SilentlyContinue | Where-Object { $_.DriverDesc -match 'NVIDIA' } | ForEach-Object { $raw = $_.'HardwareInformation.qwMemorySize'; $mem = [uint64]0; if ($raw -is [byte[]]) { if ($raw.Length -ge 8) { $mem = [BitConverter]::ToUInt64($raw, 0) } elseif ($raw.Length -ge 4) { $mem = [uint64][BitConverter]::ToUInt32($raw, 0) } } elseif ($null -ne $raw) { try { $mem = [uint64]$raw } catch { $mem = [uint64]0 } }; if (-not $regMem.ContainsKey($_.DriverDesc) -or $mem -gt $regMem[$_.DriverDesc]) { $regMem[$_.DriverDesc] = $mem } }; $active | Sort-Object -Property @{ Expression = { if ($regMem.ContainsKey($_.Name) -and $regMem[$_.Name] -gt 0) { [uint64]$regMem[$_.Name] } elseif ($null -ne $_.AdapterRAM -and $_.AdapterRAM -gt 0) { [uint64]$_.AdapterRAM } else { [uint64]0 } }; Descending = $true } | Select-Object -First 1 -ExpandProperty Name }`;
+
+/**
+ * Probes the primary NVIDIA graphics adapter display name on Windows via CIM.
  * Returns undefined when unavailable or on any command error.
  */
 export async function detectWindowsNvidiaGpuName(): Promise<
@@ -110,10 +120,7 @@ export async function detectWindowsNvidiaGpuName(): Promise<
   try {
     const { stdout } = await runFile(
       windowsPowerShellPath(process.env),
-      [
-        ...BASE_ARGS,
-        `${ISOLATE_PS_MODULE_PATH}Get-CimInstance -ClassName Win32_VideoController | Where-Object { $_.Name -match 'NVIDIA' } | Select-Object -First 1 -ExpandProperty Name`,
-      ],
+      [...BASE_ARGS, WINDOWS_NVIDIA_GPU_DETECT_SCRIPT],
       {
         env: windowsPowerShellEnv(process.env),
         timeout: 10_000,

@@ -268,7 +268,27 @@ if (args.includes("--prefetch-bifrost")) {
       LINGER_SYSTEM_HTTPS_PROXY: process.env.LINGER_SYSTEM_HTTPS_PROXY,
     }),
   );
-  const hardware = { totalMemoryBytes: 64 * 1024 ** 3, diskFreeBytes: 200 * 1024 ** 3, gpus: [{ name: "RTX 4090" }] };
+  const multiGpuFallback = fs.existsSync(path.join(target, "multi-gpu-fallback"));
+  const hardware = multiGpuFallback
+    ? {
+        totalMemoryBytes: 64 * 1024 ** 3,
+        diskFreeBytes: 200 * 1024 ** 3,
+        gpus: [
+          {
+            index: 0,
+            name: "Intel(R) UHD Graphics 770",
+            totalMemoryBytes: 2 * 1024 ** 3,
+            freeMemoryBytes: 2 * 1024 ** 3,
+          },
+          {
+            index: 1,
+            name: "NVIDIA GeForce RTX 4090",
+            totalMemoryBytes: 24 * 1024 ** 3,
+            freeMemoryBytes: 22 * 1024 ** 3,
+          },
+        ],
+      }
+    : { totalMemoryBytes: 64 * 1024 ** 3, diskFreeBytes: 200 * 1024 ** 3, gpus: [{ name: "RTX 4090" }] };
   const eligible = !fs.existsSync(path.join(target, "small-computer"));
   const modelFile = path.join(target, "inspect-model");
   const modelName = fs.existsSync(path.join(target, "unnamed-model"))
@@ -3089,6 +3109,23 @@ describe("LocalServerModule", () => {
     const serialized = JSON.stringify(f.module.status());
     expect(serialized).not.toContain("invalid-vendor-prose");
     expect(serialized).not.toContain("AMD Radeon RX 7800 XT");
+  });
+
+  it("picks the discrete NVIDIA GPU over an iGPU at index 0 when selectedGpuIndex is omitted", async () => {
+    const f = fixture({ checkout: "/src" }, {}, (home) => {
+      mkdirSync(home, { recursive: true });
+      writeFileSync(path.join(home, "multi-gpu-fallback"), "");
+    });
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({
+        state: "checked",
+        gpu: "NVIDIA GeForce RTX 4090",
+        gpuTotalMemoryBytes: 24 * 1024 ** 3,
+        gpuFreeMemoryBytes: 22 * 1024 ** 3,
+      }),
+    );
   });
 
   it("holds a local model that needs free memory until a check finds it", async () => {

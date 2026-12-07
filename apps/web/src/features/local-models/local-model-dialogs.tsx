@@ -77,7 +77,8 @@ export function MakeRoomDialog({
 }) {
   const t = useT();
   const name = modelBaseName(entry.model);
-  const roomFreeNow = check.freeBytes >= check.needBytes;
+  const roomFreeNow =
+    check.roomFreeNow === true || check.freeBytes >= check.needBytes;
   const unloadIds = roomFreeNow ? [] : makeRoomSelection(check);
   const enough = roomFreeNow || makesRoom(check, new Set(unloadIds));
   const unloading = check.loaded.filter((item) =>
@@ -103,9 +104,7 @@ export function MakeRoomDialog({
     !enough &&
     Boolean(onForceLoad) &&
     (check.canForce === true ||
-      entry.model.error?.can_force === true ||
       (check.canForce !== false &&
-        entry.model.error?.can_force !== false &&
         entry.model.minimum_memory_bytes !== undefined &&
         unifiedFitsHardware));
 

@@ -5,6 +5,7 @@ import { sleep } from "@linger/service-kit";
 import { isLocalModelId } from "@linger/service-kit/local-model-id";
 import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
 import { isLibraryModel, pickBestFittingSetupModel } from "./setup-models.js";
+import { selectFallbackGpu } from "./setup-plan.js";
 
 import {
   atomicPrivate,
@@ -141,8 +142,15 @@ interface ObservedFailedLibraryModel extends ObservedLibraryModel {
   errorGpuMemory?: GpuMemoryShortfall;
 }
 
+interface ObservedLibraryGpu {
+  index: number;
+  name: string;
+  totalMemoryBytes?: number;
+  freeMemoryBytes?: number;
+}
+
 interface ObservedLibraryHost {
-  gpus: { index: number; name: string }[];
+  gpus: ObservedLibraryGpu[];
 }
 
 interface ObservedLibraryState {
@@ -438,18 +446,33 @@ function observeLibraryStatus(
     parsed.host && typeof parsed.host === "object"
       ? (parsed.host as { gpus?: unknown })
       : undefined;
-  const gpus: { index: number; name: string }[] = Array.isArray(rawHost?.gpus)
+  const gpus: ObservedLibraryGpu[] = Array.isArray(rawHost?.gpus)
     ? rawHost.gpus.flatMap((entry) => {
         if (!entry || typeof entry !== "object") return [];
-        const gpu = entry as { index?: unknown; name?: unknown };
+        const gpu = entry as {
+          index?: unknown;
+          name?: unknown;
+          total_bytes?: unknown;
+          free_bytes?: unknown;
+        };
         if (
           typeof gpu.index === "number" &&
           Number.isSafeInteger(gpu.index) &&
           gpu.index >= 0 &&
           typeof gpu.name === "string" &&
           gpu.name.trim()
-        )
-          return [{ index: gpu.index, name: gpu.name.trim() }];
+        ) {
+          const totalMemoryBytes = nonNegativeInt(gpu.total_bytes);
+          const freeMemoryBytes = nonNegativeInt(gpu.free_bytes);
+          return [
+            {
+              index: gpu.index,
+              name: gpu.name.trim(),
+              ...(totalMemoryBytes > 0 ? { totalMemoryBytes } : {}),
+              ...(freeMemoryBytes > 0 ? { freeMemoryBytes } : {}),
+            },
+          ];
+        }
         return [];
       })
     : [];
@@ -578,8 +601,11 @@ function buildPlanFromLibrary(
   } else if (picked.pool === "system") {
     gpuName = "CPU";
   } else if (library.host.gpus.length > 0 && picked.pool !== "unified") {
-    gpuIndex = library.host.gpus[0]!.index;
-    gpuName = library.host.gpus[0]!.name;
+    const fallbackGpu = selectFallbackGpu(library.host.gpus);
+    if (fallbackGpu) {
+      gpuIndex = fallbackGpu.index;
+      gpuName = fallbackGpu.name;
+    }
   }
 
   const warnings = picked.license ? [`${picked.id}: ${picked.license}`] : [];

@@ -7,6 +7,7 @@ import {
   classifyWindowsNvidiaGpu,
   compareDriverVersions,
   isAllowedNvidiaDownloadUrl,
+  isNvidiaGpuName,
   linuxNvidiaDriverCommand,
   minNvidiaDriverForCuda,
 } from "./nvidia-driver.js";
@@ -108,5 +109,19 @@ describe("nvidia-driver helpers", () => {
     expect(compareDriverVersions("580.00", "580")).toBe(0);
     expect(compareDriverVersions("572.83", "580")).toBeLessThan(0);
     expect(compareDriverVersions("580.12", "580.2")).toBeGreaterThan(0);
+  });
+
+  it("identifies NVIDIA GPU display names across GeForce, Quadro, Tesla, and data-center cards", () => {
+    expect(isNvidiaGpuName("NVIDIA GeForce RTX 4090")).toBe(true);
+    expect(isNvidiaGpuName("GeForce GTX 1080 Ti")).toBe(true);
+    expect(isNvidiaGpuName("Quadro RTX 6000")).toBe(true);
+    expect(isNvidiaGpuName("Tesla V100-SXM2-32GB")).toBe(true);
+    expect(isNvidiaGpuName("  NVIDIA H100 80GB HBM3  ")).toBe(true);
+    expect(isNvidiaGpuName("Intel(R) UHD Graphics 770")).toBe(false);
+    expect(isNvidiaGpuName("AMD Radeon RX 7900 XTX")).toBe(false);
+    expect(isNvidiaGpuName("")).toBe(false);
+    expect(isNvidiaGpuName(undefined)).toBe(false);
+    expect(isNvidiaGpuName(null)).toBe(false);
+    expect(isNvidiaGpuName(4090)).toBe(false);
   });
 });

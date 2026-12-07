@@ -37,6 +37,7 @@ import {
   contextLabel,
   contextThousands,
   formatGigabytes,
+  groupHostGpus,
   hasMemoryFitShortfall,
   isModelOnComputer,
   isStandbyNoRoomModel,
@@ -440,10 +441,12 @@ export function ModelFacts({
 
 function PoolBar({
   colorOf,
+  compact = false,
   pool,
   view,
 }: {
   colorOf: (holderId: string) => string;
+  compact?: boolean;
   pool: LocalModelPool;
   view: LocalModelsView;
 }) {
@@ -456,8 +459,13 @@ function PoolBar({
   const width = (bytes: number) =>
     `${pool.total_bytes ? Math.min(100, (bytes / pool.total_bytes) * 100) : 0}%`;
   return (
-    <div className="flex min-h-10 items-center gap-3 py-2 text-sm">
-      <span className="w-28 shrink-0 text-xs font-medium text-muted-foreground">
+    <div
+      className={cn(
+        "flex min-w-0 items-center gap-3 text-sm",
+        compact ? "min-h-8 py-1.5" : "min-h-10 py-2",
+      )}
+    >
+      <span className="w-28 shrink-0 truncate text-xs font-medium text-muted-foreground">
         {pool.kind === "gpu"
           ? t(m.gpuIndex, { index: String(pool.gpu_index) })
           : label}
@@ -544,6 +552,13 @@ export function AdvancedDialog({
       ? componentColor
       : segmentColors[index % segmentColors.length]!;
   };
+  const compactPools = view.pools.length > 4;
+  const gpuGroups =
+    host && host.gpus.length > 1 ? groupHostGpus(host.gpus) : [];
+  const totalGpuBytes = gpuGroups.reduce(
+    (sum, group) => sum + group.totalBytes,
+    0,
+  );
 
   return (
     <ModalDialog
@@ -558,10 +573,16 @@ export function AdvancedDialog({
             <h3 className="mb-2 text-xs font-medium text-muted-foreground">
               {t(m.factMemory)}
             </h3>
-            <div className="divide-y divide-border/50 rounded-2xl bg-muted/35 px-3.5">
+            <div
+              className={cn(
+                "divide-y divide-border/50 rounded-2xl bg-muted/35 px-3.5",
+                compactPools && "max-h-60 overflow-y-auto",
+              )}
+            >
               {view.pools.map((pool) => (
                 <PoolBar
                   colorOf={colorOf}
+                  compact={compactPools}
                   key={pool.id}
                   pool={pool}
                   view={view}
@@ -618,14 +639,71 @@ export function AdvancedDialog({
               <Fact bordered={Boolean(host.os_label)} label={t(m.factMemory)}>
                 {formatGigabytes(host.ram_total_bytes, t)}
               </Fact>
-              {host.gpus.map((gpu) => (
-                <Fact
-                  key={gpu.index}
-                  label={t(m.gpuIndex, { index: String(gpu.index) })}
-                >
-                  {gpu.name} · {formatGigabytes(gpu.total_bytes, t)}
+              {host.gpus.length > 1 ? (
+                <Fact className="items-start" label={t(m.factGpus)}>
+                  {gpuGroups.length === 1 ? (
+                    <>
+                      <span className="block">
+                        {t(m.gpuCountNamed, {
+                          count: gpuGroups[0]!.count,
+                          name: gpuGroups[0]!.name,
+                        })}
+                      </span>
+                      {gpuGroups[0]!.eachBytes > 0 ? (
+                        <span className="mt-0.5 block text-xs text-muted-foreground">
+                          {t(m.gpuMemoryEachTotal, {
+                            each: formatGigabytes(gpuGroups[0]!.eachBytes, t),
+                            total: formatGigabytes(gpuGroups[0]!.totalBytes, t),
+                          })}
+                        </span>
+                      ) : null}
+                    </>
+                  ) : (
+                    <>
+                      <span className="block space-y-1">
+                        {gpuGroups.map((group) => (
+                          <span
+                            className="block"
+                            key={`${group.name}:${group.eachBytes}`}
+                          >
+                            {group.count > 1
+                              ? group.eachBytes > 0
+                                ? t(m.gpuGroupEach, {
+                                    count: group.count,
+                                    each: formatGigabytes(group.eachBytes, t),
+                                    name: group.name,
+                                  })
+                                : t(m.gpuCountNamed, {
+                                    count: group.count,
+                                    name: group.name,
+                                  })
+                              : group.eachBytes > 0
+                                ? `${group.name} · ${formatGigabytes(group.eachBytes, t)}`
+                                : group.name}
+                          </span>
+                        ))}
+                      </span>
+                      {totalGpuBytes > 0 ? (
+                        <span className="mt-1 block text-xs text-muted-foreground">
+                          {t(m.gpuGroupTotalSummary, {
+                            count: host.gpus.length,
+                            total: formatGigabytes(totalGpuBytes, t),
+                          })}
+                        </span>
+                      ) : null}
+                    </>
+                  )}
                 </Fact>
-              ))}
+              ) : (
+                host.gpus.map((gpu) => (
+                  <Fact
+                    key={gpu.index}
+                    label={t(m.gpuIndex, { index: String(gpu.index) })}
+                  >
+                    {gpu.name} · {formatGigabytes(gpu.total_bytes, t)}
+                  </Fact>
+                ))
+              )}
               <Fact label={t(m.factFreeDisk)}>
                 {formatGigabytes(host.disk_free_bytes, t)}
               </Fact>

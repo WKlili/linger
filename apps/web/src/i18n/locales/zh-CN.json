@@ -1307,6 +1307,14 @@
     "poolUnified": "统一内存",
     "gpuIndex": "GPU {index}",
     "gpuIndexNamed": "GPU {index} · {name}",
+    "gpuCount": {
+      "other": "{count} 张 GPU"
+    },
+    "gpuCountNamed": "{count}× {name}",
+    "gpuMemoryEachTotal": "每张 {each} · 共 {total}",
+    "gpuGroupEach": "{count}× {name} · 每张 {each}",
+    "gpuGroupTotalSummary": "{count} 张 GPU · 共 {total}",
+    "factGpus": "显卡",
     "placeSystem": "系统内存",
     "placeMemory": "统一内存",
     "contextTokens": "{tokens} tokens",

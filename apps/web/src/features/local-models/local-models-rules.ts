@@ -1,4 +1,5 @@
 import { isInkling2MiniModelId } from "@linger/service-kit/featured-models";
+import { isNvidiaGpuName } from "@linger/service-kit/nvidia-driver";
 
 import type { Translate } from "@/i18n/language";
 
@@ -551,6 +552,78 @@ export function poolLabel(
     : t(m.gpuIndex, { index: gpuIndex(pool) });
 }
 
+export interface HostGpuGroup {
+  readonly count: number;
+  readonly eachBytes: number;
+  readonly name: string;
+  readonly totalBytes: number;
+}
+
+export interface DriverDialogGpuSelection {
+  /** Single GPU name used for driver classification, install lookup, and clipboard copy. */
+  readonly gpuName?: string;
+  /** Count of identical NVIDIA GPUs when >1 share `gpuName`. */
+  readonly identicalCount: number;
+}
+
+/**
+ * Picks the NVIDIA GPU to display and classify in UpdateDriverDialog so hybrid
+ * iGPU + dGPU systems never inspect an integrated Intel/AMD adapter at index 0.
+ */
+export function selectDriverDialogGpu(
+  gpus: readonly { readonly name: string }[] | undefined,
+): DriverDialogGpuSelection {
+  if (!gpus?.length) return { identicalCount: 0 };
+  const nvidiaGpus = gpus.filter((gpu) => isNvidiaGpuName(gpu.name));
+  const primary = nvidiaGpus[0] ?? gpus[0];
+  const gpuName = primary?.name.trim() || undefined;
+  if (!gpuName) return { identicalCount: 0 };
+  const identicalCount =
+    nvidiaGpus.length > 1 &&
+    nvidiaGpus.every((gpu) => gpu.name.trim() === gpuName)
+      ? nvidiaGpus.length
+      : 1;
+  return { gpuName, identicalCount };
+}
+
+/**
+ * Groups identical host GPUs (same trimmed name and total capacity) in
+ * first-seen order so multi-GPU hardware summaries stay compact.
+ */
+export function groupHostGpus(
+  gpus: readonly Pick<
+    NonNullable<LocalModelsView["computer"]["host"]>["gpus"][number],
+    "name" | "total_bytes"
+  >[],
+): HostGpuGroup[] {
+  const groups: {
+    count: number;
+    eachBytes: number;
+    name: string;
+    totalBytes: number;
+  }[] = [];
+  const byKey = new Map<string, (typeof groups)[number]>();
+  for (const gpu of gpus) {
+    const name = gpu.name.trim() || gpu.name;
+    const key = `${name}\0${gpu.total_bytes}`;
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.count += 1;
+      existing.totalBytes += gpu.total_bytes;
+    } else {
+      const created = {
+        count: 1,
+        eachBytes: gpu.total_bytes,
+        name,
+        totalBytes: gpu.total_bytes,
+      };
+      byKey.set(key, created);
+      groups.push(created);
+    }
+  }
+  return groups;
+}
+
 /** A GPU's number as the Computer reports it, never grouped like a count. */
 function gpuIndex(pool: LocalModelPool) {
   return String(pool.gpu_index);
@@ -809,28 +882,27 @@ export interface LoadCheck {
    * models in another state, by holder.
    */
   kept: LocalModelPool["holders"];
+  /** True when `loadCheck` cleared on recheck (including multi-GPU `fits_now`). */
+  roomFreeNow?: boolean;
   shortfallBytes?: number;
 }
 
-/**
- * Why a model cannot load now, or `null` when its pool reports room for at
- * least its lowest elastic posture rung (`minimum_memory_bytes ?? memory_bytes`).
- */
-export function loadCheck(
-  view: LocalModelsView,
+function buildLoadCheck(
+  entries: readonly ModelEntry[],
   model: LocalModel,
-): LoadCheck | null {
-  const pool = poolOf(view, model.pool);
-  const needBytes = requiredLoadBytes(model);
-  if (!pool || poolFreeBytes(pool) >= needBytes) return null;
-  const loaded = modelEntries(view).filter(
+  pool: LocalModelPool,
+  needBytes: number,
+): LoadCheck {
+  const loaded = entries.filter(
     (entry) =>
       entry.status === "loaded" &&
       entry.model.pool === pool.id &&
       entry.model.id !== model.id,
   );
+  const errorMatchesPool =
+    model.error?.pool === undefined || model.error.pool === pool.id;
   return {
-    ...(model.error?.can_force !== undefined
+    ...(errorMatchesPool && model.error?.can_force !== undefined
       ? { canForce: model.error.can_force }
       : {}),
     freeBytes: poolFreeBytes(pool),
@@ -840,10 +912,118 @@ export function loadCheck(
     loaded,
     needBytes,
     pool,
-    ...(model.error?.shortfall_bytes !== undefined
+    ...(errorMatchesPool && model.error?.shortfall_bytes !== undefined
       ? { shortfallBytes: model.error.shortfall_bytes }
       : {}),
   };
+}
+
+/**
+ * The pool that accepts a load when Make room is not needed: `model.pool` when
+ * it already fits (or on single-GPU and non-GPU pools), otherwise the GPU pool
+ * with the most free memory on a multi-GPU host.
+ */
+export function resolveLoadPool(
+  view: LocalModelsView,
+  model: LocalModel,
+): LocalModelPool | undefined {
+  const pool = poolOf(view, model.pool);
+  if (!pool) return undefined;
+  const gpuPools = view.pools.filter((candidate) => candidate.kind === "gpu");
+  if (model.state === "loaded" || pool.kind !== "gpu" || gpuPools.length <= 1) {
+    return pool;
+  }
+  const needBytes = requiredLoadBytes(model);
+  if (poolFreeBytes(pool) >= needBytes) return pool;
+  let best = pool;
+  let bestFree = poolFreeBytes(pool);
+  for (const candidate of gpuPools) {
+    const free = poolFreeBytes(candidate);
+    if (free > bestFree) {
+      best = candidate;
+      bestFree = free;
+    }
+  }
+  return best;
+}
+
+/**
+ * Ready-to-load fallback for an already-open MakeRoomDialog once `loadCheck`
+ * clears after a memory recheck. Sums free GPU pool memory when a multi-GPU
+ * model fits across cards while no single GPU alone holds `needBytes`.
+ */
+export function readyLoadCheck(
+  view: LocalModelsView,
+  model: LocalModel,
+): LoadCheck | null {
+  const pool = resolveLoadPool(view, model);
+  if (!pool) return null;
+  const needBytes = requiredLoadBytes(model);
+  const singleFreeBytes = poolFreeBytes(pool);
+  const freeBytes =
+    singleFreeBytes < needBytes && pool.kind === "gpu"
+      ? view.pools
+          .filter((candidate) => candidate.kind === "gpu")
+          .reduce((sum, candidate) => sum + poolFreeBytes(candidate), 0)
+      : singleFreeBytes;
+  return {
+    freeBytes,
+    kept: [],
+    loaded: [],
+    needBytes,
+    pool,
+    roomFreeNow: true,
+  };
+}
+
+/**
+ * Why a model cannot load now, or `null` when room is available for at least
+ * its lowest elastic posture rung (`minimum_memory_bytes ?? memory_bytes`).
+ * On multi-GPU hosts, an unloaded GPU model checks all GPU pools before asking
+ * the owner to make room, and chooses the best reclaimable GPU pool when none
+ * is currently free.
+ */
+export function loadCheck(
+  view: LocalModelsView,
+  model: LocalModel,
+): LoadCheck | null {
+  const pool = poolOf(view, model.pool);
+  const needBytes = requiredLoadBytes(model);
+  if (!pool) return null;
+  const gpuPools = view.pools.filter((candidate) => candidate.kind === "gpu");
+  if (model.state === "loaded" || pool.kind !== "gpu" || gpuPools.length <= 1) {
+    if (poolFreeBytes(pool) >= needBytes) return null;
+    return buildLoadCheck(modelEntries(view), model, pool, needBytes);
+  }
+  if (
+    model.fits_now === true ||
+    poolFreeBytes(pool) >= needBytes ||
+    gpuPools.some((candidate) => poolFreeBytes(candidate) >= needBytes)
+  ) {
+    return null;
+  }
+  const entries = modelEntries(view);
+  const candidates = gpuPools.map((candidate) => {
+    const check = buildLoadCheck(entries, model, candidate, needBytes);
+    const canReclaim =
+      check.loaded.length > 0 &&
+      check.freeBytes + freedBytes(check.loaded) >= needBytes;
+    const fitsTotal = candidate.total_bytes >= needBytes;
+    return {
+      canReclaim,
+      check,
+      fitsTotal,
+      isReportedPool: candidate.id === pool.id,
+    };
+  });
+  candidates.sort(
+    (left, right) =>
+      Number(right.canReclaim) - Number(left.canReclaim) ||
+      Number(right.fitsTotal) - Number(left.fitsTotal) ||
+      right.check.freeBytes - left.check.freeBytes ||
+      Number(right.isReportedPool) - Number(left.isReportedPool),
+  );
+  return candidates[0]?.check ?? null;
 }
 
 /** Memory freed by unloading these models. */

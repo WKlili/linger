@@ -66,7 +66,12 @@ interface FakeModelRow {
 
 function libraryStatusOutput(
   models: FakeModelRow[],
-  gpus: { index: number; name: string }[] = [{ index: 0, name: "RTX 4090" }],
+  gpus: {
+    index: number;
+    name: string;
+    total_bytes?: number;
+    free_bytes?: number;
+  }[] = [{ index: 0, name: "RTX 4090" }],
 ) {
   return JSON.stringify({
     schema: "localmodels.library-status/v1",
@@ -1346,4 +1351,73 @@ test("prepareLocalModels emits a runtime stage running event before invoking loc
   );
   expect(outcome).toBeUndefined();
   expect(sawRunningBeforePrepare).toBe(true);
+});
+
+test("prepareLocalModels selects the best free NVIDIA GPU when pool has no explicit GPU index", async () => {
+  const f = await fixture([
+    {
+      id: MODEL_ID,
+      state: "absent",
+      pool: "",
+      recommended: true,
+      fits_now: true,
+    },
+  ]);
+  const multiGpuCall = vi.fn(async (_executable: string, args: string[]) => {
+    if (args[1] === "setup-inspect") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "linger.localmodels-setup-inspect/v1",
+          ok: true,
+          library: JSON.parse(
+            libraryStatusOutput(
+              [
+                {
+                  id: MODEL_ID,
+                  state: "absent",
+                  pool: "",
+                  recommended: true,
+                  fits_now: true,
+                },
+              ],
+              [
+                {
+                  index: 0,
+                  name: "Intel(R) UHD Graphics 770",
+                  total_bytes: 2_000_000_000,
+                  free_bytes: 2_000_000_000,
+                },
+                {
+                  index: 1,
+                  name: "NVIDIA GeForce RTX 4090",
+                  total_bytes: 24_000_000_000,
+                  free_bytes: 2_000_000_000,
+                },
+                {
+                  index: 2,
+                  name: "NVIDIA GeForce RTX 4090",
+                  total_bytes: 24_000_000_000,
+                  free_bytes: 23_000_000_000,
+                },
+              ],
+            ),
+          ),
+        }),
+        stderr: "",
+      };
+    }
+    return { code: 1, stdout: "", stderr: "unexpected command" };
+  });
+
+  const outcome = await prepareLocalModels(f.instance, f.options, {
+    runLocalModelsDaemon: multiGpuCall,
+  });
+  expect(
+    (outcome?.details as { localModelsPlan: LocalModelsPlanSummary })
+      .localModelsPlan,
+  ).toMatchObject({
+    gpuIndex: 2,
+    gpuName: "NVIDIA GeForce RTX 4090",
+  });
 });

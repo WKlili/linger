@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   WINDOWS_DRIVER_INSTALLER_SCRIPT,
+  WINDOWS_NVIDIA_GPU_DETECT_SCRIPT,
   parseAuthenticodeOutput,
   parseWindowsInstallerRunOutput,
 } from "./windows-driver-platform.js";
@@ -148,5 +149,40 @@ describe("WINDOWS_DRIVER_INSTALLER_SCRIPT", () => {
     expect(WINDOWS_DRIVER_INSTALLER_SCRIPT.indexOf(resetSnippet)).toBeLessThan(
       WINDOWS_DRIVER_INSTALLER_SCRIPT.indexOf("ConvertTo-Json"),
     );
+  });
+});
+
+describe("WINDOWS_NVIDIA_GPU_DETECT_SCRIPT", () => {
+  it("isolates PSModulePath, fast-paths single NVIDIA adapters, and sorts multi-GPU adapters by 64-bit qwMemorySize with AdapterRAM fallback", () => {
+    const resetSnippet =
+      "$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules'); ";
+    expect(WINDOWS_NVIDIA_GPU_DETECT_SCRIPT.startsWith(resetSnippet)).toBe(
+      true,
+    );
+    expect(WINDOWS_NVIDIA_GPU_DETECT_SCRIPT).toContain(
+      "Get-CimInstance -ClassName Win32_VideoController | Where-Object { $_.Name -match 'NVIDIA' }",
+    );
+    expect(WINDOWS_NVIDIA_GPU_DETECT_SCRIPT).toContain(
+      "if ($active.Count -le 1)",
+    );
+    expect(WINDOWS_NVIDIA_GPU_DETECT_SCRIPT).toContain(
+      "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\*",
+    );
+    expect(WINDOWS_NVIDIA_GPU_DETECT_SCRIPT).toContain(
+      "HardwareInformation.qwMemorySize",
+    );
+    expect(WINDOWS_NVIDIA_GPU_DETECT_SCRIPT).toContain(
+      "[BitConverter]::ToUInt64($raw, 0)",
+    );
+    expect(WINDOWS_NVIDIA_GPU_DETECT_SCRIPT).toContain(
+      "[BitConverter]::ToUInt32($raw, 0)",
+    );
+    expect(WINDOWS_NVIDIA_GPU_DETECT_SCRIPT).toContain("$_.AdapterRAM");
+    const sortIndex = WINDOWS_NVIDIA_GPU_DETECT_SCRIPT.indexOf("Sort-Object");
+    const selectIndex = WINDOWS_NVIDIA_GPU_DETECT_SCRIPT.lastIndexOf(
+      "Select-Object -First 1 -ExpandProperty Name",
+    );
+    expect(sortIndex).toBeGreaterThan(-1);
+    expect(selectIndex).toBeGreaterThan(sortIndex);
   });
 });

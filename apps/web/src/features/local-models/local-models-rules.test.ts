@@ -21,6 +21,7 @@ import {
   downloadStopped,
   featuredInklingEntry,
   formatGigabytes,
+  groupHostGpus,
   hasMemoryFitShortfall,
   hostBlocker,
   isActiveOnComputer,
@@ -40,6 +41,8 @@ import {
   poolLabel,
   poolOtherBytes,
   poolUnaccountedBytes,
+  readyLoadCheck,
+  resolveLoadPool,
   safeModelSourceUrl,
 } from "./local-models-rules";
 import {
@@ -1771,5 +1774,194 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     expect(
       installedSections.market.map((g) => g.defaultEntry.model.id),
     ).toEqual(["gemma3-4b:Q4_K_M"]);
+  });
+});
+
+describe("multi-GPU loadCheck, resolveLoadPool, and groupHostGpus", () => {
+  it("skips MakeRoomDialog when another GPU pool has enough free VRAM or fits_now is true", () => {
+    const idleModel = localModel({
+      id: "gemma3-27b:Q4_K_M",
+      memory_bytes: gb(16),
+      name: "Gemma 3 27B",
+      pool: "gpu:0",
+      state: "idle",
+    });
+    const busyGpu0 = { ...gpuPool(0, 24), used_bytes: gb(22) };
+    const freeGpu1 = gpuPool(1, 24);
+    const view = labView({
+      models: [modelView(idleModel)],
+      pools: [busyGpu0, freeGpu1, memoryPool("system", 128)],
+    });
+
+    expect(loadCheck(view, idleModel)).toBeNull();
+    expect(resolveLoadPool(view, idleModel)?.id).toBe("gpu:1");
+
+    // Backend fits_now=true also skips MakeRoomDialog on multi-GPU hosts.
+    const fitsNowModel = localModel({
+      fits_now: true,
+      id: "split-model:Q4_K_M",
+      memory_bytes: gb(30),
+      name: "Split Model",
+      pool: "gpu:0",
+      state: "idle",
+    });
+    const bothPartiallyFree = labView({
+      models: [modelView(fitsNowModel)],
+      pools: [
+        { ...gpuPool(0, 24), used_bytes: gb(4) },
+        { ...gpuPool(1, 24), used_bytes: gb(4) },
+      ],
+    });
+    expect(loadCheck(bothPartiallyFree, fitsNowModel)).toBeNull();
+    expect(readyLoadCheck(bothPartiallyFree, fitsNowModel)).toMatchObject({
+      freeBytes: gb(40),
+      needBytes: gb(30),
+      pool: { id: "gpu:0" },
+      roomFreeNow: true,
+    });
+  });
+
+  it("picks the best reclaimable GPU pool when all GPUs are busy", () => {
+    const target = localModel({
+      error: {
+        can_force: true,
+        code: "LOAD_NO_ROOM",
+        pool: "gpu:0",
+        shortfall_bytes: gb(10),
+      },
+      id: "target-14b:Q4_K_M",
+      memory_bytes: gb(12),
+      name: "Target 14B",
+      pool: "gpu:0",
+      state: "failed",
+    });
+    const loadedOnGpu1 = localModel({
+      id: "other-14b:Q4_K_M",
+      memory_bytes: gb(16),
+      name: "Other 14B",
+      pool: "gpu:1",
+      state: "loaded",
+    });
+    // GPU 0 is held by external apps (not reclaimable); GPU 1 holds a loaded model we can unload.
+    const externalGpu0 = { ...gpuPool(0, 24), used_bytes: gb(22) };
+    const reclaimableGpu1 = gpuPool(1, 24, [
+      { gb: 16, id: loadedOnGpu1.id, name: loadedOnGpu1.name },
+    ]);
+    const view = labView({
+      models: [modelView(target), modelView(loadedOnGpu1)],
+      pools: [externalGpu0, reclaimableGpu1],
+    });
+
+    const check = loadCheck(view, target);
+    expect(check?.pool.id).toBe("gpu:1");
+    expect(check?.loaded.map((entry) => entry.model.id)).toEqual([
+      loadedOnGpu1.id,
+    ]);
+    // Error metadata scoped to gpu:0 must not bleed onto a gpu:1 check.
+    expect(check?.canForce).toBeUndefined();
+    expect(check?.shortfallBytes).toBeUndefined();
+
+    // When no GPU is reclaimable, prefer a GPU that physically fits with the most free memory.
+    const smallGpu0 = { ...gpuPool(0, 8), used_bytes: gb(2) };
+    const busyBigGpu1 = { ...gpuPool(1, 24), used_bytes: gb(20) };
+    const freerBigGpu2 = { ...gpuPool(2, 24), used_bytes: gb(15) };
+    const externalOnlyView = labView({
+      models: [modelView(target)],
+      pools: [smallGpu0, busyBigGpu1, freerBigGpu2],
+    });
+    expect(loadCheck(externalOnlyView, target)?.pool.id).toBe("gpu:2");
+  });
+
+  it("keeps single-GPU, unified, system, and loaded model checks unchanged", () => {
+    const singleGpuModel = localModel({
+      id: "single:Q4",
+      memory_bytes: gb(12),
+      name: "Single",
+      pool: "gpu:0",
+      state: "idle",
+    });
+    const singleGpuView = labView({
+      models: [modelView(singleGpuModel)],
+      pools: [{ ...gpuPool(0, 24), used_bytes: gb(20) }],
+    });
+    expect(loadCheck(singleGpuView, singleGpuModel)?.pool.id).toBe("gpu:0");
+
+    const loadedModel = localModel({
+      id: "already-loaded:Q4",
+      memory_bytes: gb(12),
+      name: "Loaded",
+      pool: "gpu:0",
+      state: "loaded",
+    });
+    const loadedView = labView({
+      models: [modelView(loadedModel)],
+      pools: [{ ...gpuPool(0, 24), used_bytes: gb(20) }, gpuPool(1, 24)],
+    });
+    expect(loadCheck(loadedView, loadedModel)?.pool.id).toBe("gpu:0");
+
+    const systemModel = localModel({
+      fit: "system",
+      id: "sys:Q4",
+      memory_bytes: gb(32),
+      name: "System",
+      pool: "system",
+      state: "idle",
+    });
+    const sysView = labView({
+      models: [modelView(systemModel)],
+      pools: [
+        gpuPool(0, 48),
+        gpuPool(1, 48),
+        { ...memoryPool("system", 64), used_bytes: gb(50) },
+      ],
+    });
+    expect(loadCheck(sysView, systemModel)?.pool.id).toBe("system");
+
+    const mac = macView();
+    const macFailed = mac.models[1]!.model;
+    expect(loadCheck(mac, macFailed)?.pool.id).toBe("unified");
+  });
+
+  it("groups homogeneous and heterogeneous host GPUs cleanly in first-seen order", () => {
+    const homogeneous = Array.from({ length: 6 }, (_, index) => ({
+      index,
+      name: "NVIDIA GeForce RTX 4090 D",
+      total_bytes: gb(48),
+    }));
+    expect(groupHostGpus(homogeneous)).toEqual([
+      {
+        count: 6,
+        eachBytes: gb(48),
+        name: "NVIDIA GeForce RTX 4090 D",
+        totalBytes: gb(48) * 6,
+      },
+    ]);
+
+    const heterogeneous = [
+      { index: 0, name: "Intel(R) UHD Graphics 770", total_bytes: gb(2) },
+      { index: 1, name: "NVIDIA GeForce RTX 4090", total_bytes: gb(24) },
+      { index: 2, name: "NVIDIA GeForce RTX 4090", total_bytes: gb(24) },
+      { index: 3, name: "NVIDIA GeForce RTX 4090", total_bytes: gb(48) },
+    ];
+    expect(groupHostGpus(heterogeneous)).toEqual([
+      {
+        count: 1,
+        eachBytes: gb(2),
+        name: "Intel(R) UHD Graphics 770",
+        totalBytes: gb(2),
+      },
+      {
+        count: 2,
+        eachBytes: gb(24),
+        name: "NVIDIA GeForce RTX 4090",
+        totalBytes: gb(24) * 2,
+      },
+      {
+        count: 1,
+        eachBytes: gb(48),
+        name: "NVIDIA GeForce RTX 4090",
+        totalBytes: gb(48),
+      },
+    ]);
   });
 });

@@ -1,5 +1,6 @@
 import { arch, homedir } from "node:os";
 import path from "node:path";
+import { isNvidiaGpuName } from "@linger/service-kit/nvidia-driver";
 import type { InstallerEvent } from "./events.js";
 import {
   parseSetupInspect,
@@ -340,6 +341,91 @@ function findMatchingLibraryModel(
   return undefined;
 }
 
+const INTEGRATED_OR_SOFTWARE_GPU_PATTERN =
+  /intel.*(?:uhd|iris|hd graphics)|microsoft basic|llvmpipe|swiftshader/i;
+
+export interface FallbackGpuCandidate {
+  name?: unknown;
+  totalMemoryBytes?: unknown;
+  freeMemoryBytes?: unknown;
+  total_bytes?: unknown;
+  free_bytes?: unknown;
+}
+
+function gpuByteCount(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : 0;
+}
+
+function gpuPreferenceTier(name: unknown): number {
+  if (typeof name !== "string") return 0;
+  const trimmed = name.trim();
+  if (!trimmed) return 0;
+  if (isNvidiaGpuName(trimmed)) return 2;
+  if (INTEGRATED_OR_SOFTWARE_GPU_PATTERN.test(trimmed)) return 0;
+  return 1;
+}
+
+/**
+ * Picks the best representative GPU when no single placement index is known:
+ * prefers NVIDIA adapters over integrated/other GPUs, then the most free
+ * memory, then the largest total memory, preserving input order on ties.
+ */
+export function selectFallbackGpu<T extends FallbackGpuCandidate>(
+  gpus: readonly T[] | undefined,
+): T | undefined {
+  if (!gpus?.length) return undefined;
+  let best = gpus[0];
+  let bestTier = gpuPreferenceTier(best?.name);
+  let bestFree = gpuByteCount(best?.freeMemoryBytes ?? best?.free_bytes);
+  let bestTotal = gpuByteCount(best?.totalMemoryBytes ?? best?.total_bytes);
+  for (let i = 1; i < gpus.length; i++) {
+    const candidate = gpus[i];
+    if (!candidate) continue;
+    const tier = gpuPreferenceTier(candidate.name);
+    const free = gpuByteCount(
+      candidate.freeMemoryBytes ?? candidate.free_bytes,
+    );
+    const total = gpuByteCount(
+      candidate.totalMemoryBytes ?? candidate.total_bytes,
+    );
+    if (
+      tier > bestTier ||
+      (tier === bestTier && free > bestFree) ||
+      (tier === bestTier && free === bestFree && total > bestTotal)
+    ) {
+      best = candidate;
+      bestTier = tier;
+      bestFree = free;
+      bestTotal = total;
+    }
+  }
+  return best;
+}
+
+function selectPlacedGpuIndex(
+  placedGpus: readonly { index?: unknown }[] | undefined,
+  factGpus: readonly UpstreamReport["facts"]["gpus"][number][],
+): number | null {
+  if (!Array.isArray(placedGpus) || placedGpus.length === 0) return null;
+  const indices = placedGpus
+    .map((entry) => entry?.index)
+    .filter(
+      (index): index is number =>
+        typeof index === "number" && Number.isFinite(index) && index >= 0,
+    );
+  if (indices.length === 0) return null;
+  if (indices.length === 1) return indices[0]!;
+  const matched = indices
+    .map((index) => factGpus.find((gpu) => gpu.index === index))
+    .filter(
+      (gpu): gpu is UpstreamReport["facts"]["gpus"][number] =>
+        gpu !== undefined,
+    );
+  return selectFallbackGpu(matched)?.index ?? indices[0]!;
+}
+
 export function parseGpuVendor(value: unknown): SetupGpuVendor | undefined {
   return typeof value === "string" &&
     SETUP_GPU_VENDORS.has(value as SetupGpuVendor)
@@ -553,6 +639,7 @@ function sanitizeSetupReason({
 
 function parseSetupUpgrade(
   raw: UpstreamUpgrade | null | undefined,
+  factGpus: readonly UpstreamReport["facts"]["gpus"][number][],
 ): SetupUpgrade | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const planModel =
@@ -580,8 +667,10 @@ function parseSetupUpgrade(
     typeof raw.summary?.llmName === "string" && raw.summary.llmName.trim()
       ? raw.summary.llmName.trim()
       : undefined;
-  const firstGpu = raw.plan?.llm?.placement?.gpus?.[0]?.index;
-  const selectedGpuIndex = isNonNegativeNumber(firstGpu) ? firstGpu : null;
+  const selectedGpuIndex = selectPlacedGpuIndex(
+    raw.plan?.llm?.placement?.gpus,
+    factGpus,
+  );
   const downloadBytes = isNonNegativeNumber(raw.plan?.budget?.download_bytes)
     ? raw.plan.budget.download_bytes
     : isNonNegativeNumber(raw.summary?.downloadBytes)
@@ -683,7 +772,7 @@ export function resolveSetupLocalModels({
         : stack.available
           ? "ready"
           : "unavailable";
-  const upgrade = parseSetupUpgrade(stack.upgrade);
+  const upgrade = parseSetupUpgrade(stack.upgrade, facts.gpus);
   const rawLibraryModel = plan ? planLibraryModel(plan) : undefined;
   const rawMemory = stack.memory
     ? sanitizeMemoryCounts(stack.memory)
@@ -734,8 +823,10 @@ export function resolveSetupLocalModels({
   let libraryModel = promotedModel ? promotedModel.library : rawLibraryModel;
   const selectedGpuIndex = promotedModel
     ? (libraryPoolGpuIndex(library, promotedModel.library) ??
-      (promotedModel.fit === "gpu" ? (facts.gpus[0]?.index ?? null) : null))
-    : (plan?.llm.placement.gpus[0]?.index ?? null);
+      (promotedModel.fit === "gpu"
+        ? (selectFallbackGpu(facts.gpus)?.index ?? null)
+        : null))
+    : selectPlacedGpuIndex(plan?.llm.placement.gpus, facts.gpus);
   let estimateResult: SetupEstimate & { model: string } = promotedModel
     ? {
         ...defaultEstimate({

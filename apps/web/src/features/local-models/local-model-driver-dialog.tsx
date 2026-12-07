@@ -27,7 +27,7 @@ import { formatBytes } from "@/lib/format-bytes";
 import { useDesktopDriverUpdate } from "./desktop-driver-update";
 import { localModelsMessages as m } from "./local-models.messages";
 import type { LocalModel, LocalModelsView } from "./local-models-queries";
-import { modelStatus } from "./local-models-rules";
+import { modelStatus, selectDriverDialogGpu } from "./local-models-rules";
 
 export interface DriverUpdateReason {
   readonly required_cuda?: string;
@@ -98,7 +98,15 @@ export function UpdateDriverDialog({
   const t = useT();
   const host = view.computer.host;
   const platform = host?.platform ?? "windows";
-  const gpuName = host?.gpus[0]?.name;
+  const selectedGpu = selectDriverDialogGpu(host?.gpus);
+  const gpuName = selectedGpu.gpuName;
+  const gpuDisplayName =
+    gpuName && selectedGpu.identicalCount > 1
+      ? t(m.gpuCountNamed, {
+          count: selectedGpu.identicalCount,
+          name: gpuName,
+        })
+      : gpuName;
   const requiredDriver = minNvidiaDriverForCuda(reason.required_cuda);
   const desktopBridge = useDesktopDriverUpdate(isLocalDesktop);
   const nvidiaApp = desktopBridge?.capabilities?.nvidiaApp ?? "none";
@@ -343,13 +351,13 @@ export function UpdateDriverDialog({
 
         <div className="rounded-xl border border-border bg-muted/60 px-3.5 py-3">
           <dl className="grid gap-1.5 text-sm">
-            {gpuName ? (
+            {gpuName && gpuDisplayName ? (
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-muted-foreground">
                   {t(m.driverDialogGpuLabel)}
                 </dt>
                 <dd className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
-                  <span className="truncate">{gpuName}</span>
+                  <span className="truncate">{gpuDisplayName}</span>
                   <Button
                     aria-label={t(m.driverDialogCopyGpu)}
                     onClick={() => void copyText(gpuName, "gpu")}

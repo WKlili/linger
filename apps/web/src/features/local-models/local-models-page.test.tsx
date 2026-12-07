@@ -431,7 +431,7 @@ describe("LocalModelsPage", () => {
     await renderPage(setup());
     await findModels();
 
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Details 2 GPUs" }));
     const dialog = screen.getByRole("dialog", { name: "lab-118 details" });
     expect(
       within(dialog).getByRole("img", {
@@ -451,7 +451,7 @@ describe("LocalModelsPage", () => {
     );
     await findModels();
 
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Details 2 GPUs" }));
     const dialog = screen.getByRole("dialog", { name: "lab-118 details" });
     expect(within(dialog).getByTitle("Other apps · 15 GB")).toHaveStyle({
       width: "62.5%",
@@ -887,7 +887,7 @@ describe("LocalModelsPage", () => {
       setup([
         withModel(
           withModel(
-            { ...lab, pools: [{ ...pool, used_bytes: gb(22) }, lab.pools[1]!] },
+            { ...lab, pools: [{ ...pool, used_bytes: gb(22) }] },
             "qwen3-coder-30b:Q4_K_M",
             { memory_bytes: gb(10) },
           ),
@@ -3223,7 +3223,7 @@ describe("Model source", () => {
     ).not.toHaveTextContent("Research agent");
 
     // Details modal includes Other apps in the legend when external apps hold memory.
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Details 2 GPUs" }));
     const detailsDialog = screen.getByRole("dialog", {
       name: "Workstation details",
     });
@@ -4937,6 +4937,9 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(
       screen.queryByRole("button", { name: "Recheck memory" }),
     ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Details/u }),
+    ).not.toBeInTheDocument();
     expectNoManualDownloadSourceControls();
 
     fireEvent.keyDown(byokTab, { key: "ArrowLeft" });
@@ -4945,6 +4948,9 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     ).toHaveFocus();
     expect(
       screen.getByRole("button", { name: "Recheck memory" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Details 2 GPUs" }),
     ).toBeVisible();
     expectNoManualDownloadSourceControls();
   });
@@ -7123,5 +7129,300 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     ).toBeVisible();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  });
+
+  it("keeps single-GPU and Apple Silicon Details unchanged while summarizing 6-GPU and heterogeneous hosts cleanly", async () => {
+    // Single-GPU host: plain "Details" button with no GPU count and individual GPU 0 row.
+    const baseLab = labView();
+    const singleGpuView = labView({
+      computer: {
+        ...baseLab.computer,
+        display_name: "Single GPU Box",
+        host: {
+          ...baseLab.computer.host!,
+          gpus: [baseLab.computer.host!.gpus[0]!],
+        },
+      },
+      pools: [baseLab.pools[0]!, baseLab.pools[2]!],
+    });
+    await renderPage(setup([singleGpuView]));
+    await findModels();
+
+    const singleDetailsBtn = screen.getByRole("button", { name: "Details" });
+    expect(singleDetailsBtn).toHaveTextContent(/^Details$/);
+    fireEvent.click(singleDetailsBtn);
+    const singleDialog = screen.getByRole("dialog", {
+      name: "Single GPU Box details",
+    });
+    const singleHardware = within(singleDialog)
+      .getByRole("heading", { name: "Hardware" })
+      .closest("section")!;
+    expect(within(singleHardware).getByText("GPU 0")).toBeVisible();
+    expect(within(singleHardware).queryByText("GPUs")).toBeNull();
+    cleanup();
+
+    // Apple Silicon host: plain "Details" button with no GPU count.
+    await renderPage(setup([macView()]));
+    await findModels();
+    expect(screen.getByRole("button", { name: "Details" })).toHaveTextContent(
+      /^Details$/,
+    );
+    cleanup();
+
+    // 6-GPU homogeneous host: subtle count on Details button, grouped Hardware fact, scrollable compact pools.
+    const sixGpus = Array.from({ length: 6 }, (_, index) => ({
+      free_bytes: index === 0 ? gb(4) : gb(48),
+      index,
+      name: "NVIDIA GeForce RTX 4090 D",
+      total_bytes: gb(48),
+    }));
+    const sixPools = [
+      { ...gpuPool(0, 48), used_bytes: gb(44) },
+      ...Array.from({ length: 5 }, (_, offset) => gpuPool(offset + 1, 48)),
+      memoryPool("system", 256),
+    ];
+    const sixGpuView = labView({
+      computer: {
+        ...baseLab.computer,
+        display_name: "Six GPU Rig",
+        host: {
+          ...baseLab.computer.host!,
+          gpus: sixGpus,
+        },
+      },
+      pools: sixPools,
+    });
+    await renderPage(setup([sixGpuView]));
+    await findModels();
+
+    fireEvent.click(screen.getByRole("button", { name: "Details 6 GPUs" }));
+    const sixDialog = screen.getByRole("dialog", {
+      name: "Six GPU Rig details",
+    });
+    const sixHardware = within(sixDialog)
+      .getByRole("heading", { name: "Hardware" })
+      .closest("section")!;
+    expect(within(sixHardware).getByText("GPUs")).toBeVisible();
+    expect(
+      within(sixHardware).getByText("6× NVIDIA GeForce RTX 4090 D"),
+    ).toBeVisible();
+    expect(
+      within(sixHardware).getByText("48 GB each · 288 GB total"),
+    ).toBeVisible();
+    expect(within(sixHardware).queryByText("GPU 0")).toBeNull();
+    expect(sixDialog.querySelector(".overflow-y-auto")).not.toBeNull();
+    cleanup();
+
+    // Heterogeneous multi-GPU host: grouped lines + total summary.
+    const heteroView = labView({
+      computer: {
+        ...baseLab.computer,
+        display_name: "Hybrid Workstation",
+        host: {
+          ...baseLab.computer.host!,
+          gpus: [
+            {
+              free_bytes: gb(1.5),
+              index: 0,
+              name: "Intel(R) UHD Graphics 770",
+              total_bytes: gb(2),
+            },
+            {
+              free_bytes: gb(22),
+              index: 1,
+              name: "NVIDIA GeForce RTX 4090",
+              total_bytes: gb(24),
+            },
+            {
+              free_bytes: gb(24),
+              index: 2,
+              name: "NVIDIA GeForce RTX 4090",
+              total_bytes: gb(24),
+            },
+          ],
+        },
+      },
+      pools: [gpuPool(0, 2), gpuPool(1, 24), gpuPool(2, 24)],
+    });
+    await renderPage(setup([heteroView]));
+    await findModels();
+
+    fireEvent.click(screen.getByRole("button", { name: "Details 3 GPUs" }));
+    const heteroDialog = screen.getByRole("dialog", {
+      name: "Hybrid Workstation details",
+    });
+    expect(
+      within(heteroDialog).getByText("Intel(R) UHD Graphics 770 · 2 GB"),
+    ).toBeVisible();
+    expect(
+      within(heteroDialog).getByText("2× NVIDIA GeForce RTX 4090 · 24 GB each"),
+    ).toBeVisible();
+    expect(
+      within(heteroDialog).getByText("3 GPUs · 50 GB total"),
+    ).toBeVisible();
+  });
+
+  it("loads an idle GPU model directly when gpu:0 is full and another GPU has free VRAM", async () => {
+    const lab = labView();
+    const fullGpu0 = { ...gpuPool(0, 24), used_bytes: gb(22) };
+    const freeGpu1 = gpuPool(1, 24);
+    const fixture = setup([
+      withModel(
+        { ...lab, pools: [fullGpu0, freeGpu1, lab.pools[2]!] },
+        "gemma3-27b:Q4_K_M",
+        { memory_bytes: gb(16), pool: "gpu:0", state: "idle" },
+      ),
+    ]);
+    await renderPage(fixture);
+    await findModels();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start Gemma 3 27B" }));
+    expect(
+      screen.queryByRole("dialog", { name: "Free up memory for Gemma 3 27B?" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("dialog", { name: "Not enough memory" }),
+    ).toBeNull();
+    await waitFor(() =>
+      expect(fixture.actions).toEqual([
+        {
+          body: { action: "load" },
+          computerId: "computer-lab",
+          modelId: "gemma3-27b:Q4_K_M",
+        },
+      ]),
+    );
+  });
+
+  it("does not expose Start anyway in MakeRoomDialog when can_force belongs to a different GPU pool", async () => {
+    const lab = labView();
+    const failedModel = localModel({
+      error: {
+        can_force: true,
+        code: "LOAD_NO_ROOM",
+        pool: "gpu:0",
+        shortfall_bytes: gb(8),
+      },
+      id: "gemma3-27b:Q4_K_M",
+      memory_bytes: gb(16),
+      name: "Gemma 3 27B",
+      pool: "gpu:0",
+      state: "failed",
+    });
+    // GPU 0 has only 2 GB free; GPU 1 has 8 GB free (also held by external apps),
+    // so loadCheck targets GPU 1 and must not inherit gpu:0's can_force=true.
+    const fixture = setup([
+      {
+        ...lab,
+        models: [modelView(failedModel)],
+        pools: [
+          { ...gpuPool(0, 24), used_bytes: gb(22) },
+          { ...gpuPool(1, 24), used_bytes: gb(16) },
+          lab.pools[2]!,
+        ],
+      },
+    ]);
+    await renderPage(fixture);
+    await findModels();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry Gemma 3 27B" }));
+    const dialog = screen.getByRole("dialog", { name: "Not enough memory" });
+    expect(dialog).toHaveTextContent(
+      "Gemma 3 27B needs 16 GB; 8 GB is free. Close some apps and try again.",
+    );
+    expect(
+      within(dialog).queryByRole("button", { name: "Start anyway" }),
+    ).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Start" })).toBeNull();
+    cleanup();
+
+    // Control: when error.pool matches the selected GPU pool, Start anyway is offered.
+    const samePoolFixture = setup([
+      {
+        ...lab,
+        models: [modelView(failedModel)],
+        pools: [
+          { ...gpuPool(0, 24), used_bytes: gb(16) },
+          { ...gpuPool(1, 24), used_bytes: gb(22) },
+          lab.pools[2]!,
+        ],
+      },
+    ]);
+    await renderPage(samePoolFixture);
+    await findModels();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry Gemma 3 27B" }));
+    const samePoolDialog = screen.getByRole("dialog", {
+      name: "Not enough memory",
+    });
+    expect(samePoolDialog).toHaveTextContent(
+      "Gemma 3 27B needs 16 GB; 8 GB is free. Close some apps and try again.",
+    );
+    expect(
+      within(samePoolDialog).getByRole("button", { name: "Start anyway" }),
+    ).toBeEnabled();
+  });
+
+  it("transitions MakeRoomDialog to ready-to-load after recheck when multi-GPU fits_now becomes true", async () => {
+    const lab = labView();
+    const splitModel = localModel({
+      fits_now: false,
+      id: "llama3.3-70b-split:Q4_K_M",
+      memory_bytes: gb(30),
+      name: "Llama 3.3 Split 30B",
+      pool: "gpu:0",
+      state: "idle",
+    });
+    const busyView: LocalModelsView = {
+      ...lab,
+      models: [modelView(splitModel)],
+      pools: [
+        { ...gpuPool(0, 24), used_bytes: gb(20) },
+        { ...gpuPool(1, 24), used_bytes: gb(20) },
+      ],
+    };
+    const fixture = setup([busyView]);
+    await renderPage(fixture);
+    await findModels();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start Llama 3.3 Split 30B" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Not enough memory" });
+    expect(within(dialog).queryByRole("button", { name: "Start" })).toBeNull();
+
+    // After closing external apps, each 24 GB card has 20 GB free (40 GB combined)
+    // and the Computer reports fits_now: true even though neither card alone holds 30 GB.
+    publishSnapshot(fixture, {
+      ...busyView,
+      models: [modelView({ ...splitModel, fits_now: true })],
+      observed_at: "2026-11-13T10:01:00.000Z",
+      pools: [
+        { ...gpuPool(0, 24), used_bytes: gb(4) },
+        { ...gpuPool(1, 24), used_bytes: gb(4) },
+      ],
+    });
+
+    const readyDialog = await screen.findByRole("dialog", {
+      name: "Free up memory for Llama 3.3 Split 30B?",
+    });
+    expect(readyDialog).toHaveTextContent(
+      "Enough memory is free now (40 GB available). Click Start to begin.",
+    );
+    const startButton = within(readyDialog).getByRole("button", {
+      name: "Start",
+    });
+    expect(startButton).toBeEnabled();
+
+    fireEvent.click(startButton);
+    await waitFor(() =>
+      expect(fixture.actions).toEqual([
+        {
+          body: { action: "load" },
+          computerId: "computer-lab",
+          modelId: "llama3.3-70b-split:Q4_K_M",
+        },
+      ]),
+    );
   });
 });
