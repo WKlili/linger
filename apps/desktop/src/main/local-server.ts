@@ -617,6 +617,14 @@ export interface LocalServerOptions {
   // services resume (used by V2 ReleaseOrchestrator to complete interrupted
   // pre-commit upgrade rollback before LocalServer boots services).
   readonly beforeResume?: () => Promise<void>;
+  // Converts a pre-rename Simplex installation before services start; true by
+  // default for stable builds and false for side-by-side flavors.
+  readonly allowLegacyMigration?: boolean;
+  // Flavor identity and sibling default homes owned by other channels; used to
+  // refuse cross-flavor data directory takeover in setup, install, and startup.
+  readonly flavorId?: string;
+  readonly flavorDisplayName?: string;
+  readonly forbiddenHomes?: readonly string[];
 }
 
 // The starter Room the server makes for a new owner, with their Agents.
@@ -783,6 +791,7 @@ export class LocalServerModule implements Module {
   #failure: LocalServerFailure | undefined;
   #installerStage: string | undefined;
   #installerErrorCode: string | undefined;
+  #defaultHomeOwnershipBlocked = false;
   #installerErrorCauseCode: string | undefined;
   // While failed for low free GPU memory: how much was free and needed.
   #gpuMemory: GpuMemoryShortfall | undefined;
@@ -877,12 +886,28 @@ export class LocalServerModule implements Module {
     // may be in a location the person chose; that home converts too, and
     // only its own instance holds the app back.
     const inUse = record?.home ?? this.#options.home;
-    let migrationFailure: string | undefined;
-    for (const home of new Set([this.#options.home, inUse])) {
-      const failure = await this.#migrateLegacyHome(ctx, home);
-      if (home === inUse) migrationFailure = failure;
+    const defaultBlocked = await this.#ownershipError(this.#options.home);
+    this.#defaultHomeOwnershipBlocked = Boolean(defaultBlocked);
+    const ownershipFailure =
+      defaultBlocked ?? (await this.#ownershipError(inUse));
+    let migrationFailure: string | undefined = ownershipFailure;
+    if (!ownershipFailure && (this.#options.allowLegacyMigration ?? true)) {
+      for (const home of new Set([this.#options.home, inUse])) {
+        const failure = await this.#migrateLegacyHome(ctx, home);
+        if (home === inUse) migrationFailure = failure;
+      }
     }
-    if (record) this.#home = record.home;
+    if (!ownershipFailure) {
+      await writeFlavorMarker(this.#options.home, this.#flavorId()).catch(
+        () => undefined,
+      );
+      if (record) {
+        this.#home = record.home;
+        await writeFlavorMarker(record.home, this.#flavorId()).catch(
+          () => undefined,
+        );
+      }
+    }
     const config = ctx.config.get();
     const resumes =
       !!record &&
@@ -901,7 +926,7 @@ export class LocalServerModule implements Module {
     }
     this.#started = true;
     let beforeResumeFailure: string | undefined;
-    if (this.#options.beforeResume) {
+    if (!ownershipFailure && this.#options.beforeResume) {
       try {
         await this.#options.beforeResume();
         this.#beforeResumeBlocked = false;
@@ -1176,14 +1201,26 @@ export class LocalServerModule implements Module {
     allHomes: string[];
     logHome: string;
   }> {
-    const record = await this.#readRecord();
+    const defaultHomeResolved = path.resolve(this.#options.home);
+    if (await this.#ownershipError(this.#options.home)) {
+      return {
+        hasLocalState: false,
+        extraHomes: [],
+        allHomes: [],
+        logHome: defaultHomeResolved,
+      };
+    }
+    const rawRecord = await this.#readRecord();
+    const record =
+      rawRecord && !(await this.#ownershipError(rawRecord.home))
+        ? rawRecord
+        : undefined;
     const hasLocalState =
       record !== undefined ||
       this.#running !== undefined ||
       this.#hadRunningInstallAtStop ||
       this.#installer !== undefined ||
       this.#background.state() !== undefined;
-    const defaultHomeResolved = path.resolve(this.#options.home);
     const extraHomes: string[] = [];
     for (const candidate of [
       this.#location,
@@ -1191,7 +1228,7 @@ export class LocalServerModule implements Module {
       this.#home,
       this.#installerHome,
     ]) {
-      if (!candidate) continue;
+      if (!candidate || (await this.#ownershipError(candidate))) continue;
       const resolved = path.resolve(candidate);
       if (resolved !== defaultHomeResolved && !extraHomes.includes(resolved)) {
         extraHomes.push(resolved);
@@ -1961,10 +1998,13 @@ export class LocalServerModule implements Module {
       nextFreeBytes = await this.#probeLocationSpace(this.#home);
       updateFreeBytes = true;
     } else {
-      const home = await installLocation(picked);
-      const checked = await checkLocationDetail(home, this.#freeBytes());
-      let locationError = checked?.message;
-      nextErrorDetail = checked?.detail;
+      const home = await installLocation(picked, this.#flavorDisplayName());
+      const ownershipError = await this.#ownershipError(home);
+      const checked = ownershipError
+        ? undefined
+        : await checkLocationDetail(home, this.#freeBytes());
+      let locationError = ownershipError ?? checked?.message;
+      nextErrorDetail = ownershipError ? undefined : checked?.detail;
       if (
         !locationError &&
         (this.#options.platform ?? process.platform) === "win32"
@@ -2009,6 +2049,31 @@ export class LocalServerModule implements Module {
     this.#ctx?.bus.emit("local-server.changed");
   }
 
+  #flavorId(): string {
+    return this.#options.flavorId?.trim() || "stable";
+  }
+
+  #flavorDisplayName(): string {
+    return this.#options.flavorDisplayName?.trim() || "Linger";
+  }
+
+  async #ownershipError(home: string): Promise<string | undefined> {
+    return checkLocationFlavorOwnership(home, {
+      flavorId: this.#flavorId(),
+      displayName: this.#flavorDisplayName(),
+      ...(this.#options.forbiddenHomes
+        ? { forbiddenHomes: this.#options.forbiddenHomes }
+        : {}),
+      knownOwnHome: this.#options.home,
+      platform: this.#options.platform ?? process.platform,
+    });
+  }
+
+  async #assertOwnedHome(home: string): Promise<void> {
+    const error = await this.#ownershipError(home);
+    if (error) throw new Error(`${home}: ${error}`);
+  }
+
   // Stops idle background source pre-staging (such as when the setup
   // window closes before Install starts). Active installations
   // keep running unaffected.
@@ -2023,6 +2088,7 @@ export class LocalServerModule implements Module {
   // with.
   inspect(): void {
     if (
+      this.#defaultHomeOwnershipBlocked ||
       this.#check.state !== "unchecked" ||
       this.#running ||
       (this.#phase !== "idle" && this.#phase !== "failed") ||
@@ -2701,6 +2767,7 @@ export class LocalServerModule implements Module {
     const startedAt = Date.now();
     const run = async (): Promise<string> => {
       await this.#awaitSettling(previous, signal);
+      await this.#assertOwnedHome(home);
       if ((this.#options.platform ?? process.platform) === "win32") {
         await this.#checkPrivateLocation(home);
         signal.throwIfAborted();
@@ -2858,12 +2925,14 @@ export class LocalServerModule implements Module {
         });
       }
       signal.throwIfAborted();
+      const record = await this.#readRecord();
+      await this.#assertOwnedHome(home);
       const writableError = await checkLocationWritable(home);
       if (writableError) throw new Error(`${home}: ${writableError.message}`);
+      await writeFlavorMarker(home, this.#flavorId());
       await this.#adoptSourceKeys(home);
       // Keep what runs now until this version replaces it, and keep an
       // in-flight pre-stage's .partial folder for this same home.
-      const record = await this.#readRecord();
       const sourcePrefix = this.#options.sourceArchive?.sha256.slice(0, 16);
       await this.#timed("prune_sources", () =>
         this.#schedulePruneSources(home, [
@@ -3017,6 +3086,7 @@ export class LocalServerModule implements Module {
         });
       };
       const handleLegacyBackup = async (): Promise<void> => {
+        if (!(this.#options.allowLegacyMigration ?? true)) return;
         // The installer set a database from before Linger aside for a fresh
         // one; this computer's enrollment belongs to the old one, so it
         // enrolls again. Noted in the config so that happens once.
@@ -3373,7 +3443,9 @@ export class LocalServerModule implements Module {
    * remote server return false so V2 local bundle seeds/updates are skipped.
    */
   async hasLocalInstance(): Promise<boolean> {
-    return (await this.#readRecord()) !== undefined;
+    if (await this.#ownershipError(this.#options.home)) return false;
+    const record = await this.#readRecord();
+    return Boolean(record && !(await this.#ownershipError(record.home)));
   }
 
   /**
@@ -3390,8 +3462,13 @@ export class LocalServerModule implements Module {
    * custom install location.
    */
   async activeHome(): Promise<string> {
+    if (await this.#ownershipError(this.#options.home)) {
+      return this.#options.home;
+    }
     const record = await this.#readRecord();
-    if (record) this.#home = record.home;
+    if (record && !(await this.#ownershipError(record.home))) {
+      this.#home = record.home;
+    }
     return this.#home;
   }
 
@@ -5701,6 +5778,7 @@ export class LocalServerModule implements Module {
     const windows = this.#ctx?.get<WindowManagerModule>("WindowManager");
     this.#acquireBusy();
     try {
+      await this.#assertOwnedHome(currentRecord.home);
       const update = this.#sourceUpdate(currentRecord);
       const versionChanged =
         !currentRecord.version ||
@@ -6686,6 +6764,8 @@ export class LocalServerModule implements Module {
   }
 
   async #writeRecord(record: LocalRecord): Promise<void> {
+    await this.#assertOwnedHome(this.#options.home);
+    await writeFlavorMarker(this.#options.home, this.#flavorId());
     await mkdir(this.#desktopDirectory(), { recursive: true, mode: 0o700 });
     // Written aside and moved into place: a record cut short by a power loss
     // would read as no installation while the window still points at it.
@@ -8676,16 +8756,156 @@ export const followHttps =
     throw new Error("Too many download redirects");
   };
 
+const FLAVOR_MARKER_FILE = ".linger-flavor";
+const LINGER_HOME_STATE_DIRS = [
+  "instances",
+  "installer",
+  "desktop",
+  "runtime",
+  "state",
+  "releases",
+  "store",
+] as const;
+
 // The folder a picked one installs into: the folder itself when it is empty
-// or already holds Linger, else a Linger folder inside it.
-export const installLocation = async (picked: string): Promise<string> => {
+// or already holds Linger, else a flavor-named folder inside it.
+export const installLocation = async (
+  picked: string,
+  folderName = "Linger",
+): Promise<string> => {
   const entries = await readdir(picked).catch(() => [] as string[]);
   return entries.every((entry) => entry.startsWith(".")) ||
+    entries.includes(FLAVOR_MARKER_FILE) ||
     entries.includes("instances") ||
     entries.includes("installer")
     ? picked
-    : path.join(picked, "Linger");
+    : path.join(picked, folderName);
 };
+
+async function canonicalLocationPath(
+  directory: string,
+  platform: NodeJS.Platform,
+): Promise<string> {
+  const resolved = path.resolve(directory);
+  const existing = await nearestExistingDirectory(resolved);
+  let canonical = resolved;
+  if (existing) {
+    const realExisting = await realpath(existing).catch(() => existing);
+    const relative = path.relative(existing, resolved);
+    canonical = relative ? path.join(realExisting, relative) : realExisting;
+  }
+  return platform === "win32" || platform === "darwin"
+    ? canonical.toLowerCase()
+    : canonical;
+}
+
+function isSameOrSubpath(
+  candidate: string,
+  root: string,
+  platform: NodeJS.Platform,
+): boolean {
+  if (candidate === root) return true;
+  const sep = platform === "win32" ? "\\" : "/";
+  const normalizedRoot = root.endsWith(sep) ? root : `${root}${sep}`;
+  return candidate.startsWith(normalizedRoot);
+}
+
+async function readFlavorMarker(
+  directory: string,
+): Promise<
+  | { readonly state: "absent" }
+  | { readonly state: "present"; readonly flavorId: string }
+  | { readonly state: "corrupt" }
+> {
+  let raw: string;
+  try {
+    raw = await readFile(path.join(directory, FLAVOR_MARKER_FILE), "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return { state: "absent" };
+    return { state: "corrupt" };
+  }
+  const trimmed = raw.trim();
+  return trimmed
+    ? { state: "present", flavorId: trimmed }
+    : { state: "corrupt" };
+}
+
+export interface LocationFlavorOwnershipOptions {
+  readonly flavorId: string;
+  readonly displayName: string;
+  readonly forbiddenHomes?: readonly string[];
+  readonly knownOwnHome?: string;
+  readonly platform?: NodeJS.Platform;
+}
+
+// Refuses taking over an installation home owned by another build flavor,
+// whether identified by sibling default path, an explicit `.linger-flavor`
+// marker on `home` or any ancestor directory, or an unmarked pre-existing
+// stable installation on disk.
+export async function checkLocationFlavorOwnership(
+  home: string,
+  options: LocationFlavorOwnershipOptions,
+): Promise<string | undefined> {
+  const platform = options.platform ?? process.platform;
+  const candidate = await canonicalLocationPath(home, platform);
+  for (const forbidden of options.forbiddenHomes ?? []) {
+    if (!forbidden?.trim()) continue;
+    const forbiddenCanonical = await canonicalLocationPath(forbidden, platform);
+    if (isSameOrSubpath(candidate, forbiddenCanonical, platform)) {
+      return `This folder belongs to another Linger channel. Choose a separate folder for ${options.displayName}.`;
+    }
+  }
+  let current = await nearestExistingDirectory(path.resolve(home));
+  let ownMarkerFound = false;
+  while (current) {
+    const marker = await readFlavorMarker(current);
+    if (marker.state === "corrupt") {
+      return `This folder has an unreadable or damaged ${FLAVOR_MARKER_FILE} marker. Choose a separate folder for ${options.displayName}.`;
+    }
+    if (marker.state === "present") {
+      if (marker.flavorId !== options.flavorId) {
+        return `This folder belongs to Linger (${marker.flavorId}). Choose a separate folder for ${options.displayName}.`;
+      }
+      ownMarkerFound = true;
+      break;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  if (ownMarkerFound) return undefined;
+  if (options.flavorId !== "stable") {
+    const knownOwn = options.knownOwnHome
+      ? await canonicalLocationPath(options.knownOwnHome, platform)
+      : undefined;
+    if (!knownOwn || candidate !== knownOwn) {
+      const entries = await readdir(home).catch(() => [] as string[]);
+      if (LINGER_HOME_STATE_DIRS.some((dir) => entries.includes(dir))) {
+        return `This folder already contains a Linger installation from another channel. Choose a separate folder for ${options.displayName}.`;
+      }
+    }
+  }
+  return undefined;
+}
+
+export async function writeFlavorMarker(
+  home: string,
+  flavorId: string,
+): Promise<void> {
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  const target = path.join(home, FLAVOR_MARKER_FILE);
+  const staged = `${target}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    await writeFile(staged, `${flavorId.trim() || "stable"}\n`, {
+      mode: 0o600,
+    });
+    await renameRetrying(staged, target);
+  } catch (error) {
+    await rm(staged, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
 
 // Walks up from `directory` to the nearest existing directory without creating
 // anything; undefined for non-absolute paths or when the root does not exist.

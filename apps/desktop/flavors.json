@@ -1,0 +1,35 @@
+{
+  "canary": {
+    "displayName": "Linger Canary",
+    "userDataDirName": "Linger Canary",
+    "defaultHomeDirName": ".linger-canary",
+    "defaultWorkspaceDirName": "Linger Canary",
+    "preferredWebPort": 3100,
+    "mobileLanAddress": "0.0.0.0:7797",
+    "sessionCookieName": "teamhub_session_canary",
+    "allowLegacyMigration": false,
+    "updateStagedPrefix": ".Linger-canary-update-",
+    "updateOldPrefix": ".Linger-canary-old-",
+    "macos": {
+      "appName": "Linger Canary.app",
+      "bundleId": "com.simplexai.linger.desktop.canary",
+      "windowShareBundleId": "com.heylinger.window-share.canary"
+    },
+    "windows": {
+      "installDirName": "Linger Canary",
+      "uninstallRegistryKey": "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Linger Canary",
+      "shortcutName": "Linger Canary.lnk",
+      "appUserModelId": "com.simplexai.linger.desktop.canary"
+    },
+    "linux": {
+      "desktopAppId": "linger-canary",
+      "archivePrefix": "Linger-Canary"
+    },
+    "release": {
+      "feedUrl": "https://canary.heylinger.com",
+      "downloadPageUrl": "https://canary.heylinger.com/",
+      "artifactPrefix": "Linger-Canary",
+      "enableBundleUpdater": false
+    }
+  }
+}

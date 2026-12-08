@@ -7,7 +7,11 @@ import {
   privateDirectory,
   readPrivate,
 } from "./private-files.js";
-import { LEGACY_PROJECT_PREFIX, lingerHome } from "./home.js";
+import {
+  LEGACY_PROJECT_PREFIX,
+  defaultPreferredWebPort,
+  lingerHome,
+} from "./home.js";
 import { freePort, portFree } from "./ports.js";
 import { readLiveKitSettings } from "./native-livekit.js";
 import path from "node:path";
@@ -220,7 +224,10 @@ export async function initializeInstance(
         if (options.port !== undefined && !(await portFree(options.port)))
           throw new Error(`Port ${options.port} is occupied or unavailable`);
         const port =
-          options.port ?? (await freePort(reserved, { preferred: 3000 }));
+          options.port ??
+          (await freePort(reserved, {
+            preferred: defaultPreferredWebPort(),
+          }));
         const releaseDir = options.releaseDir
           ? path.resolve(options.releaseDir)
           : "";

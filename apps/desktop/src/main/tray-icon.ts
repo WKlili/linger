@@ -28,6 +28,10 @@ export interface TrayIconSpec {
   // Whether the macOS menu bar is currently dark so the non-template mark
   // renders white instead of ink black.
   readonly darkMenuBar?: boolean;
+  // Non-stable build flavor accent painted at top-right so side-by-side tray
+  // icons remain distinct without colliding with the bottom-right status/purple
+  // Computer Use indicator.
+  readonly flavorAccent?: "canary";
 }
 
 type Rgb = readonly [number, number, number];
@@ -41,6 +45,11 @@ const LINGER_PURPLE_DARK: Rgb = [185, 142, 255]; // #B98EFF
 const LINGER_PURPLE_TOP: Rgb = [165, 122, 242]; // #A57AF2
 const LINGER_PURPLE_BOTTOM: Rgb = [122, 69, 208]; // #7A45D0
 const LINGER_SHADOW_RIM: Rgb = [25, 10, 50];
+// Warm canary amber tokens distinct from Linger purple Computer Use indicators.
+const CANARY_AMBER_LIGHT: Rgb = [217, 119, 6]; // #D97706
+const CANARY_AMBER_DARK: Rgb = [251, 191, 36]; // #FBBF24
+const CANARY_AMBER_TILE: Rgb = [245, 158, 11]; // #F59E0B
+const CANARY_SHADOW_RIM: Rgb = [36, 22, 4];
 const DOT: Record<StatusTone, Rgb> = {
   online: [47, 158, 68],
   busy: [238, 110, 40],
@@ -75,6 +84,12 @@ const union =
 const BADGE_X = 12.6;
 const BADGE_Y = 12.6;
 const badgeClearance = circle(BADGE_X, BADGE_Y, 3.6);
+// Flavor indicator sits top right, disjoint from the bottom-right status dot.
+const CANARY_X = 13.0;
+const CANARY_Y = 2.8;
+const canaryClearance = circle(CANARY_X, CANARY_Y, 3.1);
+const canaryHalo = circle(CANARY_X, CANARY_Y, 2.75);
+const canaryCore = circle(CANARY_X, CANARY_Y, 2.15);
 const badge = (tone: StatusTone): Shape | undefined => {
   if (tone === "error") {
     const disc = circle(BADGE_X, BADGE_Y, 2.8);
@@ -113,28 +128,57 @@ export const renderTrayIcon = (spec: TrayIconSpec): Buffer => {
 
   if (template) {
     const mark = decodePng(artwork.mark, size);
-    if (spec.computerUseActive) {
-      // Non-template active Computer Use icon on macOS: crisp white (dark menu
-      // bar) or ink black (light menu bar) Linger mark with a vivid Linger
-      // purple glowing dot at bottom right.
+    const hasCanary = spec.flavorAccent === "canary";
+    if (spec.computerUseActive || hasCanary) {
+      // Non-template macOS menu bar icon: crisp white (dark menu bar) or ink
+      // black (light menu bar) Linger mark with an optional amber Canary pip at
+      // top right and/or vivid Linger purple Computer Use dot at bottom right.
       const dark = Boolean(spec.darkMenuBar);
       const markColor = dark ? WHITE : INK;
+      const status = spec.computerUseActive ? undefined : badge(tone);
+      const markAlpha =
+        !spec.computerUseActive && (tone === "offline" || tone === "setup")
+          ? 0.45
+          : 1;
       const purple = dark ? LINGER_PURPLE_DARK : LINGER_PURPLE_LIGHT;
       const glowAlpha = dark ? 0.34 : 0.4;
-      const haloColor = dark ? LINGER_SHADOW_RIM : WHITE;
-      const haloAlpha = dark ? 0.65 : 0.92;
+      const purpleHaloColor = dark ? LINGER_SHADOW_RIM : WHITE;
+      const purpleHaloAlpha = dark ? 0.65 : 0.92;
       const dotGlow = circle(BADGE_X, BADGE_Y, 3.6);
       const dotHalo = circle(BADGE_X, BADGE_Y, 2.95);
       const dotCore = circle(BADGE_X, BADGE_Y, 2.35);
-      const clearance = circle(BADGE_X, BADGE_Y, 3.5);
+      const purpleClearance = circle(BADGE_X, BADGE_Y, 3.5);
+      const amber = dark ? CANARY_AMBER_DARK : CANARY_AMBER_LIGHT;
+      const amberHaloColor = dark ? CANARY_SHADOW_RIM : WHITE;
+      const amberHaloAlpha = dark ? 0.72 : 0.92;
       for (let y = 0; y < size; y++)
         for (let x = 0; x < size; x++) {
           const i = (y * size + x) * 4;
-          const cut = 1 - coverage(clearance, x, y, k);
-          paint(i, markColor, (mark[i + 3]! / 255) * cut);
-          paint(i, purple, coverage(dotGlow, x, y, k) * glowAlpha);
-          paint(i, haloColor, coverage(dotHalo, x, y, k) * haloAlpha);
-          paint(i, purple, coverage(dotCore, x, y, k));
+          let cut = 1;
+          if (spec.computerUseActive)
+            cut *= 1 - coverage(purpleClearance, x, y, k);
+          else if (status) cut *= 1 - coverage(badgeClearance, x, y, k);
+          if (hasCanary) cut *= 1 - coverage(canaryClearance, x, y, k);
+          paint(i, markColor, (mark[i + 3]! / 255) * cut * markAlpha);
+          if (spec.computerUseActive) {
+            paint(i, purple, coverage(dotGlow, x, y, k) * glowAlpha);
+            paint(
+              i,
+              purpleHaloColor,
+              coverage(dotHalo, x, y, k) * purpleHaloAlpha,
+            );
+            paint(i, purple, coverage(dotCore, x, y, k));
+          } else if (status) {
+            paint(i, markColor, coverage(status, x, y, k));
+          }
+          if (hasCanary) {
+            paint(
+              i,
+              amberHaloColor,
+              coverage(canaryHalo, x, y, k) * amberHaloAlpha,
+            );
+            paint(i, amber, coverage(canaryCore, x, y, k));
+          }
         }
       return encodePng(size, rgba);
     }
@@ -162,6 +206,9 @@ export const renderTrayIcon = (spec: TrayIconSpec): Buffer => {
       : 2.6;
   const dotColor = spec.computerUseActive ? LINGER_PURPLE_LIGHT : DOT[tone];
   const dot = circle(12.8, 12.8, dotRadius);
+  const hasCanary = spec.flavorAccent === "canary";
+  const tileCanaryRing = circle(CANARY_X, CANARY_Y, 3.1);
+  const tileCanaryDot = circle(CANARY_X, CANARY_Y, 2.2);
   for (let y = 0; y < size; y++)
     for (let x = 0; x < size; x++) {
       const i = (y * size + x) * 4;
@@ -169,6 +216,10 @@ export const renderTrayIcon = (spec: TrayIconSpec): Buffer => {
       paint(i, color, (tile[i + 3]! / 255) * coverage(corners, x, y, k));
       paint(i, WHITE, coverage(dotRing, x, y, k));
       paint(i, dotColor, coverage(dot, x, y, k));
+      if (hasCanary) {
+        paint(i, WHITE, coverage(tileCanaryRing, x, y, k));
+        paint(i, CANARY_AMBER_TILE, coverage(tileCanaryDot, x, y, k));
+      }
     }
   return encodePng(size, rgba);
 };

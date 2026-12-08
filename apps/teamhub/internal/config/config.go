@@ -410,6 +410,7 @@ func applyEnvironment(cfg *Config) {
 	setNonemptyEnvironment(&cfg.NodeServicesURL, "TEAMHUB_NODE_SERVICES_URL")
 	setNonemptyEnvironment(&cfg.RunnerGatewayURL, "AGENT_RUNNER_PUBLIC_GATEWAY_URL")
 	setNonemptyEnvironment(&cfg.ArtifactStorageRoot, "TEAMHUB_ARTIFACT_STORAGE_ROOT")
+	setNonemptyEnvironment(&cfg.CookieName, "TEAMHUB_SESSION_COOKIE_NAME")
 	setNonemptyEnvironment(&cfg.DocumentPreviewPublicOrigin, "TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN")
 	setNonemptyEnvironment(&cfg.PublicWebURL, "WEB_PUBLIC_ORIGIN")
 	setNonemptyEnvironment(&cfg.ExternalApps.ComposioEnvironmentKey, "TEAMHUB_COMPOSIO_ENVIRONMENT_KEY")
@@ -515,6 +516,9 @@ func validate(cfg *Config) error {
 		return errors.New("TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN must be an HTTP origin without credentials, path, query, or fragment")
 	}
 	cfg.DocumentPreviewPublicOrigin = strings.TrimRight(cfg.DocumentPreviewPublicOrigin, "/")
+	if valid, _ := regexp.MatchString(`^[A-Za-z0-9_.-]{1,64}$`, cfg.CookieName); !valid {
+		return errors.New("TEAMHUB_SESSION_COOKIE_NAME must match ^[A-Za-z0-9_.-]{1,64}$")
+	}
 	if valid, _ := regexp.MatchString(`^[a-z0-9][a-z0-9_-]{0,63}$`, cfg.ExternalApps.ComposioEnvironmentKey); !valid {
 		return errors.New("TEAMHUB_COMPOSIO_ENVIRONMENT_KEY must match ^[a-z0-9][a-z0-9_-]{0,63}$")
 	}

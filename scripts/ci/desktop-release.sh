@@ -114,6 +114,40 @@ check_target() {
   [[ " $targets " == *" ${1:-} "* ]] || die "needs one of: $targets"
 }
 
+release_flavor() {
+  local raw="${LINGER_FLAVOR:-}"
+  raw="${raw#"${raw%%[![:space:]]*}"}"
+  raw="${raw%"${raw##*[![:space:]]}"}"
+  echo "${raw:-stable}"
+}
+
+flavor_field() {
+  local field="$1" default_value="$2" flavor
+  flavor="$(release_flavor)"
+  [[ "$flavor" == "stable" ]] && { echo "$default_value"; return 0; }
+  node --input-type=module - "$desktop" "$flavor" "$field" "$default_value" <<'NODE' || die "could not resolve $field for LINGER_FLAVOR=$flavor"
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+const [desktopDir, flavorName, fieldPath, fallback] = process.argv.slice(2);
+const { resolveBuildFlavor } = await import(
+  pathToFileURL(path.join(desktopDir, "scripts/flavor.mjs")).href
+);
+let value = resolveBuildFlavor(desktopDir, flavorName, {}).overrides;
+for (const part of fieldPath.split(".")) {
+  value = value && typeof value === "object" ? value[part] : undefined;
+}
+console.log(typeof value === "string" && value ? value : fallback);
+NODE
+}
+
+flavor_artifact_prefix() {
+  flavor_field "release.artifactPrefix" "Linger"
+}
+
+flavor_display_name() {
+  flavor_field "displayName" "Linger"
+}
+
 release_version() {
   [[ "${DESKTOP_VERSION:-}" =~ $version_pattern ]] ||
     die "set DESKTOP_VERSION to the release version (see: $0 version <tag>)"
@@ -425,6 +459,10 @@ cmd_compile() {
       LINGER_SOURCE_ARCHIVE_FILE="$shipped_source" \
       LINGER_BUILD_SOURCE_ARCHIVE_FILE="$full_source" \
       LINGER_DESKTOP_DAEMON_TARGETS="$target" \
+      LINGER_FLAVOR="${LINGER_FLAVOR:-}" \
+      DESKTOP_UPDATE_FEED_URL="${DESKTOP_UPDATE_FEED_URL:-}" \
+      DESKTOP_UPDATE_PUBLIC_KEY_PEM="${DESKTOP_UPDATE_PUBLIC_KEY_PEM:-}" \
+      DESKTOP_REQUIRE_UPDATE_PUBLIC_KEY="${DESKTOP_REQUIRE_UPDATE_PUBLIC_KEY:-}" \
       node build.mjs
   )
   stage_bundled_localmodels_kit "$target"
@@ -452,7 +490,8 @@ ensure_docker_image() {
 }
 
 package_darwin() {
-  local version="$1" pkg="$2" assets="$3" args=()
+  local version="$1" pkg="$2" assets="$3" prefix args=()
+  prefix="$(flavor_artifact_prefix)"
   if [[ "${DESKTOP_REQUIRE_MACOS_SIGNING:-}" == true ]]; then
     [[ -n "${MACOS_DEVELOPER_ID_P12:-}" && -n "${MACOS_DEVELOPER_ID_PASSWORD_FILE:-}" && -n "${MACOS_NOTARY_KEY:-}" ]] ||
       die "MACOS_DEVELOPER_ID_P12, MACOS_DEVELOPER_ID_PASSWORD_FILE, and MACOS_NOTARY_KEY are required when DESKTOP_REQUIRE_MACOS_SIGNING=true (docs/desktop-release.md)"
@@ -467,34 +506,37 @@ package_darwin() {
   fi
   args+=(--update-archive)
   (cd "$desktop" && python3 packaging/mac/package.py "${args[@]}")
-  mv "$pkg/Linger-$version-arm64.dmg" "$assets/Linger-$version-macos-arm64.dmg"
+  mv "$pkg/${prefix}-$version-arm64.dmg" "$assets/${prefix}-$version-macos-arm64.dmg"
   # The installed app replaces itself with this archive (updater.ts).
-  mv "$pkg/Linger-$version-arm64.app.tar.gz" "$assets/Linger-$version-macos-arm64.app.tar.gz"
+  mv "$pkg/${prefix}-$version-arm64.app.tar.gz" "$assets/${prefix}-$version-macos-arm64.app.tar.gz"
 }
 
 package_linux() {
-  local version="$1" pkg="$2" assets="$3"
+  local version="$1" pkg="$2" assets="$3" prefix
+  prefix="$(flavor_artifact_prefix)"
   (cd "$desktop" && python3 packaging/linux/package.py --out "$pkg")
-  mv "$pkg/Linger-$version-linux-x64.tar.gz" "$assets/"
+  mv "$pkg/${prefix}-$version-linux-x64.tar.gz" "$assets/"
 }
 
 package_windows() {
-  local version="$1" pkg="$2" assets="$3" setup
+  local version="$1" pkg="$2" assets="$3" prefix display_name setup
+  prefix="$(flavor_artifact_prefix)"
+  display_name="$(flavor_display_name)"
   ensure_docker_image wintool "$desktop/packaging/win"
   (cd "$desktop" && python3 packaging/win/package.py --out "$pkg")
-  setup="$pkg/Linger-$version-x64-setup.exe"
+  setup="$pkg/${prefix}-$version-x64-setup.exe"
   if [[ -n "${WINDOWS_SIGNING_P12:-}" ]]; then
     command -v osslsigncode >/dev/null || die "WINDOWS_SIGNING_P12 is set but osslsigncode is not installed"
     osslsigncode sign -pkcs12 "$WINDOWS_SIGNING_P12" \
       -readpass "${WINDOWS_SIGNING_PASSWORD_FILE:?WINDOWS_SIGNING_PASSWORD_FILE is required with WINDOWS_SIGNING_P12}" \
-      -n Linger -h sha256 -ts http://timestamp.digicert.com \
+      -n "$display_name" -h sha256 -ts http://timestamp.digicert.com \
       -in "$setup" -out "$setup.signed"
     mv "$setup.signed" "$setup"
   else
     echo "desktop-release: no Authenticode certificate; the setup program is unsigned" >&2
   fi
-  mv "$setup" "$assets/Linger-$version-windows-x64-setup.exe"
-  mv "$pkg/Linger-$version-x64.zip" "$assets/Linger-$version-windows-x64-portable.zip"
+  mv "$setup" "$assets/${prefix}-$version-windows-x64-setup.exe"
+  mv "$pkg/${prefix}-$version-x64.zip" "$assets/${prefix}-$version-windows-x64-portable.zip"
 }
 
 cmd_package() {
@@ -543,9 +585,11 @@ required_installers='macos-arm64.dmg linux-x64.tar.gz windows-x64-setup.exe'
 # from the release of the version it names. Without the key the release goes
 # out without them, and no installed app is offered it.
 cmd_manifest() {
-  local dir="${1:-}" version="${2:-}" entry target suffix packages=()
+  local dir="${1:-}" version="${2:-}" flavor prefix entry target suffix packages=()
   [[ -d "$dir" ]] || die "manifest needs the folder holding the release files"
   [[ "$version" =~ $version_pattern ]] || die "manifest needs the release version"
+  flavor="$(release_flavor)"
+  prefix="$(flavor_artifact_prefix)"
   rm -f "$dir/manifest.json" "$dir/manifest.json.sig"
   if [[ -z "${DESKTOP_UPDATE_KEY:-}" ]]; then
     if [[ "${DESKTOP_REQUIRE_UPDATE_KEY:-}" == true ]]; then
@@ -558,23 +602,24 @@ cmd_manifest() {
   for entry in $update_packages; do
     target="${entry%%:*}"
     suffix="${entry#*:}"
-    [[ -f "$dir/Linger-$version-$suffix" ]] || die "$dir has no Linger-$version-$suffix"
-    packages+=("$target" "Linger-$version-$suffix")
+    [[ -f "$dir/${prefix}-$version-$suffix" ]] || die "$dir has no ${prefix}-$version-$suffix"
+    packages+=("$target" "${prefix}-$version-$suffix")
   done
   for entry in $optional_update_packages; do
     target="${entry%%:*}"
     suffix="${entry#*:}"
-    if [[ -f "$dir/Linger-$version-$suffix" ]]; then
-      packages+=("$target" "Linger-$version-$suffix")
+    if [[ -f "$dir/${prefix}-$version-$suffix" ]]; then
+      packages+=("$target" "${prefix}-$version-$suffix")
     fi
   done
-  # The key file is read only here; the built-in public key decides whether
-  # installed apps would accept the signature.
-  node - "$dir" "$version" "$DESKTOP_UPDATE_KEY" "$desktop/src/main/update-manifest.ts" "${packages[@]}" <<'NODE' ||
+  # The key file is read only here; stable builds verify against UPDATE_PUBLIC_KEY
+  # in update-manifest.ts, while non-stable flavors refuse the stable key and
+  # verify against DESKTOP_UPDATE_PUBLIC_KEY_PEM when supplied.
+  node - "$flavor" "$dir" "$version" "$DESKTOP_UPDATE_KEY" "$desktop/src/main/update-manifest.ts" "${packages[@]}" <<'NODE' ||
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const [dir, version, keyFile, source, ...pairs] = process.argv.slice(2);
+const [flavor, dir, version, keyFile, source, ...pairs] = process.argv.slice(2);
 async function sha256Stream(filePath) {
   const hash = crypto.createHash("sha256");
   for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk);
@@ -594,13 +639,36 @@ async function sha256Stream(filePath) {
     JSON.stringify({ schema: 2, version, packages }, null, 2) + "\n",
   );
   const key = crypto.createPrivateKey(fs.readFileSync(keyFile));
+  if (key.asymmetricKeyType !== "ed25519") {
+    console.error(`desktop-release: DESKTOP_UPDATE_KEY must be an Ed25519 private key (got ${key.asymmetricKeyType || "unknown"})`);
+    process.exit(1);
+  }
   const signature = crypto.sign(null, manifest, key);
   const builtIn = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
     fs.readFileSync(source, "utf8"),
   );
-  if (!builtIn || !crypto.verify(null, manifest, crypto.createPublicKey(builtIn[0]), signature)) {
-    console.error("desktop-release: DESKTOP_UPDATE_KEY is not the key of UPDATE_PUBLIC_KEY in update-manifest.ts; installed apps would refuse this manifest");
-    process.exit(1);
+  if (flavor === "stable") {
+    if (!builtIn || !crypto.verify(null, manifest, crypto.createPublicKey(builtIn[0]), signature)) {
+      console.error("desktop-release: DESKTOP_UPDATE_KEY is not the key of UPDATE_PUBLIC_KEY in update-manifest.ts; installed apps would refuse this manifest");
+      process.exit(1);
+    }
+  } else {
+    const derivedPublic = crypto.createPublicKey(key);
+    const derivedPem = derivedPublic.export({ type: "spki", format: "pem" }).toString().trim();
+    if (builtIn) {
+      const stablePem = crypto.createPublicKey(builtIn[0]).export({ type: "spki", format: "pem" }).toString().trim();
+      if (derivedPem === stablePem) {
+        console.error(`desktop-release: flavor "${flavor}" cannot sign manifests with the stable UPDATE_PUBLIC_KEY`);
+        process.exit(1);
+      }
+    }
+    const expectedPem = (process.env.DESKTOP_UPDATE_PUBLIC_KEY_PEM || "").trim();
+    if (expectedPem) {
+      if (!crypto.verify(null, manifest, crypto.createPublicKey(expectedPem), signature)) {
+        console.error(`desktop-release: DESKTOP_UPDATE_KEY does not match DESKTOP_UPDATE_PUBLIC_KEY_PEM embedded in the ${flavor} build`);
+        process.exit(1);
+      }
+    }
   }
   fs.writeFileSync(path.join(dir, "manifest.json"), manifest);
   fs.writeFileSync(path.join(dir, "manifest.json.sig"), signature.toString("base64") + "\n");
@@ -618,15 +686,16 @@ NODE
 # 2+1 incremental .tar.zst bundles, and the update manifests, signatures,
 # summary, and changelog when present.
 cmd_checksums() {
-  local dir="${1:-}" version="${2:-}" required file files=()
+  local dir="${1:-}" version="${2:-}" prefix required file files=()
   [[ -d "$dir" ]] || die "checksums needs the folder holding the release files"
   [[ "$version" =~ $version_pattern ]] || die "checksums needs the release version"
+  prefix="$(flavor_artifact_prefix)"
   for required in $required_installers; do
-    [[ -f "$dir/Linger-$version-$required" ]] || die "$dir has no Linger-$version-$required"
+    [[ -f "$dir/${prefix}-$version-$required" ]] || die "$dir has no ${prefix}-$version-$required"
   done
   while IFS= read -r file; do
     files+=("$(basename "$file")")
-  done < <(find "$dir" -maxdepth 1 -type f \( -name "Linger-$version-*" -o -name manifest.json -o -name manifest.json.sig -o -name app-manifest.json -o -name app-manifest.json.sig -o -name manifest-summary.json -o -name changelog.json -o -name '*.tar.zst' \) | LC_ALL=C sort)
+  done < <(find "$dir" -maxdepth 1 -type f \( -name "${prefix}-$version-*" -o -name manifest.json -o -name manifest.json.sig -o -name app-manifest.json -o -name app-manifest.json.sig -o -name manifest-summary.json -o -name changelog.json -o -name '*.tar.zst' \) | LC_ALL=C sort)
   : >"$dir/SHA256SUMS.txt.part"
   for file in "${files[@]}"; do
     printf '%s  %s\n' "$(sha256_of "$dir/$file")" "$file" >>"$dir/SHA256SUMS.txt.part"
@@ -669,6 +738,8 @@ cmd_gitlab_upload() {
 # another one gh creates the tag at that repository's default branch.
 cmd_github_release() {
   local dir="${1:-}" tag="${2:-}" version="${3:-}" repo notes flags=()
+  [[ "$(release_flavor)" == "stable" ]] ||
+    die "github-release is only for stable releases; publish $(release_flavor) builds through scripts/ci/canary-r2-publish.mjs"
   [[ -d "$dir" && "$tag" == "desktop-v$version" && "$version" =~ $version_pattern ]] ||
     die "github-release needs the folder of release files, a desktop-v<version> tag and its version"
   [[ -f "$dir/SHA256SUMS.txt" ]] || die "run '$0 checksums $dir $version' first"
@@ -772,6 +843,8 @@ EOF
 
 cmd_publish() {
   local tag="${1:-}" notes_file="" sync_channel_stable=false version repo assets required missing=() rc_jq rc_tags rc_tag
+  [[ "$(release_flavor)" == "stable" ]] ||
+    die "publish is only for stable releases; publish $(release_flavor) builds through scripts/ci/canary-r2-publish.mjs"
   shift || true
   while [[ $# -gt 0 ]]; do
     case "$1" in

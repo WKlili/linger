@@ -49,7 +49,7 @@ const state = vi.hoisted(() => {
     isVisible(): boolean {
       return this.visible;
     }
-    constructor() {
+    constructor(readonly options?: Record<string, unknown>) {
       super();
       windows.push(this);
     }
@@ -104,6 +104,9 @@ vi.mock("electron", () => ({
 vi.mock("../../resources/icon.png", () => ({
   default: new Uint8Array([1, 2]),
 }));
+vi.mock("../../resources/flavors/canary/icon.png", () => ({
+  default: new Uint8Array([3, 4]),
+}));
 vi.mock("../../resources/logo-horizontal.png", () => ({
   default: new Uint8Array([1, 2]),
 }));
@@ -156,6 +159,7 @@ function setupHost(options: {
     | "reboot_required"
     | "failed";
   piPrewarmer?: BundledPiPrewarmHost;
+  flavor?: { id: "stable" | "canary"; displayName: string };
 }) {
   const config = new ConfigStore(path.join(tempDirectory(), "config.json"), {
     ...(options.initialComputerId
@@ -220,6 +224,7 @@ function setupHost(options: {
     show:
       typeof showOption === "function" ? () => showOption(config) : showOption,
     loginItem: { get: () => false, set: () => {} },
+    ...(options.flavor ? { flavor: options.flavor } : {}),
     ...(options.driverInstallPhase
       ? {
           driverUpdater: {
@@ -984,6 +989,39 @@ describe("SetupWindowModule", () => {
       expect(showMainWindow).not.toHaveBeenCalled();
     } finally {
       await host.stop("quit");
+    }
+  });
+
+  it("locks page-title-updated on BrowserWindow for non-stable flavors while allowing stable title updates", async () => {
+    const canary = setupHost({
+      show: true,
+      flavor: { id: "canary", displayName: "Linger Canary" },
+    });
+    await canary.host.start();
+    try {
+      const window = state.windows[0]!;
+      expect(window.options?.title).toBe("Linger Canary");
+      expect(window.webContents.listenerCount("page-title-updated")).toBe(0);
+      expect(window.listenerCount("page-title-updated")).toBe(1);
+      const canaryTitleEvent = { preventDefault: vi.fn() };
+      window.emit("page-title-updated", canaryTitleEvent, "Set Up Linger");
+      expect(canaryTitleEvent.preventDefault).toHaveBeenCalledTimes(1);
+    } finally {
+      await canary.host.stop("quit");
+    }
+
+    state.windows.length = 0;
+
+    const stable = setupHost({ show: true });
+    await stable.host.start();
+    try {
+      const window = state.windows[0]!;
+      expect(window.options?.title).toBe("Set Up Linger");
+      const stableTitleEvent = { preventDefault: vi.fn() };
+      window.emit("page-title-updated", stableTitleEvent, "Set Up Linger");
+      expect(stableTitleEvent.preventDefault).not.toHaveBeenCalled();
+    } finally {
+      await stable.host.stop("quit");
     }
   });
 });

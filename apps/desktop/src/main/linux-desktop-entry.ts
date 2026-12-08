@@ -13,10 +13,11 @@ import path from "node:path";
 import { isNodeError } from "@linger/service-kit";
 
 import { allowLoopbackUpdateFeed } from "./config.js";
+import { DESKTOP_FLAVOR } from "./flavor.js";
 
 // Single source of truth for Linux window identity: Electron 44 derives both
 // X11 WM_CLASS and Wayland app_id from `app.setDesktopName` stripped of `.desktop`.
-export const LINUX_DESKTOP_APP_ID = "linger";
+export const LINUX_DESKTOP_APP_ID = DESKTOP_FLAVOR.linux.desktopAppId;
 export const LINUX_DESKTOP_ENTRY_NAME = `${LINUX_DESKTOP_APP_ID}.desktop`;
 
 // Development and test isolation overrides that redirect the app away from the
@@ -38,6 +39,8 @@ export interface LinuxDesktopEntryDependencies {
   readonly execPath: string;
   readonly resourcesPath: string;
   readonly env: NodeJS.ProcessEnv;
+  readonly appId?: string;
+  readonly displayName?: string;
   readonly exists?: (file: string) => boolean;
   readonly onWriteError?: (error: unknown) => void;
 }
@@ -70,6 +73,7 @@ export function isIsolatedLinuxEnvironment(env: NodeJS.ProcessEnv): boolean {
 export function linuxDesktopEntryPath(
   home: string,
   env: NodeJS.ProcessEnv,
+  appId: string = LINUX_DESKTOP_APP_ID,
 ): string | undefined {
   const xdgDataHome = validPosixAbsolutePath(env.XDG_DATA_HOME);
   const safeHome = validPosixAbsolutePath(home);
@@ -77,7 +81,7 @@ export function linuxDesktopEntryPath(
     xdgDataHome ??
     (safeHome ? path.posix.join(safeHome, ".local", "share") : undefined);
   if (!dataHome) return undefined;
-  return path.posix.join(dataHome, "applications", LINUX_DESKTOP_ENTRY_NAME);
+  return path.posix.join(dataHome, "applications", `${appId}.desktop`);
 }
 
 /**
@@ -105,16 +109,20 @@ export function formatDesktopExecArg(arg: string): string {
   return escapeDesktopString(execToken);
 }
 
-/** Formats the `linger.desktop` file contents according to Desktop Entry 1.0. */
+/** Formats the `<appId>.desktop` file contents according to Desktop Entry 1.0. */
 export function formatLinuxDesktopEntry(options: {
   readonly execPath: string;
   readonly iconPath?: string;
+  readonly appId?: string;
+  readonly displayName?: string;
 }): string {
+  const appId = options.appId ?? LINUX_DESKTOP_APP_ID;
+  const displayName = options.displayName ?? DESKTOP_FLAVOR.displayName;
   const lines = [
     "[Desktop Entry]",
     "Version=1.0",
     "Type=Application",
-    "Name=Linger",
+    `Name=${escapeDesktopString(displayName)}`,
     "Comment=Where people and agents work together in Rooms",
     `TryExec=${escapeDesktopString(options.execPath)}`,
     `Exec=${formatDesktopExecArg(options.execPath)}`,
@@ -124,7 +132,7 @@ export function formatLinuxDesktopEntry(options: {
     "Terminal=false",
     "Categories=Network;Chat;",
     "StartupNotify=true",
-    `StartupWMClass=${LINUX_DESKTOP_APP_ID}`,
+    `StartupWMClass=${appId}`,
   ];
   return `${lines.join("\n")}\n`;
 }
@@ -145,7 +153,10 @@ export function ensureLinuxDesktopEntry(
   const exists = deps.exists ?? existsSync;
   if (!exists(execPath)) return false;
 
-  const entryPath = linuxDesktopEntryPath(deps.home, deps.env);
+  const appId = deps.appId ?? LINUX_DESKTOP_APP_ID;
+  const displayName = deps.displayName ?? DESKTOP_FLAVOR.displayName;
+  const entryName = `${appId}.desktop`;
+  const entryPath = linuxDesktopEntryPath(deps.home, deps.env, appId);
   if (!entryPath) return false;
 
   const resourcesPath = validPosixAbsolutePath(deps.resourcesPath);
@@ -158,6 +169,8 @@ export function ensureLinuxDesktopEntry(
   const desired = formatLinuxDesktopEntry({
     execPath,
     iconPath,
+    appId,
+    displayName,
   });
 
   try {
@@ -175,7 +188,7 @@ export function ensureLinuxDesktopEntry(
 
     const tempPath = path.posix.join(
       applicationsDir,
-      `.${LINUX_DESKTOP_ENTRY_NAME}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+      `.${entryName}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
     );
     try {
       writeFileSync(tempPath, desired, {

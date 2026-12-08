@@ -17,6 +17,8 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { resolveBuildFlavor } from "./flavor.mjs";
+
 const desktop = fileURLToPath(new URL("../", import.meta.url));
 const localDaemon = path.join(desktop, "../computer/local-daemon");
 const windowShareSource = path.join(
@@ -27,9 +29,9 @@ const windowSharePipSource = path.join(
   desktop,
   "packaging/mac/FloatingPIP.swift",
 );
-const windowShareIcon = path.join(desktop, "resources/linger.icns");
 const WINDOW_SHARE_APP_NAME = "LingerWindowShare.app";
-const WINDOW_SHARE_BUNDLE_ID = "com.heylinger.window-share";
+const DEFAULT_WINDOW_SHARE_BUNDLE_ID = "com.heylinger.window-share";
+const DEFAULT_DISPLAY_NAME = "Linger";
 
 // Node platform-arch -> Go GOOS/GOARCH.
 export const DAEMON_TARGETS = {
@@ -114,8 +116,15 @@ export const buildDaemon = async (targets) => {
   );
 };
 
-function windowShareInfoPlist(version) {
+function windowShareInfoPlist(version, displayName, bundleId) {
   const safeVersion = String(version || "1.0.0").replace(/[<>&]/g, "");
+  const safeName = String(displayName || DEFAULT_DISPLAY_NAME).replace(
+    /[<>&]/g,
+    "",
+  );
+  const safeBundleId = String(
+    bundleId || DEFAULT_WINDOW_SHARE_BUNDLE_ID,
+  ).replace(/[<>&]/g, "");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -123,17 +132,17 @@ function windowShareInfoPlist(version) {
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>Linger</string>
+  <string>${safeName}</string>
   <key>CFBundleExecutable</key>
   <string>linger-window-share</string>
   <key>CFBundleIconFile</key>
   <string>linger</string>
   <key>CFBundleIdentifier</key>
-  <string>${WINDOW_SHARE_BUNDLE_ID}</string>
+  <string>${safeBundleId}</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>Linger</string>
+  <string>${safeName}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -151,6 +160,15 @@ function windowShareInfoPlist(version) {
 
 async function stageWindowShareHelper(target, go, version) {
   if (go.goos !== "darwin") return;
+  const flavor = resolveBuildFlavor(desktop);
+  const displayName = flavor.overrides?.displayName ?? DEFAULT_DISPLAY_NAME;
+  const bundleId =
+    flavor.overrides?.macos?.windowShareBundleId ??
+    DEFAULT_WINDOW_SHARE_BUNDLE_ID;
+  const windowShareIcon =
+    flavor.id === "stable"
+      ? path.join(desktop, "resources/linger.icns")
+      : path.join(desktop, "resources/flavors", flavor.id, "linger.icns");
   const outputDir = path.join(desktop, "dist/computer", target);
   const bundleContents = path.join(
     outputDir,
@@ -183,7 +201,7 @@ async function stageWindowShareHelper(target, go, version) {
   }
   await writeFile(
     path.join(bundleContents, "Info.plist"),
-    windowShareInfoPlist(version),
+    windowShareInfoPlist(version, displayName, bundleId),
     "utf8",
   );
   await copyFile(windowShareIcon, path.join(resourcesDir, "linger.icns"));

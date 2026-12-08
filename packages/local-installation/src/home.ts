@@ -10,13 +10,76 @@ export const INSTANCE_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 // Simplex; it marks an instance legacy-migration.ts has not converted yet.
 export const LEGACY_PROJECT_PREFIX = "simplex-";
 
-/** The installation home: LINGER_HOME, else ~/.simplexai. */
+const DEFAULT_HOME_DIR_NAME = ".simplexai";
+const DEFAULT_PREFERRED_WEB_PORT = 3000;
+
+// Build-time flavor defines injected when bundling non-stable desktop builds.
+// Unset in stable builds and tests so official defaults stay unchanged.
+declare const __LINGER_DEFAULT_HOME_DIR__: string | null | undefined;
+declare const __LINGER_PREFERRED_WEB_PORT__: number | null | undefined;
+declare const __LINGER_TEAMHUB_MOBILE_LAN_ADDRESS__: string | null | undefined;
+declare const __LINGER_TEAMHUB_SESSION_COOKIE_NAME__: string | null | undefined;
+declare const __LINGER_ALLOW_LEGACY_MIGRATION__: boolean | null | undefined;
+
+/** Default installation folder name under the user home (`.simplexai` for stable). */
+export function defaultHomeDirName(): string {
+  const configured =
+    typeof __LINGER_DEFAULT_HOME_DIR__ === "undefined"
+      ? undefined
+      : __LINGER_DEFAULT_HOME_DIR__;
+  return configured?.trim() || DEFAULT_HOME_DIR_NAME;
+}
+
+/** Preferred loopback Web port for a new installation (`3000` for stable). */
+export function defaultPreferredWebPort(): number {
+  const configured =
+    typeof __LINGER_PREFERRED_WEB_PORT__ === "undefined"
+      ? undefined
+      : __LINGER_PREFERRED_WEB_PORT__;
+  return typeof configured === "number" &&
+    Number.isSafeInteger(configured) &&
+    configured >= 1024 &&
+    configured <= 65535
+    ? configured
+    : DEFAULT_PREFERRED_WEB_PORT;
+}
+
+/** Flavor override for TeamHub's Mobile LAN listener (`undefined` for stable). */
+export function defaultTeamHubMobileLanAddress(): string | undefined {
+  const configured =
+    typeof __LINGER_TEAMHUB_MOBILE_LAN_ADDRESS__ === "undefined"
+      ? undefined
+      : __LINGER_TEAMHUB_MOBILE_LAN_ADDRESS__;
+  const trimmed = configured?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/** Flavor override for TeamHub's session cookie name (`undefined` for stable). */
+export function defaultTeamHubSessionCookieName(): string | undefined {
+  const configured =
+    typeof __LINGER_TEAMHUB_SESSION_COOKIE_NAME__ === "undefined"
+      ? undefined
+      : __LINGER_TEAMHUB_SESSION_COOKIE_NAME__;
+  const trimmed = configured?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/** Whether legacy Simplex migration runs for this build (`true` for stable). */
+export function legacyMigrationEnabled(): boolean {
+  const configured =
+    typeof __LINGER_ALLOW_LEGACY_MIGRATION__ === "undefined"
+      ? undefined
+      : __LINGER_ALLOW_LEGACY_MIGRATION__;
+  return configured ?? true;
+}
+
+/** The installation home: LINGER_HOME, else ~/.simplexai (or flavor default). */
 export function lingerHome(
   environment: NodeJS.ProcessEnv = process.env,
   userHome: string = homedir(),
 ): string {
   return path.resolve(
-    environment.LINGER_HOME || path.join(userHome, ".simplexai"),
+    environment.LINGER_HOME || path.join(userHome, defaultHomeDirName()),
   );
 }
 

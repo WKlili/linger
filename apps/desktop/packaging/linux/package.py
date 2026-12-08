@@ -31,6 +31,7 @@ DESKTOP = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.dirname(HERE))
 from archive import sha256, tar_gz  # noqa: E402
 import computer_tools  # noqa: E402
+from flavor import STABLE_FLAVOR, load_flavor_or_exit  # noqa: E402
 from native_bundle import check_runtime, check_seed_manifest, check_teamhub  # noqa: E402
 
 TARGET = "linux-x64"
@@ -52,7 +53,7 @@ def electron_zip(version, cache):
     return path
 
 
-def stage_app(version, electron_version, root, cache):
+def stage_app(version, electron_version, root, cache, flavor=STABLE_FLAVOR):
     with zipfile.ZipFile(electron_zip(electron_version, cache)) as archive:
         for info in archive.infolist():
             path = archive.extract(info, root)
@@ -73,13 +74,13 @@ def stage_app(version, electron_version, root, cache):
     shutil.copytree(os.path.join(DESKTOP, "dist"), os.path.join(app_dir, "dist"),
                     ignore=shutil.ignore_patterns("*.map", "computer", "computer-tools"), symlinks=True)
     with open(os.path.join(app_dir, "package.json"), "w") as out:
-        json.dump({"name": "linger-desktop", "productName": "Linger", "version": version,
+        json.dump({"name": "linger-desktop", "productName": flavor.display_name, "version": version,
                    "type": "module", "main": "dist/main/index.mjs"}, out, indent=2)
     computer = os.path.join(resources, "computer")
     os.makedirs(computer)
     shutil.copy2(DAEMON, computer)
     computer_tools.copy(resources, TARGET)
-    shutil.copy2(os.path.join(DESKTOP, "resources", "icon.png"), resources)
+    shutil.copy2(flavor.resource_path(DESKTOP, "icon.png"), os.path.join(resources, "icon.png"))
     os.rename(os.path.join(root, "electron"), os.path.join(root, "linger"))
 
 
@@ -88,6 +89,7 @@ def main():
     parser.add_argument("--out", default=os.path.join(DESKTOP, "out"))
     parser.add_argument("--cache", default=os.path.expanduser("~/.cache/linger-desktop"))
     args = parser.parse_args()
+    flavor = load_flavor_or_exit(DESKTOP)
     with open(os.path.join(DESKTOP, "package.json")) as source:
         package = json.load(source)
     version = package["version"]
@@ -99,11 +101,11 @@ def main():
     check_runtime(TARGET)
     check_seed_manifest(TARGET)
     os.makedirs(args.out, exist_ok=True)
-    name = f"Linger-{version}-{TARGET}"
+    name = f"{flavor.linux.archive_prefix}-{version}-{TARGET}"
     workdir = tempfile.mkdtemp(prefix="linger-linux-")
     try:
         root = os.path.join(workdir, name)
-        stage_app(version, electron_version, root, args.cache)
+        stage_app(version, electron_version, root, args.cache, flavor=flavor)
         output = os.path.join(args.out, f"{name}.tar.gz")
         tar_gz(workdir, name, output, root_owner=True)
         computer_tools.check_archive(output, f"{name}/resources/", TARGET)

@@ -2,6 +2,10 @@ import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import {
+  defaultTeamHubMobileLanAddress,
+  defaultTeamHubSessionCookieName,
+} from "./home.js";
+import {
   atomicPrivate,
   initializeInstance,
   loadInstance,
@@ -439,7 +443,15 @@ export async function prepareSourceConfiguration(
         `Voice stays off: LiveKit could not reserve a local port (${error.message}).\n`,
       );
     }
+    const flavorMobileLanAddress = defaultTeamHubMobileLanAddress();
+    const flavorSessionCookieName = defaultTeamHubSessionCookieName();
     const generated = {
+      ...(flavorMobileLanAddress !== undefined
+        ? { TEAMHUB_MOBILE_LAN_ADDRESS: flavorMobileLanAddress }
+        : {}),
+      ...(flavorSessionCookieName
+        ? { TEAMHUB_SESSION_COOKIE_NAME: flavorSessionCookieName }
+        : {}),
       ...supplied,
       ...user,
       // An installed Linger turns local speech on by default unless the
@@ -449,6 +461,18 @@ export async function prepareSourceConfiguration(
         process.env.LINGER_LOCAL_SPEECH?.trim() ||
         supplied.LINGER_LOCAL_SPEECH?.trim() ||
         "on",
+      ...(process.env.TEAMHUB_MOBILE_LAN_ADDRESS !== undefined
+        ? {
+            TEAMHUB_MOBILE_LAN_ADDRESS:
+              process.env.TEAMHUB_MOBILE_LAN_ADDRESS.trim(),
+          }
+        : {}),
+      ...(process.env.TEAMHUB_SESSION_COOKIE_NAME?.trim()
+        ? {
+            TEAMHUB_SESSION_COOKIE_NAME:
+              process.env.TEAMHUB_SESSION_COOKIE_NAME.trim(),
+          }
+        : {}),
       LOCAL_ENV_FILE: envFile,
       COMPUTER_RELEASE_TARGETS: `${process.platform}-${process.arch}`,
       WEB_HTTP_PORT: String(ports.web),

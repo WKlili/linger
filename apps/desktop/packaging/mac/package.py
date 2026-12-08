@@ -62,19 +62,28 @@ DESKTOP = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.dirname(HERE))
 from archive import sha256, tar_gz  # noqa: E402
 import computer_tools  # noqa: E402
+from flavor import STABLE_FLAVOR, load_flavor_or_exit  # noqa: E402
 from native_bundle import check_runtime, check_seed_manifest, check_teamhub, refresh  # noqa: E402
-BUNDLE_ID = "com.simplexai.linger.desktop.preview"
-# Prompt text for the privacy permissions tasks and voice need. Without
-# NSAppleEventsUsageDescription macOS refuses Apple Events without asking.
-# The microphone text replaces Electron's generic one; the prompt itself also
-# needs the audio-input entitlement in entitlements.plist.
-PRIVACY_USAGE = {
-    "NSMicrophoneUsageDescription": "Linger uses the microphone for voice conversations and meeting recordings you start.",
-    "NSAppleEventsUsageDescription": "Tasks you send to Linger can control apps on this Mac for you.",
-    "NSDownloadsFolderUsageDescription": "Tasks you send to Linger can read and organize your downloads.",
-    "NSDocumentsFolderUsageDescription": "Tasks you send to Linger can read and edit your documents.",
-    "NSDesktopFolderUsageDescription": "Tasks you send to Linger can read and edit files on your desktop.",
-}
+BUNDLE_ID = STABLE_FLAVOR.macos.bundle_id
+
+
+def privacy_usage(display_name="Linger"):
+    """Prompt text for the privacy permissions tasks and voice need.
+
+    Without NSAppleEventsUsageDescription macOS refuses Apple Events without
+    asking. The microphone text replaces Electron's generic one; the prompt
+    itself also needs the audio-input entitlement in entitlements.plist.
+    """
+    return {
+        "NSMicrophoneUsageDescription": f"{display_name} uses the microphone for voice conversations and meeting recordings you start.",
+        "NSAppleEventsUsageDescription": f"Tasks you send to {display_name} can control apps on this Mac for you.",
+        "NSDownloadsFolderUsageDescription": f"Tasks you send to {display_name} can read and organize your downloads.",
+        "NSDocumentsFolderUsageDescription": f"Tasks you send to {display_name} can read and edit your documents.",
+        "NSDesktopFolderUsageDescription": f"Tasks you send to {display_name} can read and edit files on your desktop.",
+    }
+
+
+PRIVACY_USAGE = privacy_usage()
 # macOS refuses to open the app on an older system. The bundled PostgreSQL and
 # LiveKit's ffmpeg are built for 14.0; keep in step with MIN_MACOS in
 # src/main/local-server.ts.
@@ -154,13 +163,13 @@ def electron_zip(version, arch, cache):
     return path
 
 
-def extract_app(zip_path, destination):
-    """Copies Electron.app to destination/Linger.app, keeping symlinks and modes."""
+def extract_app(zip_path, destination, app_name="Linger.app"):
+    """Copies Electron.app to destination/<app_name>, keeping symlinks and modes."""
     with zipfile.ZipFile(zip_path) as archive:
         for info in archive.infolist():
             if not info.filename.startswith("Electron.app/"):
                 continue
-            target = os.path.join(destination, "Linger.app" + info.filename[len("Electron.app"):])
+            target = os.path.join(destination, app_name + info.filename[len("Electron.app"):])
             mode = info.external_attr >> 16
             if info.filename.endswith("/"):
                 os.makedirs(target, exist_ok=True)
@@ -173,7 +182,7 @@ def extract_app(zip_path, destination):
                 with open(target, "wb") as out:
                     out.write(data)
                 os.chmod(target, (mode & 0o777) or 0o644)
-    return os.path.join(destination, "Linger.app")
+    return os.path.join(destination, app_name)
 
 
 def update_plist(path, **values):
@@ -184,9 +193,9 @@ def update_plist(path, **values):
         plistlib.dump(info, out)
 
 
-def write_icon(resources):
+def write_icon(resources, flavor=STABLE_FLAVOR):
     """electron.icns is the logo's macOS icon (apps/assets/logo/macos)."""
-    shutil.copy(os.path.join(DESKTOP, "resources", "linger.icns"), os.path.join(resources, "electron.icns"))
+    shutil.copy(flavor.resource_path(DESKTOP, "linger.icns"), os.path.join(resources, "electron.icns"))
 
 
 # With the grammatical-gender variants Chromium picks from the user's settings.
@@ -202,9 +211,13 @@ def remove_locales(contents):
                 folders.remove(name)
 
 
-def stage_app(arch, version, electron_version, workdir, cache):
+def stage_app(arch, version, electron_version, workdir, cache, flavor=STABLE_FLAVOR):
     stage = os.path.join(workdir, "stage")
-    app = extract_app(electron_zip(electron_version, arch, cache), stage)
+    app = extract_app(
+        electron_zip(electron_version, arch, cache),
+        stage,
+        app_name=flavor.macos.app_name,
+    )
     contents = os.path.join(app, "Contents")
     resources = os.path.join(contents, "Resources")
     # Electron treats a bundle with default_app.asar, or an executable named
@@ -228,29 +241,29 @@ def stage_app(arch, version, electron_version, workdir, cache):
 
     shutil.copytree(dist, os.path.join(app_dir, "dist"), ignore=ignore, symlinks=True)
     with open(os.path.join(app_dir, "package.json"), "w") as out:
-        json.dump({"name": "linger-desktop", "productName": "Linger", "version": version,
+        json.dump({"name": "linger-desktop", "productName": flavor.display_name, "version": version,
                    "type": "module", "main": "dist/main/index.mjs"}, out, indent=2)
     computer = os.path.join(resources, "computer")
     os.makedirs(computer)
     shutil.copy2(daemon_binary(arch), computer)
     helper = window_share_binary(arch)
     if os.path.isfile(helper):
-        stage_window_share_bundle(computer, helper, version)
+        stage_window_share_bundle(computer, helper, version, flavor=flavor)
     computer_tools.copy(resources, target)
-    write_icon(resources)
+    write_icon(resources, flavor=flavor)
 
     os.rename(os.path.join(contents, "MacOS", "Electron"), os.path.join(contents, "MacOS", "Linger"))
-    update_plist(os.path.join(contents, "Info.plist"), CFBundleName="Linger",
-                 CFBundleDisplayName="Linger", CFBundleExecutable="Linger",
-                 CFBundleIdentifier=BUNDLE_ID, CFBundleShortVersionString=version,
+    update_plist(os.path.join(contents, "Info.plist"), CFBundleName=flavor.display_name,
+                 CFBundleDisplayName=flavor.display_name, CFBundleExecutable="Linger",
+                 CFBundleIdentifier=flavor.macos.bundle_id, CFBundleShortVersionString=version,
                  CFBundleVersion=version, LSMinimumSystemVersion=MINIMUM_MACOS,
-                 **PRIVACY_USAGE)
+                 **privacy_usage(flavor.display_name))
     frameworks = os.path.join(contents, "Frameworks")
     for name in sorted(os.listdir(frameworks)):
         if not (name.startswith("Electron Helper") and name.endswith(".app")):
             continue
         suffix = name[len("Electron Helper"):-len(".app")]
-        helper = f"Linger Helper{suffix}"
+        helper = f"{flavor.display_name} Helper{suffix}"
         old = os.path.join(frameworks, name)
         os.rename(os.path.join(old, "Contents", "MacOS", name[:-4]),
                   os.path.join(old, "Contents", "MacOS", helper))
@@ -258,7 +271,7 @@ def stage_app(arch, version, electron_version, workdir, cache):
         # it macOS cannot start the renamed executable.
         update_plist(os.path.join(old, "Contents", "Info.plist"), CFBundleExecutable=helper,
                      CFBundleName=helper, CFBundleDisplayName=helper,
-                     CFBundleIdentifier=BUNDLE_ID + ".helper" + suffix.replace(" ", "").replace("(", ".").replace(")", "").lower())
+                     CFBundleIdentifier=flavor.macos.bundle_id + ".helper" + suffix.replace(" ", "").replace("(", ".").replace(")", "").lower())
         os.rename(old, os.path.join(frameworks, helper + ".app"))
     os.symlink("/Applications", os.path.join(stage, "Applications"))
     return stage, app
@@ -290,7 +303,7 @@ def window_share_binary(arch):
     return bundled
 
 
-def stage_window_share_bundle(computer_dir, helper_binary, version):
+def stage_window_share_bundle(computer_dir, helper_binary, version, flavor=STABLE_FLAVOR):
     """Packages linger-window-share inside LingerWindowShare.app so macOS's
     ScreenCaptureKit menu-bar popover displays Linger's name and icon."""
     bundle_contents = os.path.join(computer_dir, WINDOW_SHARE_APP, "Contents")
@@ -301,15 +314,15 @@ def stage_window_share_bundle(computer_dir, helper_binary, version):
     dest = os.path.join(macos_dir, WINDOW_SHARE_EXECUTABLE)
     shutil.copy2(helper_binary, dest)
     os.chmod(dest, 0o755)
-    shutil.copy2(os.path.join(DESKTOP, "resources", "linger.icns"), os.path.join(resources_dir, "linger.icns"))
+    shutil.copy2(flavor.resource_path(DESKTOP, "linger.icns"), os.path.join(resources_dir, "linger.icns"))
     info = {
         "CFBundleDevelopmentRegion": "en",
-        "CFBundleDisplayName": "Linger",
+        "CFBundleDisplayName": flavor.display_name,
         "CFBundleExecutable": WINDOW_SHARE_EXECUTABLE,
         "CFBundleIconFile": "linger",
-        "CFBundleIdentifier": WINDOW_SHARE_BUNDLE_ID,
+        "CFBundleIdentifier": flavor.macos.window_share_bundle_id,
         "CFBundleInfoDictionaryVersion": "6.0",
-        "CFBundleName": "Linger",
+        "CFBundleName": flavor.display_name,
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version,
         "CFBundleVersion": version,
@@ -619,7 +632,10 @@ class Signing:
                 time.sleep(delay_seconds)
 
 
-def build_dmg(stage, workdir, output, volume_name):
+def build_dmg(stage, workdir, output, volume_name, app_name=None):
+    if app_name is None:
+        apps = sorted(name for name in os.listdir(stage) if name.endswith(".app"))
+        app_name = apps[0] if apps else STABLE_FLAVOR.macos.app_name
     size = sum(os.path.getsize(os.path.join(root, f)) for root, _, files in os.walk(stage)
                for f in files if not os.path.islink(os.path.join(root, f)))
     volume = os.path.join(workdir, "vol.hfs")
@@ -633,7 +649,7 @@ def build_dmg(stage, workdir, output, volume_name):
     # layout in DS_Store points at the background by catalog ID, so /.background
     # and its image must be the first items (IDs 16 and 17).
     script = (
-        'python3 dsstore.py DS_Store "$1" && '
+        'python3 dsstore.py DS_Store "$1" "$2" && '
         'mkfs.hfsplus -v "$1" vol.hfs && '
         'hfsplus vol.hfs mkdir /.background && '
         'hfsplus vol.hfs add background.tiff /.background/background.tiff && '
@@ -641,7 +657,7 @@ def build_dmg(stage, workdir, output, volume_name):
         'hfsplus vol.hfs add DS_Store /.DS_Store && '
         'dmg dmg vol.hfs out.dmg'
     )
-    dmgtool(workdir, "sh", "-ec", script, "_", volume_name)
+    dmgtool(workdir, "sh", "-ec", script, "_", volume_name, app_name)
     # The container writes out.dmg as root; a copy is this user's to sign.
     shutil.copyfile(os.path.join(workdir, "out.dmg"), output)
     os.remove(os.path.join(workdir, "out.dmg"))
@@ -653,7 +669,7 @@ def update_archive(app, output):
     print(f"{output} {os.path.getsize(output)} sha256={sha256(output)}", flush=True)
 
 
-def emit_outputs(stage, app, workdir, out_dir, version, arch, signing, include_update_archive):
+def emit_outputs(stage, app, workdir, out_dir, version, arch, signing, include_update_archive, flavor=STABLE_FLAVOR):
     """Produces the signed/notarized DMG and optional update archive.
 
     When --notary-key is set, notarizes and staples Linger.app before
@@ -685,19 +701,19 @@ def emit_outputs(stage, app, workdir, out_dir, version, arch, signing, include_u
                 "(Contents/CodeResources); Linger.app must be stapled before building the DMG"
             )
 
-    output = os.path.join(out_dir, f"Linger-{version}-{arch}.dmg")
+    output = os.path.join(out_dir, f"{flavor.release.artifact_prefix}-{version}-{arch}.dmg")
 
     def make_dmg():
-        build_dmg(stage, workdir, output, f"Linger {version}")
+        build_dmg(stage, workdir, output, f"{flavor.display_name} {version}")
         signing.sign_dmg(output)
         signing.notarize(output)
         print(f"{output} {os.path.getsize(output)} sha256={sha256(output)}", flush=True)
 
     if include_update_archive:
         def make_update():
-            archive = os.path.join(out_dir, f"Linger-{version}-{arch}.app.tar.gz")
+            archive = os.path.join(out_dir, f"{flavor.release.artifact_prefix}-{version}-{arch}.app.tar.gz")
             update_archive(app, archive)
-            computer_tools.check_archive(archive, "Linger.app/Contents/Resources/", f"darwin-{arch}")
+            computer_tools.check_archive(archive, f"{flavor.macos.app_name}/Contents/Resources/", f"darwin-{arch}")
 
         # Both threads only read the already-signed, stapled bundle and write
         # separate outputs.
@@ -721,6 +737,7 @@ def main():
     parser.add_argument("--developer-id-password", help="file holding the .p12 password")
     parser.add_argument("--notary-key", help="App Store Connect API key (JSON) for notarization")
     args = parser.parse_args()
+    flavor = load_flavor_or_exit(DESKTOP)
     signing = Signing(args.rcodesign, args.developer_id, args.developer_id_password, args.notary_key)
     with open(os.path.join(DESKTOP, "package.json")) as source:
         package = json.load(source)
@@ -746,12 +763,12 @@ def main():
     for arch in arches:
         workdir = tempfile.mkdtemp(prefix=f"linger-dmg-{arch}-")
         try:
-            stage, app = stage_app(arch, version, electron_version, workdir, args.cache)
+            stage, app = stage_app(arch, version, electron_version, workdir, args.cache, flavor=flavor)
             if args.notary_key:
                 check_bundled_archives(app)
             signing.sign_app(app, f"darwin-{arch}")
             computer_tools.check(os.path.join(app, RESOURCES), f"darwin-{arch}")
-            emit_outputs(stage, app, workdir, args.out, version, arch, signing, args.update_archive)
+            emit_outputs(stage, app, workdir, args.out, version, arch, signing, args.update_archive, flavor=flavor)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 

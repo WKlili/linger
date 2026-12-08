@@ -38,6 +38,21 @@ inputs:
   upload-artifacts:
     description: Upload individual release files as workflow artifacts (set false when caller uploads grouped test artifacts).
     default: "true"
+  flavor:
+    description: Desktop build flavor (stable or canary).
+    default: "stable"
+  artifact-prefix:
+    description: Filename prefix for produced installers and update archives (Linger or Linger-Canary).
+    default: "Linger"
+  update-public-key-pem:
+    description: Optional Ed25519 SPKI public key PEM embedded into non-stable flavor builds.
+    default: ""
+  update-feed-url:
+    description: Optional HTTPS update feed URL override embedded into non-stable flavor builds.
+    default: ""
+  require-update-public-key:
+    description: When true, fail non-stable flavor builds if update-public-key-pem is empty.
+    default: "false"
 
 runs:
   using: composite
@@ -231,6 +246,10 @@ runs:
         LINGER_DIAGNOSTICS_UPLOAD_URL: ${{ inputs.diagnostics-upload-url }}
         DESKTOP_REQUIRE_MACOS_SIGNING: ${{ inputs.require-macos-signing }}
         LINGER_MACOS_WINDOW_SHARE_BIN: ${{ inputs.macos-window-share-bin }}
+        LINGER_FLAVOR: ${{ inputs.flavor }}
+        DESKTOP_UPDATE_FEED_URL: ${{ inputs.update-feed-url }}
+        DESKTOP_UPDATE_PUBLIC_KEY_PEM: ${{ inputs.update-public-key-pem }}
+        DESKTOP_REQUIRE_UPDATE_PUBLIC_KEY: ${{ inputs.require-update-public-key }}
       run: scripts/ci/desktop-release.sh build ${{ inputs.target }}
     - name: Prune unused Go build cache entries
       if: success() && steps.gobuild.outputs.cache-hit != 'true'
@@ -247,21 +266,27 @@ runs:
     - name: Record macOS package digests
       if: inputs.target == 'darwin-arm64'
       shell: bash
+      env:
+        ARTIFACT_PREFIX: ${{ inputs.artifact-prefix }}
       run: |
         cd "$RELEASE_OUT/assets"
-        sha256sum "Linger-$DESKTOP_VERSION-macos-arm64.dmg" "Linger-$DESKTOP_VERSION-macos-arm64.app.tar.gz" > macos-arm64.sha256
+        sha256sum "${ARTIFACT_PREFIX}-$DESKTOP_VERSION-macos-arm64.dmg" "${ARTIFACT_PREFIX}-$DESKTOP_VERSION-macos-arm64.app.tar.gz" > macos-arm64.sha256
     - name: Record Linux package digest
       if: inputs.target == 'linux-x64'
       shell: bash
+      env:
+        ARTIFACT_PREFIX: ${{ inputs.artifact-prefix }}
       run: |
         cd "$RELEASE_OUT/assets"
-        sha256sum "Linger-$DESKTOP_VERSION-linux-x64.tar.gz" > linux-x64.sha256
+        sha256sum "${ARTIFACT_PREFIX}-$DESKTOP_VERSION-linux-x64.tar.gz" > linux-x64.sha256
     - name: Record Windows Setup digest
       if: inputs.target == 'win32-x64'
       shell: bash
+      env:
+        ARTIFACT_PREFIX: ${{ inputs.artifact-prefix }}
       run: |
         cd "$RELEASE_OUT/assets"
-        sha256sum "Linger-$DESKTOP_VERSION-windows-x64-setup.exe" > windows-setup.sha256
+        sha256sum "${ARTIFACT_PREFIX}-$DESKTOP_VERSION-windows-x64-setup.exe" > windows-setup.sha256
     - name: Remove signing files
       if: always()
       shell: bash
@@ -272,14 +297,14 @@ runs:
     - uses: actions/upload-artifact@v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'darwin-arm64'
       with:
-        path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-macos-arm64.dmg
+        path: ${{ env.RELEASE_OUT }}/assets/${{ inputs.artifact-prefix }}-${{ env.DESKTOP_VERSION }}-macos-arm64.dmg
         archive: false
         if-no-files-found: error
         retention-days: 14
     - uses: actions/upload-artifact@v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'darwin-arm64'
       with:
-        path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-macos-arm64.app.tar.gz
+        path: ${{ env.RELEASE_OUT }}/assets/${{ inputs.artifact-prefix }}-${{ env.DESKTOP_VERSION }}-macos-arm64.app.tar.gz
         archive: false
         if-no-files-found: error
         retention-days: 14
@@ -293,7 +318,7 @@ runs:
     - uses: actions/upload-artifact@v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'linux-x64'
       with:
-        path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-linux-x64.tar.gz
+        path: ${{ env.RELEASE_OUT }}/assets/${{ inputs.artifact-prefix }}-${{ env.DESKTOP_VERSION }}-linux-x64.tar.gz
         archive: false
         if-no-files-found: error
         retention-days: 14
@@ -307,14 +332,14 @@ runs:
     - uses: actions/upload-artifact@v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'win32-x64'
       with:
-        path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-windows-x64-setup.exe
+        path: ${{ env.RELEASE_OUT }}/assets/${{ inputs.artifact-prefix }}-${{ env.DESKTOP_VERSION }}-windows-x64-setup.exe
         archive: false
         if-no-files-found: error
         retention-days: 14
     - uses: actions/upload-artifact@v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'win32-x64'
       with:
-        path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-windows-x64-portable.zip
+        path: ${{ env.RELEASE_OUT }}/assets/${{ inputs.artifact-prefix }}-${{ env.DESKTOP_VERSION }}-windows-x64-portable.zip
         archive: false
         if-no-files-found: error
         retention-days: 14

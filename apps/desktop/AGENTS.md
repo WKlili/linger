@@ -1648,3 +1648,32 @@ building a package.
   `window.lingerDesktop.update.getChangelog()` and `markChangelogSeen(version)`
   and persists `lastSeenChangelogVersion` in `config.json` (returned on
   `update.getInfo()`).
+- Build flavors (`flavors.json`, `scripts/flavor.mjs`, `src/main/flavor.ts`):
+  `LINGER_FLAVOR` selects a build-time identity (`stable` by default, using
+  in-code defaults with empty overrides; unknown values fail the build).
+  `scripts/build-steps.mjs` injects `desktopFlavorDefines` into the desktop
+  esbuild bundles and passes `localInstallationFlavorDefines` to
+  `apps/linger-installer/scripts/build.mjs` (`--flavor-defines`) so side-by-side
+  flavors such as `canary` isolate `userData`, install home (`~/.linger-canary`,
+  with a `.linger-flavor` ownership marker preventing cross-flavor takeover in
+  setup, pre-staging, install, and startup),
+  default workspace (`~/Linger Canary`), preferred Web port (`3100`),
+  `TEAMHUB_MOBILE_LAN_ADDRESS` (`0.0.0.0:7797`), `TEAMHUB_SESSION_COOKIE_NAME`
+  (`teamhub_session_canary`), update staging/old prefixes
+  (`.Linger-canary-update-` / `.Linger-canary-old-`), Windows Start Menu
+  shortcut / AUMID / uninstall key, and disable legacy Simplex migration.
+  Packaging (`packaging/flavor.py`, `packaging/mac/`, `packaging/win/`,
+  `packaging/linux/`, `scripts/build-daemon.mjs`) reads the same `flavors.json`
+  table and `resources/flavors/<id>/` icons (`icon.png`, `linger.icns`,
+  `linger.ico`); desktop chrome adds a Canary amber tray pip
+  (`src/main/tray-icon.ts`), window icon/titlebar brand (`Linger Canary`),
+  non-stable default Computer display name suffix
+  (`defaultComputerDisplayName`), and distinct Linux desktop entry
+  (`linger-canary.desktop`). Updates resolve `DEFAULT_FEED_URL` and manual
+  download links from `DESKTOP_FLAVOR.release` (honoring build-time
+  `DESKTOP_UPDATE_FEED_URL` for non-stable flavors while leaving
+  `LINGER_UPDATE_FEED_URL` for runtime overrides in both `BundleUpdaterModule`
+  and `UpdaterModule`), embed a distinct Ed25519 public key via
+  `__DESKTOP_UPDATE_PUBLIC_KEY__` (refusing the stable key and failing closed
+  when unconfigured), and disable V2 `BundleUpdaterModule` when
+  `enableBundleUpdater` is `false`.

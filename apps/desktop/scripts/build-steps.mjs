@@ -10,6 +10,12 @@ import path from "node:path";
 import { buildChangelogFeed } from "../../../scripts/ci/changelog.mjs";
 import { buildTeamhubLauncher } from "./build-daemon.mjs";
 import { hostedDiagnosticsUploadUrl } from "./diagnostics-upload-url.mjs";
+import {
+  desktopFlavorDefines,
+  localInstallationFlavorDefines,
+  resolveBuildFlavor,
+  resolveBuildUpdatePublicKey,
+} from "./flavor.mjs";
 import { stageBundledLocalmodelsKit } from "./stage-bundled-localmodels-kit.mjs";
 
 // Some bundled dependencies still call require().
@@ -43,6 +49,8 @@ export function loadBundledChangelog(desktopDir, version) {
 export function desktopEsbuildConfigs({
   desktopDir,
   version,
+  flavor = resolveBuildFlavor(desktopDir),
+  updatePublicKey = resolveBuildUpdatePublicKey(desktopDir, flavor),
   sourceArchive = null,
   sourceDependencies = null,
   bundledChangelog = loadBundledChangelog(desktopDir, version),
@@ -63,6 +71,8 @@ export function desktopEsbuildConfigs({
       __SOURCE_DEPENDENCIES__: JSON.stringify(sourceDependencies),
       __BUNDLED_CHANGELOG__: JSON.stringify(bundledChangelog),
       __HOSTED_DIAGNOSTICS_UPLOAD_URL__: JSON.stringify(diagnosticsUploadUrl),
+      __DESKTOP_UPDATE_PUBLIC_KEY__: JSON.stringify(updatePublicKey),
+      ...desktopFlavorDefines(flavor),
     },
     logLevel: "warning",
   };
@@ -127,6 +137,7 @@ export async function buildInstallerBundle({
   bundledSource,
   sourceArchive = null,
   env = process.env,
+  flavor = resolveBuildFlavor(desktopDir, env.LINGER_FLAVOR, env),
   preserveNativeArchives = false,
   allowMissingNativeArchives = false,
   log = console.log,
@@ -137,10 +148,14 @@ export async function buildInstallerBundle({
   );
   const installerDist = path.resolve(desktopDir, "../linger-installer/dist");
   const targetDir = path.join(desktopDir, "dist", "installer");
+  const installerArgs = [
+    "--flavor-defines",
+    JSON.stringify(localInstallationFlavorDefines(flavor)),
+  ];
 
   await runNodeScript(
     installerScript,
-    [],
+    installerArgs,
     "installer build failed",
     desktopDir,
   );

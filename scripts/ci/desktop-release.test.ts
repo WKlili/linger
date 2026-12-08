@@ -1431,3 +1431,130 @@ describe("desktop-release.sh package Docker images", () => {
     expect(calls).not.toContain("build -q");
   });
 });
+
+describe("desktop-release.sh canary flavor isolation", () => {
+  const version = "0.2.4-canary.1";
+
+  function createCanaryReleaseDir() {
+    const dir = folder();
+    const files = [
+      `Linger-Canary-${version}-macos-arm64.dmg`,
+      `Linger-Canary-${version}-macos-arm64.app.tar.gz`,
+      `Linger-Canary-${version}-linux-x64.tar.gz`,
+      `Linger-Canary-${version}-windows-x64-setup.exe`,
+      `Linger-Canary-${version}-windows-x64-portable.zip`,
+    ];
+    for (const name of files) writeFileSync(join(dir, name), name);
+    return dir;
+  }
+
+  it("signs canary manifests with Linger-Canary filenames and writes canary checksums", () => {
+    const dir = createCanaryReleaseDir();
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const keyFile = join(folder(), "canary.pem");
+    writeFileSync(
+      keyFile,
+      privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    );
+    const publicPem = publicKey
+      .export({ type: "spki", format: "pem" })
+      .toString();
+
+    const manifestRes = run(["manifest", dir, version], {
+      LINGER_FLAVOR: "canary",
+      DESKTOP_UPDATE_KEY: keyFile,
+      DESKTOP_UPDATE_PUBLIC_KEY_PEM: publicPem,
+      DESKTOP_REQUIRE_UPDATE_KEY: "true",
+    });
+    expect(manifestRes.status).toBe(0);
+
+    const bytes = readFileSync(join(dir, "manifest.json"));
+    const sig = readFileSync(join(dir, "manifest.json.sig"), "utf8");
+    expect(verify(null, bytes, publicKey, Buffer.from(sig, "base64"))).toBe(
+      true,
+    );
+    const parsed = JSON.parse(bytes.toString("utf8")) as {
+      version: string;
+      packages: Record<string, { file: string }>;
+    };
+    expect(parsed.version).toBe(version);
+    expect(parsed.packages["darwin-arm64"]?.file).toBe(
+      `Linger-Canary-${version}-macos-arm64.app.tar.gz`,
+    );
+    expect(parsed.packages["win32-x64"]?.file).toBe(
+      `Linger-Canary-${version}-windows-x64-setup.exe`,
+    );
+    expect(parsed.packages["win32-x64-archive"]?.file).toBe(
+      `Linger-Canary-${version}-windows-x64-portable.zip`,
+    );
+    expect(parsed.packages["linux-x64"]?.file).toBe(
+      `Linger-Canary-${version}-linux-x64.tar.gz`,
+    );
+
+    const sumsRes = run(["checksums", dir, version], {
+      LINGER_FLAVOR: "canary",
+    });
+    expect(sumsRes.status).toBe(0);
+    const sums = readFileSync(join(dir, "SHA256SUMS.txt"), "utf8");
+    expect(sums).toContain(`Linger-Canary-${version}-macos-arm64.dmg`);
+    expect(sums).toContain("  manifest.json\n");
+    expect(sums).toContain("  manifest.json.sig\n");
+  });
+
+  it("refuses signing canary with the stable key or publishing canary to GitHub Releases", () => {
+    const dir = createCanaryReleaseDir();
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const root = folder();
+    mkdirSync(join(root, "scripts/ci"), { recursive: true });
+    mkdirSync(join(root, "apps/desktop/scripts"), { recursive: true });
+    mkdirSync(join(root, "apps/desktop/src/main"), { recursive: true });
+    copyFileSync(script, join(root, "scripts/ci/desktop-release.sh"));
+    copyFileSync(
+      join(process.cwd(), "apps/desktop/flavors.json"),
+      join(root, "apps/desktop/flavors.json"),
+    );
+    copyFileSync(
+      join(process.cwd(), "apps/desktop/scripts/flavor.mjs"),
+      join(root, "apps/desktop/scripts/flavor.mjs"),
+    );
+    const stablePem = publicKey
+      .export({ type: "spki", format: "pem" })
+      .toString()
+      .trim();
+    writeFileSync(
+      join(root, "apps/desktop/src/main/update-manifest.ts"),
+      `export const UPDATE_PUBLIC_KEY = \`${stablePem}\`;\n`,
+    );
+    const stableKeyFile = join(folder(), "stable.pem");
+    writeFileSync(
+      stableKeyFile,
+      privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    );
+
+    const wrongKey = run(
+      ["manifest", dir, version],
+      {
+        LINGER_FLAVOR: "canary",
+        DESKTOP_UPDATE_KEY: stableKeyFile,
+      },
+      join(root, "scripts/ci/desktop-release.sh"),
+    );
+    expect(wrongKey.status).toBe(1);
+    expect(wrongKey.stderr).toContain("cannot sign manifests with the stable");
+
+    const ghRelease = run(
+      ["github-release", dir, `desktop-v${version}`, version],
+      {
+        LINGER_FLAVOR: "canary",
+      },
+    );
+    expect(ghRelease.status).toBe(1);
+    expect(ghRelease.stderr).toContain("only for stable releases");
+
+    const publishRes = run(["publish", `desktop-v${version}`], {
+      LINGER_FLAVOR: "canary",
+    });
+    expect(publishRes.status).toBe(1);
+    expect(publishRes.stderr).toContain("only for stable releases");
+  });
+});

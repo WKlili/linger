@@ -1490,6 +1490,102 @@ describe("UpdaterModule with Windows archive self-update", () => {
     await host.stop("update");
   });
 
+  it("isolates custom flavor staging prefixes, uninstall registry key, and cleanup from sibling stable directories", async () => {
+    const feed = windowsRelease("0.17.0");
+    const { calls, spawn } = recorder();
+    const canaryRegistryKey =
+      "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Linger Canary";
+    const { updater, programs, installDir, logs, quits, host } = await setupWin(
+      feed,
+      {
+        spawn,
+        stagedPrefix: ".Linger-canary-update-",
+        oldPrefix: ".Linger-canary-old-",
+        uninstallRegistryKey: canaryRegistryKey,
+        cleanupDelayMs: 0,
+      },
+    );
+    // Sibling stable leftovers beside installDir must stay untouched when canary cleans up.
+    const stableOld = path.join(programs, ".Linger-old-123");
+    const stableStage = path.join(programs, ".Linger-update-0.16.9");
+    const canaryOld = path.join(programs, ".Linger-canary-old-123");
+    const canaryOldStage = path.join(programs, ".Linger-canary-update-0.16.9");
+    mkdirSync(stableOld, { recursive: true });
+    mkdirSync(stableStage, { recursive: true });
+    mkdirSync(canaryOld, { recursive: true });
+    mkdirSync(canaryOldStage, { recursive: true });
+
+    await updater.check();
+    const expectedStaged = path.join(
+      programs,
+      ".Linger-canary-update-0.17.0",
+      "Linger",
+    );
+    expect(existsSync(expectedStaged)).toBe(true);
+    expect(existsSync(canaryOld)).toBe(false);
+    expect(existsSync(canaryOldStage)).toBe(false);
+    expect(existsSync(stableOld)).toBe(true);
+    expect(existsSync(stableStage)).toBe(true);
+
+    await updater.install();
+    await waitFor(() => quits() === 1);
+    const configPath = calls[0]!.args[1]!;
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(config).toEqual({
+      parentPid: process.pid,
+      installDir,
+      stagedDir: expectedStaged,
+      version: "0.17.0",
+      logPath: path.join(logs, "update-apply-0.17.0.log"),
+      registryKey: canaryRegistryKey,
+      stagedDirPrefix: ".Linger-canary-update-",
+      oldDirPrefix: ".Linger-canary-old-",
+    });
+    await host.stop("update");
+  });
+
+  it("honors runtime LINGER_UPDATE_FEED_URL overrides in UpdaterModule.#check", async () => {
+    const prevFeed = process.env.LINGER_UPDATE_FEED_URL;
+    const prevAllow = process.env.LINGER_ALLOW_LOOPBACK_TEST_FEED;
+    try {
+      const blockedFeed = windowsRelease("0.17.0");
+      process.env.LINGER_UPDATE_FEED_URL = "http://127.0.0.1:8787";
+      delete process.env.LINGER_ALLOW_LOOPBACK_TEST_FEED;
+      const blocked = await setupWin(blockedFeed, { cleanupDelayMs: 60_000 });
+      await blocked.updater.check();
+      expect(blocked.updater.state()).toEqual({
+        kind: "failed",
+        error: "The update feed must use https",
+      });
+      expect(blockedFeed.requested).toEqual([]);
+      await blocked.host.stop("update");
+
+      process.env.LINGER_ALLOW_LOOPBACK_TEST_FEED = "1";
+      const allowedFeed = windowsRelease("0.17.0", {
+        feed: "http://127.0.0.1:8787",
+      });
+      const allowed = await setupWin(allowedFeed, { cleanupDelayMs: 60_000 });
+      await allowed.updater.check();
+      expect(allowed.updater.state()).toEqual({
+        kind: "ready",
+        version: "0.17.0",
+      });
+      expect(allowedFeed.requested[0]).toBe(
+        "http://127.0.0.1:8787/latest/download/manifest.json",
+      );
+      await allowed.host.stop("update");
+    } finally {
+      if (prevFeed === undefined) delete process.env.LINGER_UPDATE_FEED_URL;
+      else process.env.LINGER_UPDATE_FEED_URL = prevFeed;
+      if (prevAllow === undefined)
+        delete process.env.LINGER_ALLOW_LOOPBACK_TEST_FEED;
+      else process.env.LINGER_ALLOW_LOOPBACK_TEST_FEED = prevAllow;
+    }
+  });
+
   it("falls back to setup.exe when win32-x64-archive is absent from the manifest", async () => {
     const feed = windowsRelease("0.17.0", { includeArchive: false });
     const { calls, spawn } = recorder();

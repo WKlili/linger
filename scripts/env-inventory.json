@@ -160,7 +160,7 @@
     },
     "installer": {
       "owner": "out-of-env",
-      "description": "Read by the local installer, @linger/local-installation, and the Local Computer Daemon on user machines: the effective Linger app version (LINGER_APP_VERSION) used to verify active localmodels kit compatibility, the installer home, the local models tool and its optional pre-bundled kit archive, the app model gateway passed to natively started services, a package registry and Go module proxy the person configured for native source, the download region (SIMPLEX_REGION: cn, global or auto; the installer passes its resolved region to node-services, while localmodels children receive only an explicit cn/global override or auto and never SIMPLEX_REGION_FILE, see scripts/installs/README.md), the proxy and NO_PROXY rules the desktop resolved from the login shell or OS system proxy (LINGER_SYSTEM_HTTPS_PROXY, LINGER_SYSTEM_NO_PROXY), which the installer passes as HTTPS_PROXY and merged NO_PROXY to TeamHub and node-services only, the pre-reserved voice tools bin directory (TEAMHUB_VOICE_TOOLS_BIN) passed to TeamHub while voice tools extract asynchronously, V2 decoupled bundle runtime directories, and Python variables cleared before running it. Not part of .env.",
+      "description": "Read by the local installer, @linger/local-installation, and the Local Computer Daemon on user machines: the effective Linger app version (LINGER_APP_VERSION) used to verify active localmodels kit compatibility, the installer home, the local models tool and its optional pre-bundled kit archive, the app model gateway passed to natively started services, a package registry and Go module proxy the person configured for native source, the download region (SIMPLEX_REGION: cn, global or auto; the installer passes its resolved region to node-services, while localmodels children receive only an explicit cn/global override or auto and never SIMPLEX_REGION_FILE, see scripts/installs/README.md), the proxy and NO_PROXY rules the desktop resolved from the login shell or OS system proxy (LINGER_SYSTEM_HTTPS_PROXY, LINGER_SYSTEM_NO_PROXY), which the installer passes as HTTPS_PROXY and merged NO_PROXY to TeamHub and node-services only, the optional per-flavor TeamHub session cookie name (TEAMHUB_SESSION_COOKIE_NAME) injected into generated native.env for side-by-side desktop flavors, the pre-reserved voice tools bin directory (TEAMHUB_VOICE_TOOLS_BIN) passed to TeamHub while voice tools extract asynchronously, V2 decoupled bundle runtime directories, and Python variables cleared before running it. Not part of .env.",
       "names": [
         "GOPROXY",
         "LOCAL_ENV_FILE",
@@ -190,6 +190,7 @@
         "LINGER_SYSTEM_NO_PROXY",
         "LINGER_VOICE_RUNTIME_DIR",
         "SIMPLEX_REGION",
+        "TEAMHUB_SESSION_COOKIE_NAME",
         "TEAMHUB_VOICE_TOOLS_BIN",
         "TEAMHUB_WRITE_FENCE_FILE"
       ]

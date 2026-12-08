@@ -38,19 +38,24 @@ const (
 	maxConfigBytes  = 1 << 20
 )
 
-var versionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$`)
+var (
+	versionPattern   = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$`)
+	dirPrefixPattern = regexp.MustCompile(`^\.[A-Za-z0-9._-]{1,62}-$`)
+)
 
 // Request describes a pre-staged Windows Desktop update to apply after the
 // running application exits.
 type Request struct {
-	ParentPID    int    `json:"parentPid,omitempty"`
-	InstallDir   string `json:"installDir"`
-	StagedDir    string `json:"stagedDir"`
-	Version      string `json:"version"`
-	RegistryKey  string `json:"registryKey,omitempty"`
-	SkipRegistry bool   `json:"skipRegistry,omitempty"`
-	Relaunch     *bool  `json:"relaunch,omitempty"`
-	LogPath      string `json:"logPath,omitempty"`
+	ParentPID       int    `json:"parentPid,omitempty"`
+	InstallDir      string `json:"installDir"`
+	StagedDir       string `json:"stagedDir"`
+	Version         string `json:"version"`
+	RegistryKey     string `json:"registryKey,omitempty"`
+	SkipRegistry    bool   `json:"skipRegistry,omitempty"`
+	Relaunch        *bool  `json:"relaunch,omitempty"`
+	LogPath         string `json:"logPath,omitempty"`
+	StagedDirPrefix string `json:"stagedDirPrefix,omitempty"`
+	OldDirPrefix    string `json:"oldDirPrefix,omitempty"`
 }
 
 type applyDeps struct {
@@ -178,7 +183,7 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 		return err
 	}
 
-	oldDir, err := chooseOldDir(validated.parentDir, deps.nowFn())
+	oldDir, err := chooseOldDir(validated.parentDir, validated.oldDirPrefix, deps.nowFn())
 	if err != nil {
 		logger.printf("choose backup directory failed: %v", err)
 		relaunchExisting("backup directory allocation failure")
@@ -235,21 +240,32 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 }
 
 type validatedRequest struct {
-	installDir   string
-	stagedDir    string
-	parentDir    string
-	wrapperDir   string
-	version      string
-	registryKey  string
-	skipRegistry bool
-	relaunch     bool
-	logPath      string
+	installDir      string
+	stagedDir       string
+	parentDir       string
+	wrapperDir      string
+	version         string
+	registryKey     string
+	skipRegistry    bool
+	relaunch        bool
+	logPath         string
+	stagedDirPrefix string
+	oldDirPrefix    string
 }
 
 func validateRequest(req Request) (validatedRequest, error) {
 	if !versionPattern.MatchString(req.Version) {
 		return validatedRequest{}, fmt.Errorf("invalid update version %q", req.Version)
 	}
+	validatedStagedPrefix, err := validateDirPrefix(req.StagedDirPrefix, stagedDirPrefix, "stagedDirPrefix")
+	if err != nil {
+		return validatedRequest{}, err
+	}
+	validatedOldPrefix, err := validateDirPrefix(req.OldDirPrefix, oldDirPrefix, "oldDirPrefix")
+	if err != nil {
+		return validatedRequest{}, err
+	}
+	lowerStagedPrefix := strings.ToLower(validatedStagedPrefix)
 	installDir, err := validateLocalPath(req.InstallDir, "installDir")
 	if err != nil {
 		return validatedRequest{}, err
@@ -278,12 +294,12 @@ func validateRequest(req Request) (validatedRequest, error) {
 	stagedParent := filepath.Dir(stagedDir)
 	var wrapperDir string
 	switch {
-	case strings.EqualFold(stagedParent, parentDir) && hasStagedPrefix(filepath.Base(stagedDir)):
+	case strings.EqualFold(stagedParent, parentDir) && hasStagedPrefix(filepath.Base(stagedDir), lowerStagedPrefix):
 		wrapperDir = ""
-	case strings.EqualFold(filepath.Dir(stagedParent), parentDir) && hasStagedPrefix(filepath.Base(stagedParent)):
+	case strings.EqualFold(filepath.Dir(stagedParent), parentDir) && hasStagedPrefix(filepath.Base(stagedParent), lowerStagedPrefix):
 		wrapperDir = stagedParent
 	default:
-		return validatedRequest{}, errors.New("stagedDir must live inside a sibling .Linger-update-* folder beside installDir")
+		return validatedRequest{}, fmt.Errorf("stagedDir must live inside a sibling %s* folder beside installDir", validatedStagedPrefix)
 	}
 
 	if err := verifyDirChainNoReparse(installDir); err != nil {
@@ -327,20 +343,33 @@ func validateRequest(req Request) (validatedRequest, error) {
 	}
 
 	return validatedRequest{
-		installDir:   installDir,
-		stagedDir:    stagedDir,
-		parentDir:    parentDir,
-		wrapperDir:   wrapperDir,
-		version:      req.Version,
-		registryKey:  regKey,
-		skipRegistry: req.SkipRegistry,
-		relaunch:     relaunch,
-		logPath:      logPath,
+		installDir:      installDir,
+		stagedDir:       stagedDir,
+		parentDir:       parentDir,
+		wrapperDir:      wrapperDir,
+		version:         req.Version,
+		registryKey:     regKey,
+		skipRegistry:    req.SkipRegistry,
+		relaunch:        relaunch,
+		logPath:         logPath,
+		stagedDirPrefix: lowerStagedPrefix,
+		oldDirPrefix:    validatedOldPrefix,
 	}, nil
 }
 
-func hasStagedPrefix(name string) bool {
-	return strings.HasPrefix(strings.ToLower(name), stagedDirPrefix) && len(name) > len(stagedDirPrefix)
+func validateDirPrefix(raw, fallback, field string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback, nil
+	}
+	if strings.Contains(trimmed, "..") || !dirPrefixPattern.MatchString(trimmed) {
+		return "", fmt.Errorf("%s must match ^\\.[A-Za-z0-9._-]{1,62}-$ without parent traversal", field)
+	}
+	return trimmed, nil
+}
+
+func hasStagedPrefix(name, prefix string) bool {
+	return strings.HasPrefix(strings.ToLower(name), prefix) && len(name) > len(prefix)
 }
 
 func pathWithin(candidate, root string) bool {
@@ -686,8 +715,8 @@ func ensureRelativeSubdirsNoReparse(root, relDir string) error {
 	return nil
 }
 
-func chooseOldDir(parentDir string, now time.Time) (string, error) {
-	base := fmt.Sprintf("%s%d", oldDirPrefix, now.UnixMilli())
+func chooseOldDir(parentDir, prefix string, now time.Time) (string, error) {
+	base := fmt.Sprintf("%s%d", prefix, now.UnixMilli())
 	candidate := filepath.Join(parentDir, base)
 	if _, err := os.Lstat(candidate); isNotExist(err) {
 		return candidate, nil

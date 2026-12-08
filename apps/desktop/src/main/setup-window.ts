@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 
 import iconPng from "../../resources/icon.png";
+import canaryIconPng from "../../resources/flavors/canary/icon.png";
 // The Linger logo with its wordmark, for the page header.
 import logoPng from "../../resources/logo-horizontal.png";
 import claudeSvg from "../../resources/harnesses/claude.svg";
@@ -48,6 +49,7 @@ import { dialogMessages } from "./dialogs.messages.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import type { DriverUpdaterHost } from "./driver-updater.js";
 import type { EnrollmentModule } from "./enrollment.js";
+import { DESKTOP_FLAVOR, type DesktopFlavor } from "./flavor.js";
 import type { LanguageModule } from "./language.js";
 import type { LocalServerModule } from "./local-server.js";
 import { MODEL_LOGOS } from "./model-logos.js";
@@ -81,6 +83,7 @@ export interface SetupWindowOptions {
   // Called when the user closes the first-run setup window before installing
   // or opening the main app window, so the app quits instead of idling hidden.
   readonly onClosedWithoutApp?: () => void;
+  readonly flavor?: Pick<DesktopFlavor, "id" | "displayName">;
 }
 
 const SETUP_URL = "app://setup/";
@@ -238,6 +241,7 @@ export class SetupWindowModule implements Module {
       }
       return;
     }
+    const flavor = this.#options.flavor ?? DESKTOP_FLAVOR;
     const window = new BrowserWindow({
       width: 760,
       height: 660,
@@ -245,9 +249,14 @@ export class SetupWindowModule implements Module {
       maximizable: false,
       fullscreenable: false,
       show: false,
-      title: this.#t(dialogMessages.setupTitle),
+      title:
+        flavor.id === "stable"
+          ? this.#t(dialogMessages.setupTitle)
+          : flavor.displayName,
       backgroundColor: "#fbfbf9",
-      icon: nativeImage.createFromBuffer(Buffer.from(iconPng)),
+      icon: nativeImage.createFromBuffer(
+        Buffer.from(flavor.id === "canary" ? canaryIconPng : iconPng),
+      ),
       ...(process.platform === "darwin"
         ? {
             titleBarStyle: "hiddenInset" as const,
@@ -262,6 +271,9 @@ export class SetupWindowModule implements Module {
         nodeIntegration: false,
         spellcheck: false,
       },
+    });
+    window.on("page-title-updated", (event) => {
+      if (flavor.id !== "stable") event.preventDefault();
     });
     const contents = window.webContents;
     contents.on("will-navigate", (event) => event.preventDefault());

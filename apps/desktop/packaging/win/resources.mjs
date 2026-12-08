@@ -1,5 +1,5 @@
 // Writes the icon and version information into Linger.exe (Electron ships
-// its own). Run in the wintool image: node resources.mjs EXE ICO VERSION.
+// its own). Run in the wintool image: node resources.mjs EXE ICO VERSION [PRODUCT_NAME].
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -9,7 +9,8 @@ import { pathToFileURL } from "node:url";
 const require = createRequire(import.meta.url);
 const ResEdit = await import(pathToFileURL(require.resolve("resedit")).href);
 
-const [exe, ico, version] = process.argv.slice(2);
+const [exe, ico, version, rawProductName] = process.argv.slice(2);
+const productName = rawProductName?.trim() || "Linger";
 const image = ResEdit.NtExecutable.from(readFileSync(exe), {
   ignoreCert: true,
 });
@@ -32,10 +33,10 @@ info.setStringValues(
   { lang: 1033, codepage: 1200 },
   {
     CompanyName: "Linger",
-    FileDescription: "Linger",
+    FileDescription: productName,
     InternalName: "Linger",
     OriginalFilename: "Linger.exe",
-    ProductName: "Linger",
+    ProductName: productName,
     FileVersion: version,
     ProductVersion: version,
   },

@@ -43,13 +43,11 @@ DESKTOP = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.dirname(HERE))
 from archive import sha256  # noqa: E402
 import computer_tools  # noqa: E402
+from flavor import STABLE_FLAVOR, load_flavor_or_exit  # noqa: E402
 from native_bundle import check_runtime, check_seed_manifest, check_teamhub  # noqa: E402
 DAEMON = os.path.join(DESKTOP, "dist", "computer", "win32-x64", "linger-computer-daemon.exe")
 TEAMHUB_LAUNCHER = os.path.join(DESKTOP, "dist", "teamhub-cli", "teamhub.exe")
-ELECTRON_ARCHIVE_APP = "Linger/resources/app/"
 ELECTRON_MAIN = "dist/main/index.mjs"
-TEAMHUB_ARCHIVE_LAUNCHER = "Linger/resources/app/dist/teamhub-cli/teamhub.exe"
-TEAMHUB_ARCHIVE_LEGACY_CMD = "Linger/resources/app/dist/teamhub-cli/teamhub.cmd"
 PWSH_VERSION = "7.6.10"
 PWSH_ARCHIVE = f"PowerShell-{PWSH_VERSION}-win-x64.zip"
 PWSH_SHA256 = "7d871531806eb1646264e4bbabd9f0c30c23355591bc756bb9909448c29ae166"
@@ -73,18 +71,20 @@ GIT_BASH_PRUNE_PATHS = (
 )
 
 
-def verify_teamhub_cli_archive(archive):
+def verify_teamhub_cli_archive(archive, root_name="Linger"):
     """Exits unless the finished zip holds a non-empty teamhub.exe and no teamhub.cmd."""
+    launcher = f"{root_name}/resources/app/dist/teamhub-cli/teamhub.exe"
+    legacy_cmd = f"{root_name}/resources/app/dist/teamhub-cli/teamhub.cmd"
     with zipfile.ZipFile(archive) as source:
         sizes = {
             info.filename.replace("\\", "/"): info.file_size
             for info in source.infolist()
             if not info.is_dir()
         }
-    if not sizes.get(TEAMHUB_ARCHIVE_LAUNCHER):
-        sys.exit(f"{os.path.basename(archive)} is missing non-empty {TEAMHUB_ARCHIVE_LAUNCHER}")
-    if TEAMHUB_ARCHIVE_LEGACY_CMD in sizes:
-        sys.exit(f"{os.path.basename(archive)} must not contain {TEAMHUB_ARCHIVE_LEGACY_CMD}")
+    if not sizes.get(launcher):
+        sys.exit(f"{os.path.basename(archive)} is missing non-empty {launcher}")
+    if legacy_cmd in sizes:
+        sys.exit(f"{os.path.basename(archive)} must not contain {legacy_cmd}")
 
 
 def _verify_archive_entry(archive, entry):
@@ -99,9 +99,10 @@ def _verify_archive_entry(archive, entry):
         sys.exit(f"{os.path.basename(archive)} is missing non-empty {entry}")
 
 
-def verify_electron_archive(archive):
+def verify_electron_archive(archive, root_name="Linger"):
     """Exits unless the portable zip has the expected Electron app entry."""
-    package_entry = ELECTRON_ARCHIVE_APP + "package.json"
+    app_dir = f"{root_name}/resources/app/"
+    package_entry = app_dir + "package.json"
     with zipfile.ZipFile(archive) as source:
         try:
             package = json.loads(source.read(package_entry))
@@ -111,17 +112,17 @@ def verify_electron_archive(archive):
             sys.exit(f"{os.path.basename(archive)} has invalid JSON in {package_entry}")
     if not isinstance(package, dict) or package.get("main") != ELECTRON_MAIN:
         sys.exit(f"{os.path.basename(archive)}: {package_entry} must set main to {ELECTRON_MAIN}")
-    _verify_archive_entry(archive, ELECTRON_ARCHIVE_APP + ELECTRON_MAIN)
+    _verify_archive_entry(archive, app_dir + ELECTRON_MAIN)
 
 
-def verify_pwsh_archive(archive):
+def verify_pwsh_archive(archive, root_name="Linger"):
     """Exits unless the finished zip holds a non-empty bundled pwsh.exe."""
-    _verify_archive_entry(archive, PWSH_ARCHIVE_ENTRY)
+    _verify_archive_entry(archive, f"{root_name}/resources/runtime/pwsh/pwsh.exe")
 
 
-def verify_git_bash_archive(archive):
+def verify_git_bash_archive(archive, root_name="Linger"):
     """Exits unless the finished zip holds a non-empty bundled Git Bash bash.exe."""
-    _verify_archive_entry(archive, GIT_BASH_ARCHIVE_ENTRY)
+    _verify_archive_entry(archive, f"{root_name}/resources/runtime/git-bash/bin/bash.exe")
 
 
 def run(*args, **kwargs):
@@ -242,15 +243,15 @@ def extract_git_bash(archive_path, destination):
             sys.exit(f"{os.path.basename(archive_path)} is missing non-empty {'/'.join(required)}")
 
 
-def write_icon(output):
+def write_icon(output, flavor=STABLE_FLAVOR):
     """The logo's Windows icon (apps/assets/logo/windows), 16 to 256 px."""
-    shutil.copy(os.path.join(DESKTOP, "resources", "linger.ico"), output)
+    shutil.copy(flavor.resource_path(DESKTOP, "linger.ico"), output)
 
 
 KEPT_LOCALES = {"en-US.pak", "zh-CN.pak"}
 
 
-def stage_app(version, electron_version, workdir, cache):
+def stage_app(version, electron_version, workdir, cache, flavor=STABLE_FLAVOR):
     stage = os.path.join(workdir, "Linger")
     with zipfile.ZipFile(electron_zip(electron_version, cache)) as archive:
         archive.extractall(stage)
@@ -273,7 +274,7 @@ def stage_app(version, electron_version, workdir, cache):
     shutil.copytree(dist, os.path.join(app_dir, "dist"),
                     ignore=shutil.ignore_patterns("*.map", "computer", "computer-tools"))
     with open(os.path.join(app_dir, "package.json"), "w") as out:
-        json.dump({"name": "linger-desktop", "productName": "Linger", "version": version,
+        json.dump({"name": "linger-desktop", "productName": flavor.display_name, "version": version,
                    "type": "module", "main": ELECTRON_MAIN}, out, indent=2)
     computer = os.path.join(resources, "computer")
     os.makedirs(computer)
@@ -282,10 +283,10 @@ def stage_app(version, electron_version, workdir, cache):
     extract_pwsh(pwsh_zip(cache), os.path.join(resources, "runtime", "pwsh"))
     extract_git_bash(git_bash_archive(cache), os.path.join(resources, "runtime", "git-bash"))
 
-    write_icon(os.path.join(resources, "linger.ico"))
+    write_icon(os.path.join(resources, "linger.ico"), flavor=flavor)
     os.rename(os.path.join(stage, "electron.exe"), os.path.join(stage, "Linger.exe"))
     shutil.copy(os.path.join(HERE, "resources.mjs"), workdir)
-    wintool(workdir, "node", "resources.mjs", "Linger/Linger.exe", "Linger/resources/linger.ico", version)
+    wintool(workdir, "node", "resources.mjs", "Linger/Linger.exe", "Linger/resources/linger.ico", version, flavor.display_name)
     return stage
 
 
@@ -299,13 +300,27 @@ NSIS_ZH_LOCALE = os.path.join(
 )
 
 
-def build_setup(workdir, version, output):
+def makensis_defines(version, flavor=STABLE_FLAVOR):
+    return [
+        f"-DVERSION={version}",
+        f"-DNUMERIC_VERSION={version.split('-')[0]}",
+        "-DSTAGE=Linger",
+        "-DOUTPUT=Linger-setup.exe",
+        f"-DPRODUCT_NAME={flavor.display_name}",
+        f"-DINSTALL_DIR_NAME={flavor.windows.install_dir_name}",
+        f"-DUNINSTALL_KEY={flavor.windows.uninstall_registry_key}",
+        f"-DSHORTCUT_NAME={flavor.windows.shortcut_name}",
+        f"-DAPP_ID={flavor.windows.app_user_model_id}",
+        f"-DALLOW_LEGACY_MIGRATION={1 if flavor.allow_legacy_migration else 0}",
+    ]
+
+
+def build_setup(workdir, version, output, flavor=STABLE_FLAVOR):
     for name in NSIS_ASSETS:
         shutil.copy(os.path.join(HERE, name), workdir)
     shutil.copy(NSIS_ZH_LOCALE, workdir)
     wintool(workdir, "makensis", "-INPUTCHARSET", "UTF8", "-V2",
-            f"-DVERSION={version}", f"-DNUMERIC_VERSION={version.split('-')[0]}",
-            "-DSTAGE=Linger", "-DOUTPUT=Linger-setup.exe", "installer.nsi")
+            *makensis_defines(version, flavor), "installer.nsi")
     shutil.move(os.path.join(workdir, "Linger-setup.exe"), output)
 
 
@@ -314,7 +329,7 @@ def build_setup(workdir, version, output):
 PRECOMPRESSED_EXTENSIONS = (".gz", ".tgz", ".zst", ".zip", ".xz", ".bz2", ".png", ".woff2")
 
 
-def build_zip(stage, output):
+def build_zip(stage, output, root_name="Linger"):
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         for root, _, files in os.walk(stage):
             for name in sorted(files):
@@ -326,7 +341,7 @@ def build_zip(stage, output):
                 )
                 archive.write(
                     path,
-                    os.path.join("Linger", os.path.relpath(path, stage)),
+                    os.path.join(root_name, os.path.relpath(path, stage)),
                     compress_type=compress_type,
                 )
 
@@ -340,6 +355,7 @@ def main():
     parser.add_argument("--out", default=os.path.join(DESKTOP, "out"))
     parser.add_argument("--cache", default=os.path.expanduser("~/.cache/linger-desktop"))
     args = parser.parse_args()
+    flavor = load_flavor_or_exit(DESKTOP)
     with open(os.path.join(DESKTOP, "package.json")) as source:
         package = json.load(source)
     version = package["version"]
@@ -360,21 +376,22 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     workdir = tempfile.mkdtemp(prefix="linger-win-")
     try:
-        stage = stage_app(version, electron_version, workdir, args.cache)
-        setup = os.path.join(args.out, f"Linger-{version}-x64-setup.exe")
-        archive = os.path.join(args.out, f"Linger-{version}-x64.zip")
+        stage = stage_app(version, electron_version, workdir, args.cache, flavor=flavor)
+        setup = os.path.join(args.out, f"{flavor.release.artifact_prefix}-{version}-x64-setup.exe")
+        archive = os.path.join(args.out, f"{flavor.release.artifact_prefix}-{version}-x64.zip")
 
         def make_setup():
-            build_setup(workdir, version, setup)
+            build_setup(workdir, version, setup, flavor=flavor)
             report(setup)
 
         def make_zip():
-            build_zip(stage, archive)
-            computer_tools.check_archive(archive, "Linger/resources/", "win32-x64")
-            verify_electron_archive(archive)
-            verify_teamhub_cli_archive(archive)
-            verify_pwsh_archive(archive)
-            verify_git_bash_archive(archive)
+            zip_root = flavor.windows.install_dir_name
+            build_zip(stage, archive, root_name=zip_root)
+            computer_tools.check_archive(archive, f"{zip_root}/resources/", "win32-x64")
+            verify_electron_archive(archive, root_name=zip_root)
+            verify_teamhub_cli_archive(archive, root_name=zip_root)
+            verify_pwsh_archive(archive, root_name=zip_root)
+            verify_git_bash_archive(archive, root_name=zip_root)
             report(archive)
 
         # Both read the finalized stage folder and write distinct outputs.

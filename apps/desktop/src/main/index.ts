@@ -54,6 +54,11 @@ import {
 } from "./windows-driver-platform.js";
 import { EmbeddedComputerUse } from "./embedded-computer-use.js";
 import { EnrollmentModule } from "./enrollment.js";
+import {
+  DESKTOP_FLAVOR,
+  defaultComputerDisplayName,
+  forbiddenFlavorHomeDirNames,
+} from "./flavor.js";
 import { HealthWatchdogModule } from "./health-watchdog.js";
 import { IMessageModule } from "./imessage.js";
 import { IMessageChannel } from "./imessage-channel.js";
@@ -74,8 +79,10 @@ import { createFailedServiceLogReader } from "./v2-service-logs.js";
 import { LocalModelsStorage } from "./local-models-storage.js";
 import {
   LocalServerModule,
+  checkLocationFlavorOwnership,
   signInWithLocalIdentity,
   signInWithPassword,
+  writeFlavorMarker,
   type SourceArchive,
   type SourceDependencies,
 } from "./local-server.js";
@@ -126,27 +133,33 @@ let userDataMove: UserDataMove | undefined;
 if (process.env.LINGER_DESKTOP_USER_DATA)
   app.setPath("userData", path.resolve(process.env.LINGER_DESKTOP_USER_DATA));
 // The installed app's data folder holds the Computer's credential, identity
-// and enrollment. Installs from before the rename move theirs here once.
+// and enrollment. Installs from before the rename move theirs here once on
+// stable builds; non-stable flavors never touch legacy Simplex data.
 else if (app.isPackaged) {
-  const userData = path.join(app.getPath("appData"), "Linger");
-  try {
-    userDataMove = moveLegacyUserData(
-      path.join(app.getPath("appData"), "Simplex"),
-      userData,
-    );
-  } catch (error) {
-    dialog.showErrorBox(
-      "Linger could not start",
-      `Could not move the app data folder to ${userData}: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    app.exit(1);
+  const userData = path.join(
+    app.getPath("appData"),
+    DESKTOP_FLAVOR.userDataDirName,
+  );
+  if (DESKTOP_FLAVOR.allowLegacyMigration) {
+    try {
+      userDataMove = moveLegacyUserData(
+        path.join(app.getPath("appData"), "Simplex"),
+        userData,
+      );
+    } catch (error) {
+      dialog.showErrorBox(
+        `${DESKTOP_FLAVOR.displayName} could not start`,
+        `Could not move the app data folder to ${userData}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      app.exit(1);
+    }
   }
   app.setPath("userData", userData);
 }
 
 // Windows shows notifications only for an app id that a Start menu shortcut
 // carries. The installer makes the shortcut; the app writes the id into it.
-const APP_USER_MODEL_ID = "com.simplexai.linger.desktop.preview";
+const APP_USER_MODEL_ID = DESKTOP_FLAVOR.windows.appUserModelId;
 if (process.platform === "win32") app.setAppUserModelId(APP_USER_MODEL_ID);
 if (process.platform === "linux") app.setDesktopName(LINUX_DESKTOP_ENTRY_NAME);
 
@@ -204,6 +217,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       appData: app.getPath("appData"),
       execPath: process.execPath,
       appUserModelId: APP_USER_MODEL_ID,
+      shortcutName: DESKTOP_FLAVOR.windows.shortcutName,
       env: process.env,
       readShortcutLink: (shortcut) => shell.readShortcutLink(shortcut),
       writeShortcutLink: (shortcut, operation, options) =>
@@ -246,33 +260,58 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     return;
   }
   config.ensureInstallId();
-  const defaultDisplayName = os.hostname();
+  const defaultDisplayName = defaultComputerDisplayName(os.hostname());
   const daemonDirectory = path.join(userData, "computer");
   const credentials = new CredentialStore(
     path.join(daemonDirectory, "credential.json"),
   );
   // Earlier versions ran agents through the bridge and runtime-host.
-  await retireLegacyBridge(defaultBridgeStateDirectory(), VERSION, log);
-  migrateLegacyComputer(
-    {
-      bridgeStateDirectory: defaultBridgeStateDirectory(),
-      runtimeDirectory: path.join(userData, "runtime"),
-      daemonStateDirectory: path.join(daemonDirectory, "state"),
-    },
-    config,
-    credentials,
-    log,
-  );
+  if (DESKTOP_FLAVOR.allowLegacyMigration) {
+    await retireLegacyBridge(defaultBridgeStateDirectory(), VERSION, log);
+    migrateLegacyComputer(
+      {
+        bridgeStateDirectory: defaultBridgeStateDirectory(),
+        runtimeDirectory: path.join(userData, "runtime"),
+        daemonStateDirectory: path.join(daemonDirectory, "state"),
+      },
+      config,
+      credentials,
+      log,
+    );
+  }
 
   // The default LINGER_HOME of the installer.
   const home = lingerHome();
+  const forbiddenHomes = forbiddenFlavorHomeDirNames(DESKTOP_FLAVOR).map(
+    (dir) => path.resolve(app.getPath("home"), dir),
+  );
+  const homeOwnershipError = await checkLocationFlavorOwnership(home, {
+    flavorId: DESKTOP_FLAVOR.id,
+    displayName: DESKTOP_FLAVOR.displayName,
+    forbiddenHomes,
+    knownOwnHome: path.resolve(
+      app.getPath("home"),
+      DESKTOP_FLAVOR.defaultHomeDirName,
+    ),
+  });
+  if (homeOwnershipError) {
+    const failure = `${home}: ${homeOwnershipError}`;
+    log.error("desktop.start_failed", { error: failure });
+    dialog.showErrorBox(
+      `${DESKTOP_FLAVOR.displayName} could not start`,
+      failure,
+    );
+    app.exit(1);
+    return;
+  }
   let devLocalmodels: ReturnType<typeof readDevLocalmodelsOverride>;
   try {
+    await writeFlavorMarker(home, DESKTOP_FLAVOR.id);
     devLocalmodels = readDevLocalmodelsOverride(process.env, home);
   } catch (error) {
     log.error("desktop.start_failed", { error: String(error) });
     dialog.showErrorBox(
-      "Linger could not start",
+      `${DESKTOP_FLAVOR.displayName} could not start`,
       error instanceof Error ? error.message : String(error),
     );
     app.exit(1);
@@ -329,6 +368,10 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   };
   const localServer = new LocalServerModule({
     home,
+    allowLegacyMigration: DESKTOP_FLAVOR.allowLegacyMigration,
+    flavorId: DESKTOP_FLAVOR.id,
+    flavorDisplayName: DESKTOP_FLAVOR.displayName,
+    forbiddenHomes,
     daemonDirectory,
     daemonExecutable: activeDaemonExecutable,
     effectiveAppVersion: activeAppVersion,
@@ -466,6 +509,9 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     platform: process.platform,
     arch: process.arch,
     install: updateInstall,
+    stagedPrefix: DESKTOP_FLAVOR.updateStagedPrefix,
+    oldPrefix: DESKTOP_FLAVOR.updateOldPrefix,
+    uninstallRegistryKey: DESKTOP_FLAVOR.windows.uninstallRegistryKey,
     downloadDirectory: path.join(userData, "updates"),
     logDirectory: path.join(userData, "logs"),
     fetch: outboundFetch,
@@ -612,7 +658,9 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   const bundleUpdater = new BundleUpdaterModule({
     shellVersion,
     target: bundleTarget,
-    enabled: app.isPackaged || process.env.LINGER_ENABLE_BUNDLE_UPDATER === "1",
+    enabled:
+      DESKTOP_FLAVOR.release.enableBundleUpdater &&
+      (app.isPackaged || process.env.LINGER_ENABLE_BUNDLE_UPDATER === "1"),
     isLocalMode: isLocalServerMode,
     fetch: outboundFetch,
     onShellUpgradeRequired: async ({ manifest, background }) => {
@@ -1018,7 +1066,10 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         });
         return result.canceled ? undefined : result.filePaths[0];
       },
-      defaultDirectory: path.join(app.getPath("home"), "Linger"),
+      defaultDirectory: path.join(
+        app.getPath("home"),
+        DESKTOP_FLAVOR.defaultWorkspaceDirName,
+      ),
     }),
     computerDaemon,
     status,
@@ -1210,7 +1261,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     }
     log.error("desktop.start_failed", { error: String(error) });
     dialog.showErrorBox(
-      "Linger",
+      DESKTOP_FLAVOR.displayName,
       language.t(dialogMessages.startFailed, { error: String(error) }),
     );
     app.exit(1);
@@ -1229,7 +1280,7 @@ async function askAboutUnreadableConfig({
   for (;;) {
     const { response } = await dialog.showMessageBox({
       type: "error",
-      title: "Linger",
+      title: DESKTOP_FLAVOR.displayName,
       message: t(dialogMessages.configUnreadable),
       detail: t(dialogMessages.configUnreadableDetail, { file, reason }),
       buttons: [

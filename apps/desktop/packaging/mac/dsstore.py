@@ -1,10 +1,12 @@
 # Finder layout for the Linger DMG: background, window size, icon positions.
-# Usage: dsstore.py OUTPUT VOLUME. The background alias names the volume, so
-# each version gets its own name and an older mounted DMG cannot capture it.
+# Usage: dsstore.py OUTPUT VOLUME [APP_NAME]. The background alias names the
+# volume, so each version gets its own name and an older mounted DMG cannot
+# capture it.
 import datetime, sys
 from ds_store import DSStore
 from mac_alias import Alias, VolumeInfo, TargetInfo, ALIAS_KIND_FILE, ALIAS_FIXED_DISK
 VOLUME = sys.argv[2]
+APP_NAME = sys.argv[3] if len(sys.argv) > 3 else "Linger.app"
 # mkdir /.background then add background.tiff first: HFS+ hands out CNIDs from 16.
 BG_DIR_CNID, BG_CNID = 16, 17
 now = datetime.datetime.now(datetime.timezone.utc)
@@ -34,7 +36,7 @@ with DSStore.open(sys.argv[1], "w+") as d:
         "scrollPositionX": 0.0, "scrollPositionY": 0.0,
     }
     d["."]["icvl"] = ("type", b"icnv")
-    d["Linger.app"]["Iloc"] = (160, 196)
+    d[APP_NAME]["Iloc"] = (160, 196)
     d["Applications"]["Iloc"] = (480, 196)
     d[".background"]["Iloc"] = (160, 600)
 print("ok")

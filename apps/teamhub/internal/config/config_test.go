@@ -25,6 +25,7 @@ var teamhubEnvironment = []string{
 	"AGENT_RUNNER_PUBLIC_GATEWAY_URL",
 	"LINGER_SECRET_SEED",
 	"TEAMHUB_ARTIFACT_STORAGE_ROOT",
+	"TEAMHUB_SESSION_COOKIE_NAME",
 	"TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN",
 	"COMPOSIO_API_KEY",
 	"TEAMHUB_LOCAL_IDENTITY_KEY",
@@ -713,5 +714,34 @@ func TestLoadEditsOutlastEnvironmentHelpers(t *testing.T) {
 	}
 	if !cfg.Voice.LocalSpeechEnabled {
 		t.Fatalf("a later env helper clobbered the caller edit: %+v", cfg.Voice)
+	}
+}
+
+func TestLoadSessionCookieName(t *testing.T) {
+	clearTeamHubEnvironment(t)
+	t.Setenv("TEAMHUB_DATABASE_URL", "postgres://fixture.example/teamhub")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("default Load() error = %v", err)
+	}
+	if cfg.CookieName != "teamhub_session" {
+		t.Fatalf("default CookieName = %q, want teamhub_session", cfg.CookieName)
+	}
+
+	t.Setenv("TEAMHUB_SESSION_COOKIE_NAME", "teamhub_session_canary")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("override Load() error = %v", err)
+	}
+	if cfg.CookieName != "teamhub_session_canary" {
+		t.Fatalf("override CookieName = %q, want teamhub_session_canary", cfg.CookieName)
+	}
+
+	for _, invalid := range []string{"bad name", "teamhub;evil", "a=b", strings.Repeat("a", 65)} {
+		t.Setenv("TEAMHUB_SESSION_COOKIE_NAME", invalid)
+		if _, err := Load(); err == nil {
+			t.Fatalf("TEAMHUB_SESSION_COOKIE_NAME=%q: expected validation error, got nil", invalid)
+		}
 	}
 }

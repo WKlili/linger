@@ -855,3 +855,89 @@ func TestApplyConfigFileRelaunchesFromExeFolderWhenChdirFails(t *testing.T) {
 		t.Fatalf("relaunch dirs = %q, want [\"\"]", relaunchDirs)
 	}
 }
+
+func TestApplyCustomFlavorDirPrefixes(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "Programs")
+	installDir := filepath.Join(parent, "Linger Canary")
+	if err := os.MkdirAll(filepath.Join(installDir, "resources"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(installDir, "Linger.exe"), []byte("old-canary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wrapperDir := filepath.Join(parent, ".Linger-canary-update-0.2.4-canary.2")
+	stagedDir := filepath.Join(wrapperDir, "Linger")
+	if err := os.MkdirAll(stagedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stagedDir, "Linger.exe"), []byte("new-canary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stable prefix rejects canary staged directory.
+	if err := Apply(context.Background(), Request{
+		InstallDir:   installDir,
+		StagedDir:    stagedDir,
+		Version:      "0.2.4-canary.2",
+		SkipRegistry: true,
+		Relaunch:     boolPtr(false),
+	}); err == nil {
+		t.Fatal("expected default stagedDirPrefix to reject .Linger-canary-update-*")
+	}
+
+	// Unsafe prefixes are rejected.
+	for _, bad := range []string{"../evil-", ".bad/prefix-", ".bad..prefix-", "no-dot-", ".no-dash"} {
+		if err := Apply(context.Background(), Request{
+			InstallDir:      installDir,
+			StagedDir:       stagedDir,
+			Version:         "0.2.4-canary.2",
+			StagedDirPrefix: bad,
+			SkipRegistry:    true,
+			Relaunch:        boolPtr(false),
+		}); err == nil {
+			t.Fatalf("expected stagedDirPrefix %q to be rejected", bad)
+		}
+		if err := Apply(context.Background(), Request{
+			InstallDir:      installDir,
+			StagedDir:       stagedDir,
+			Version:         "0.2.4-canary.2",
+			StagedDirPrefix: ".Linger-canary-update-",
+			OldDirPrefix:    bad,
+			SkipRegistry:    true,
+			Relaunch:        boolPtr(false),
+		}); err == nil {
+			t.Fatalf("expected oldDirPrefix %q to be rejected", bad)
+		}
+	}
+
+	// Custom canary prefixes succeed and create a .Linger-canary-old-* backup dir.
+	err := Apply(context.Background(), Request{
+		InstallDir:      installDir,
+		StagedDir:       stagedDir,
+		Version:         "0.2.4-canary.2",
+		StagedDirPrefix: ".Linger-canary-update-",
+		OldDirPrefix:    ".Linger-canary-old-",
+		SkipRegistry:    true,
+		Relaunch:        boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("Apply with custom prefixes failed: %v", err)
+	}
+	gotExe, err := os.ReadFile(filepath.Join(installDir, "Linger.exe"))
+	if err != nil || string(gotExe) != "new-canary" {
+		t.Fatalf("expected new-canary Linger.exe, got %q (err=%v)", string(gotExe), err)
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var canaryOldDirs []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".Linger-canary-old-") {
+			canaryOldDirs = append(canaryOldDirs, entry.Name())
+		}
+	}
+	if len(canaryOldDirs) != 1 {
+		t.Fatalf("expected 1 .Linger-canary-old-* folder, got %v", canaryOldDirs)
+	}
+}

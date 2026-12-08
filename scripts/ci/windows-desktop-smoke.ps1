@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory)][string]$Setup,
   [Parameter(Mandatory)][string]$ExpectedSha256,
+  [string]$InstallDirName = 'Linger',
   [string]$WorkerAccount
 )
 
@@ -26,7 +27,7 @@ if ($WorkerAccount) {
       !$env:LOCALAPPDATA.StartsWith("$env:USERPROFILE\", [StringComparison]::OrdinalIgnoreCase)) {
     throw 'The smoke user does not have its own loaded profile'
   }
-  $app = Join-Path $env:LOCALAPPDATA 'Programs\Linger'
+  $app = Join-Path $env:LOCALAPPDATA (Join-Path 'Programs' $InstallDirName)
   if (Test-Path -LiteralPath $app) { throw 'The smoke profile is not clean' }
   $setupWatch = [Diagnostics.Stopwatch]::StartNew()
   $install = Start-Process -FilePath $Setup -ArgumentList '/S' -PassThru
@@ -60,7 +61,7 @@ try {
   $stdout = Join-Path $scratch 'stdout.log'
   $stderr = Join-Path $scratch 'stderr.log'
   $credentials = [pscredential]::new("$env:COMPUTERNAME\$name", $password)
-  $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scratch\windows-desktop-smoke.ps1`" -WorkerAccount `"$($credentials.UserName)`" -Setup `"$candidate`" -ExpectedSha256 $ExpectedSha256"
+  $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scratch\windows-desktop-smoke.ps1`" -WorkerAccount `"$($credentials.UserName)`" -Setup `"$candidate`" -ExpectedSha256 $ExpectedSha256 -InstallDirName `"$InstallDirName`""
   $workerProcess = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Credential $credentials -LoadUserProfile `
     -WorkingDirectory $scratch -ArgumentList $arguments -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
   $null = $workerProcess.Handle

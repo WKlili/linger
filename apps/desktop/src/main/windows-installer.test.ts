@@ -55,7 +55,7 @@ const expandUn = (text: string, un: "" | "un.") => {
 
 it("stops an earlier release before an install replaces its files", () => {
   order(
-    block('Section "Linger"', "SectionEnd"),
+    block('Section "${PRODUCT_NAME}"', "SectionEnd"),
     "Call StopEarlierLinger",
     "Call CloseLinger",
     'RMDir /r "$INSTDIR\\resources"',
@@ -71,7 +71,7 @@ it("stops an earlier release before an install replaces its files", () => {
 });
 
 it("stores pre-compressed archives uncompressed while keeping regular files compressed", () => {
-  const section = block('Section "Linger"', "SectionEnd");
+  const section = block('Section "${PRODUCT_NAME}"', "SectionEnd");
   expect(section).not.toContain('\n  File /r "${STAGE}\\*"');
   expect(section).toContain(
     'File /r /x *.tar.gz /x *.tar.zst /x *.tgz /x *.zip "${STAGE}\\*"',
@@ -204,7 +204,7 @@ it("shows an update only its progress page while gating welcome and finish behin
     'MUI_HEADER_TEXT "$(PROGRESS_TITLE_UPDATING)" "$(PROGRESS_SUB_UPDATING)"',
   );
   expect(script).toContain(
-    'LangString PROGRESS_SUB_UPDATING ${LANG_ENGLISH} "Updating Linger to ${VERSION}..."',
+    'LangString PROGRESS_SUB_UPDATING ${LANG_ENGLISH} "Updating ${PRODUCT_NAME} to ${VERSION}..."',
   );
   // A custom folder from /D= stays where it is.
   expect(script).toContain(
@@ -214,7 +214,7 @@ it("shows an update only its progress page while gating welcome and finish behin
 
 it("starts the earlier app after a failed update only if no file was replaced", () => {
   order(
-    block('Section "Linger"', "SectionEnd"),
+    block('Section "${PRODUCT_NAME}"', "SectionEnd"),
     "Call RemoveLegacyInstall",
     "StrCpy $Replacing 1",
     'RMDir /r "$INSTDIR\\resources"',
@@ -495,7 +495,11 @@ it("keeps English and SimpChinese NSIS LangStrings and placeholders in 1-to-1 pa
     return entries;
   };
   const placeholders = (text: string) =>
-    [...text.matchAll(/\$\{VERSION\}|\$INSTDIR|\$InstalledVersion/g)]
+    [
+      ...text.matchAll(
+        /\$\{PRODUCT_NAME\}|\$\{VERSION\}|\$INSTDIR|\$InstalledVersion/g,
+      ),
+    ]
       .map((match) => match[0])
       .sort();
 
@@ -508,4 +512,20 @@ it("keeps English and SimpChinese NSIS LangStrings and placeholders in 1-to-1 pa
       placeholders(enText),
     );
   }
+});
+
+it("defaults flavor defines to stable and gates legacy Simplex migration behind ALLOW_LEGACY_MIGRATION", () => {
+  expect(script).toContain('!define PRODUCT_NAME "Linger"');
+  expect(script).toContain('!define INSTALL_DIR_NAME "Linger"');
+  expect(script).toContain(
+    '!define UNINSTALL_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Linger"',
+  );
+  expect(script).toContain('!define SHORTCUT_NAME "Linger.lnk"');
+  expect(script).toContain(
+    '!define APP_ID "com.simplexai.linger.desktop.preview"',
+  );
+  expect(script).toContain("!define ALLOW_LEGACY_MIGRATION 1");
+  expect(script.match(/!if \$\{ALLOW_LEGACY_MIGRATION\} != 0/g)).toHaveLength(
+    4,
+  );
 });

@@ -20,6 +20,7 @@ import {
 import geistWoff2 from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2";
 
 import iconPng from "../../resources/icon.png";
+import canaryIconPng from "../../resources/flavors/canary/icon.png";
 import { localizePage } from "../i18n/page.js";
 import messagesHtml from "../shell/messages.html";
 import offlineHtml from "../shell/offline.html";
@@ -37,6 +38,7 @@ import { attachContentContextMenu } from "./context-menu.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import { diagnosticsDialogs } from "./diagnostics-dialogs.js";
 import { sendWithPrompts } from "./diagnostics-upload.js";
+import { DESKTOP_FLAVOR, localizeTitlebarBrand } from "./flavor.js";
 import type { LanguageModule } from "./language.js";
 import type { Module, ModuleContext } from "./modules.js";
 import { PreviewViews } from "./preview-views.js";
@@ -706,9 +708,11 @@ export class WindowManagerModule implements Module {
       minWidth: 800,
       minHeight: 560,
       show: false,
-      title: "Linger",
+      title: DESKTOP_FLAVOR.displayName,
       backgroundColor: CANVAS,
-      icon: nativeImage.createFromBuffer(Buffer.from(iconPng)),
+      icon: nativeImage.createFromBuffer(
+        Buffer.from(DESKTOP_FLAVOR.id === "canary" ? canaryIconPng : iconPng),
+      ),
       ...chrome(process.platform),
     });
     const titlebar = drawsTitlebar(process.platform)
@@ -1616,12 +1620,20 @@ export class WindowManagerModule implements Module {
   #serveApp(request: Request): Response {
     const url = new URL(request.url);
     if (url.host === "shell" && url.pathname === "/titlebar")
-      return html(this.#localize(titlebarHtml, titlebarMessages));
+      return html(
+        localizeTitlebarBrand(
+          this.#localize(titlebarHtml, titlebarMessages),
+          DESKTOP_FLAVOR.displayName,
+        ),
+      );
     if (url.host !== "offline") return new Response(null, { status: 404 });
     if (url.pathname === "/logo.png")
-      return new Response(Buffer.from(iconPng), {
-        headers: { "content-type": "image/png" },
-      });
+      return new Response(
+        Buffer.from(DESKTOP_FLAVOR.id === "canary" ? canaryIconPng : iconPng),
+        {
+          headers: { "content-type": "image/png" },
+        },
+      );
     if (url.pathname === "/geist.woff2")
       return new Response(Buffer.from(geistWoff2), {
         headers: { "content-type": "font/woff2" },
