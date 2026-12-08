@@ -355,6 +355,15 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 		if err := d.handleLocalTtsStreamCancel(command); err != nil {
 			return err
 		}
+	case protocol.CommandCapabilityLocalModelsCustom:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("Custom local models command uses a stale connection epoch")
+		}
+		go func() {
+			if err := d.handleLocalModelsCustomCommand(connectionCtx, stream, command); err != nil {
+				slog.Warn("local_models_custom.outcome_not_sent", "error", err)
+			}
+		}()
 	case protocol.CommandCapabilityModelSource:
 		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
 			return errors.New("Model source command uses a stale connection epoch")
@@ -440,6 +449,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.prestartRuntimeStages.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePrestartRuntimeStages))
 	d.activityProgress.Store(slices.Contains(command.ServiceFeatures, serviceFeatureActivityProgress))
 	d.localModelLoadingStatus.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelLoadingStatus))
+	d.localModelsCustom.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsCustom))
 	d.modelInvokeOutcomes.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelInvokeOutcomes))
 	d.localModelUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelUnavailable))
 	d.modelGatewayUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelGatewayUnavailable))
@@ -673,6 +683,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.localModelsDownloadSource.Store(false)
 		d.localModelsForwardCompat.Store(false)
 		d.localModelsEngineUpgrade.Store(false)
+		d.localModelsCustom.Store(false)
 		d.localModelUnavailable.Store(false)
 	}
 	if d.localModelsKitStream == stream {

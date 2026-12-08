@@ -132,6 +132,7 @@ const (
 	CommandCapabilityLocalTtsAction     = wire.TypeExecute + ":" + wire.KindLocalTtsAction
 	CommandCapabilityLocalTtsSynthesize = wire.TypeExecute + ":" + wire.KindLocalTtsSynthesize
 	CommandCapabilityLocalTtsStream     = wire.TypeExecute + ":" + wire.KindLocalTtsStream
+	CommandCapabilityLocalModelsCustom  = wire.TypeExecute + ":" + wire.KindLocalModelsCustom
 	CommandCapabilityModelSource        = wire.TypeExecute + ":" + wire.KindModelSource
 	CommandCapabilityDownloadSource     = wire.TypeExecute + ":" + wire.KindDownloadSource
 	CommandCapabilityRuntimeSetup       = wire.TypeExecute + ":" + wire.KindRuntimeSetup
@@ -185,6 +186,8 @@ const (
 	EventCapabilityLocalTtsStreamChunk         = wire.TypeLocalTtsStreamChunk
 	EventCapabilityLocalTtsStreamSucceeded     = wire.TypeExecuted + ":" + wire.KindLocalTtsStream + ":" + wire.OutcomeSucceeded
 	EventCapabilityLocalTtsStreamFailed        = wire.TypeExecuted + ":" + wire.KindLocalTtsStream + ":" + wire.OutcomeFailed
+	EventCapabilityLocalModelsCustomSucceeded  = wire.TypeExecuted + ":" + wire.KindLocalModelsCustom + ":" + wire.OutcomeSucceeded
+	EventCapabilityLocalModelsCustomFailed     = wire.TypeExecuted + ":" + wire.KindLocalModelsCustom + ":" + wire.OutcomeFailed
 	EventCapabilityModelSourceSucceeded        = wire.TypeExecuted + ":" + wire.KindModelSource + ":" + wire.OutcomeSucceeded
 	EventCapabilityModelSourceFailed           = wire.TypeExecuted + ":" + wire.KindModelSource + ":" + wire.OutcomeFailed
 	EventCapabilityDownloadSourceSucceeded     = wire.TypeExecuted + ":" + wire.KindDownloadSource + ":" + wire.OutcomeSucceeded

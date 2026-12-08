@@ -358,13 +358,34 @@ func mergeModelDownloadProgressWithTracker(
 		rate := merged.BytesPerSecond
 		ratePtr = &rate
 	}
-	return &wire.LocalModelDownloadProgress{
-		Step:           merged.Step,
-		DoneBytes:      merged.DoneBytes,
-		TotalBytes:     merged.TotalBytes,
-		BytesPerSecond: ratePtr,
-		Source:         merged.Source,
+	shardIndex := cloneUint64Ptr(next.ShardIndex)
+	if shardIndex == nil && prev != nil {
+		shardIndex = cloneUint64Ptr(prev.ShardIndex)
 	}
+	shardCount := cloneUint64Ptr(next.ShardCount)
+	if shardCount == nil && prev != nil {
+		shardCount = cloneUint64Ptr(prev.ShardCount)
+	}
+	engineTotal := cloneUint64Ptr(next.EngineTotalBytes)
+	engineDone := cloneUint64Ptr(next.EngineDoneBytes)
+	if engineTotal != nil && prev != nil && prev.EngineDoneBytes != nil {
+		if engineDone == nil || *engineDone < *prev.EngineDoneBytes {
+			engineDone = cloneUint64Ptr(prev.EngineDoneBytes)
+		}
+	}
+	result := &wire.LocalModelDownloadProgress{
+		Step:             merged.Step,
+		DoneBytes:        merged.DoneBytes,
+		TotalBytes:       merged.TotalBytes,
+		BytesPerSecond:   ratePtr,
+		Source:           merged.Source,
+		ShardIndex:       shardIndex,
+		ShardCount:       shardCount,
+		EngineTotalBytes: engineTotal,
+		EngineDoneBytes:  engineDone,
+	}
+	normalizeEngineBytes(result)
+	return result
 }
 
 func modelDownloadProgressEqual(a, b *wire.LocalModelDownloadProgress) bool {
@@ -375,7 +396,11 @@ func modelDownloadProgressEqual(a, b *wire.LocalModelDownloadProgress) bool {
 		a.DoneBytes == b.DoneBytes &&
 		a.TotalBytes == b.TotalBytes &&
 		equalUint64Ptr(a.BytesPerSecond, b.BytesPerSecond) &&
-		a.Source == b.Source
+		a.Source == b.Source &&
+		equalUint64Ptr(a.ShardIndex, b.ShardIndex) &&
+		equalUint64Ptr(a.ShardCount, b.ShardCount) &&
+		equalUint64Ptr(a.EngineTotalBytes, b.EngineTotalBytes) &&
+		equalUint64Ptr(a.EngineDoneBytes, b.EngineDoneBytes)
 }
 
 // shouldPublishDownloadImmediately returns true when entering downloading for

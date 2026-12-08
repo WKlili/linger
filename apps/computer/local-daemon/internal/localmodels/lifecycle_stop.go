@@ -126,6 +126,23 @@ func FoundationsRoot(stateDir string) string {
 	return filepath.Clean(filepath.Join(trimmed, "..", "..", "model-services"))
 }
 
+// filterResumableModelIDs deduplicates valid model IDs and excludes Standby-First
+// custom hub models so they are never persisted for automatic startup restore.
+func filterResumableModelIDs(ids []string) []string {
+	unique := uniqueValidModelIDs(ids)
+	if len(unique) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(unique))
+	for _, id := range unique {
+		if isCustomOriginModel("", id) {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
 // ReadResumeLocalModels reads the persisted post-stop local model list,
 // returning (models, true) when a valid record exists (including an explicit
 // empty slice) or (nil, false) when absent or invalid.
@@ -149,7 +166,7 @@ func ReadResumeLocalModels(stateDir string) ([]string, bool) {
 	if json.Unmarshal(raw, &doc) != nil || doc.Schema != resumeModelsSchema || doc.Models == nil {
 		return nil, false
 	}
-	return uniqueValidModelIDs(*doc.Models), true
+	return filterResumableModelIDs(*doc.Models), true
 }
 
 // WriteResumeLocalModels atomically persists models in resume-models.json with
@@ -159,7 +176,7 @@ func WriteResumeLocalModels(stateDir string, models []string) error {
 	if path == "" {
 		return errors.New("state directory is empty")
 	}
-	cleaned := uniqueValidModelIDs(models)
+	cleaned := filterResumableModelIDs(models)
 	if cleaned == nil {
 		cleaned = []string{}
 	}
@@ -481,6 +498,10 @@ func collectPreStopResumableModels(stateDir string, lib *Library) (resumable []s
 		}
 		for _, rec := range records {
 			hasAny = true
+			// Standby-First: custom hub models never auto-load on app restart.
+			if isCustomOriginModel(rec.Origin, rec.ID) {
+				continue
+			}
 			if rec.State == "loaded" || rec.State == "starting" || rec.State == "loading" {
 				add(rec.ID)
 			} else if rec.State == "failed" && !isNonRecoverableFailedErrorCode(rec.ErrorCode) {
@@ -489,6 +510,9 @@ func collectPreStopResumableModels(stateDir string, lib *Library) (resumable []s
 		}
 		for _, id := range readDiskLoadJobModelIDs(stateDir) {
 			hasAny = true
+			if isCustomOriginModel("", id) {
+				continue
+			}
 			add(id)
 		}
 	}
@@ -500,6 +524,9 @@ func collectPreStopResumableModels(stateDir string, lib *Library) (resumable []s
 				}
 				if row.State != "absent" {
 					hasAny = true
+				}
+				if isCustomOriginModel(row.Origin, row.ID) {
+					continue
 				}
 				if row.State == "loaded" || row.State == "loading" {
 					add(row.ID)
@@ -758,18 +785,20 @@ func runStackDownAll(
 		doc.Schema == stackDownSchema && doc.Scope == "all" {
 		result.UsedFullShutdown = true
 		var resumableFromReport []string
+		stoppedAny := false
 		downloadCancelled := make(map[string]struct{})
 		for _, part := range doc.Parts {
 			if part.Task == "library" && strings.Contains(strings.ToLower(part.Detail), "downloading") {
 				downloadCancelled[part.Name] = struct{}{}
 			}
 			if part.Task == "library" && part.Action == "stopped" && ValidModelID(part.Name) {
+				stoppedAny = true
 				if strings.HasPrefix(strings.ToLower(part.Detail), "cancelled ") {
 					result.CancelledModels = appendUnique(result.CancelledModels, part.Name)
 				} else {
 					result.UnloadedModels = appendUnique(result.UnloadedModels, part.Name)
 				}
-				if _, isDl := downloadCancelled[part.Name]; !isDl {
+				if _, isDl := downloadCancelled[part.Name]; !isDl && !isCustomOriginModel("", part.Name) {
 					resumableFromReport = append(resumableFromReport, part.Name)
 				}
 			}
@@ -779,10 +808,11 @@ func runStackDownAll(
 				if !ValidModelID(id) {
 					continue
 				}
+				stoppedAny = true
 				if !slices.Contains(result.CancelledModels, id) {
 					result.UnloadedModels = appendUnique(result.UnloadedModels, id)
 				}
-				if _, isDl := downloadCancelled[id]; !isDl {
+				if _, isDl := downloadCancelled[id]; !isDl && !isCustomOriginModel("", id) {
 					resumableFromReport = append(resumableFromReport, id)
 				}
 			}
@@ -806,12 +836,13 @@ func runStackDownAll(
 			collectSubsystemErrors("sidecar", doc.Subsystems.Sidecars)
 			collectSubsystemErrors("foundations", doc.Subsystems.Foundations)
 		}
-		hasAnyFromReport := len(resumableFromReport) > 0 || (doc.Subsystems != nil && len(doc.Subsystems.Library.Skipped) > 0)
+		resumableFromReport = filterResumableModelIDs(resumableFromReport)
+		hasAnyFromReport := stoppedAny || len(resumableFromReport) > 0 || (doc.Subsystems != nil && len(doc.Subsystems.Library.Skipped) > 0)
 		if len(resumableFromReport) > 0 || hasAnyFromReport {
 			if writeErr := persistResumeModels(stateDir, resumableFromReport, hasAnyFromReport); writeErr != nil {
 				slog.Warn("local_models.resume_record_write_failed", "error", writeErr)
 			}
-			result.ResumableModels = uniqueValidModelIDs(append(result.ResumableModels, resumableFromReport...))
+			result.ResumableModels = filterResumableModelIDs(append(result.ResumableModels, resumableFromReport...))
 		}
 		if !doc.OK && len(result.Errors) == 0 {
 			result.Errors = append(result.Errors, fmt.Sprintf("localmodels stack down --all: %s", formatStopFailure(exitCode, stdout)))
@@ -867,16 +898,18 @@ func runLibraryUnloadAll(
 		doc.Schema == libraryUnloadAllSchema {
 		result.UsedFullShutdown = true
 		var resumable []string
+		unloadedAny := false
 		for _, item := range doc.Unloaded {
 			if !ValidModelID(item.ID) {
 				continue
 			}
+			unloadedAny = true
 			if item.Action == "cancelled" {
 				result.CancelledModels = appendUnique(result.CancelledModels, item.ID)
 			} else {
 				result.UnloadedModels = appendUnique(result.UnloadedModels, item.ID)
 			}
-			if item.PreviousState != "downloading" && item.PreviousState != "smoke_test" {
+			if item.PreviousState != "downloading" && item.PreviousState != "smoke_test" && !isCustomOriginModel("", item.ID) {
 				resumable = append(resumable, item.ID)
 			}
 		}
@@ -890,12 +923,13 @@ func runLibraryUnloadAll(
 			}
 			result.Errors = append(result.Errors, fmt.Sprintf("localmodels library unload %s: %s", e.ID, label))
 		}
-		hasAny := len(resumable) > 0 || len(doc.Skipped) > 0
+		resumable = filterResumableModelIDs(resumable)
+		hasAny := unloadedAny || len(resumable) > 0 || len(doc.Skipped) > 0
 		if len(resumable) > 0 || hasAny {
 			if writeErr := persistResumeModels(stateDir, resumable, hasAny); writeErr != nil {
 				slog.Warn("local_models.resume_record_write_failed", "error", writeErr)
 			}
-			result.ResumableModels = uniqueValidModelIDs(append(result.ResumableModels, resumable...))
+			result.ResumableModels = filterResumableModelIDs(append(result.ResumableModels, resumable...))
 		}
 		if !doc.OK && len(result.Errors) == 0 {
 			result.Errors = append(result.Errors, fmt.Sprintf("localmodels library unload --all: %s", formatStopFailure(exitCode, stdout)))
@@ -1253,9 +1287,10 @@ type parsedLibraryStopStatus struct {
 func parseLibraryStatusForStop(stdout []byte) (parsedLibraryStopStatus, bool) {
 	var doc struct {
 		Models *[]struct {
-			ID    string `json:"id"`
-			State string `json:"state"`
-			Error *struct {
+			ID     string `json:"id"`
+			State  string `json:"state"`
+			Origin string `json:"origin"`
+			Error  *struct {
 				Code string `json:"code"`
 			} `json:"error"`
 		} `json:"models"`
@@ -1280,7 +1315,8 @@ func parseLibraryStatusForStop(stdout []byte) (parsedLibraryStopStatus, bool) {
 		if model.State == "loaded" || recoverableFailed {
 			out.unloadable = append(out.unloadable, model.ID)
 		}
-		if model.State == "loaded" || model.State == "loading" || recoverableFailed {
+		// Standby-First: custom hub models are cancelled/unloaded on stop but never auto-restored.
+		if (model.State == "loaded" || model.State == "loading" || recoverableFailed) && !isCustomOriginModel(model.Origin, model.ID) {
 			out.resumable = append(out.resumable, model.ID)
 		}
 	}

@@ -11,11 +11,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 const (
@@ -138,8 +140,10 @@ type Tool struct {
 }
 
 // Action is one owner-chosen library action. Model is empty only for
-// refresh; UnloadFirst and Force are only for load; DeferUntilIdle,
-// ForceTerminate, and StageOnly are only for upgrade_engine.
+// refresh and custom_download; UnloadFirst and Force are only for load;
+// DeferUntilIdle, ForceTerminate, and StageOnly are only for upgrade_engine;
+// ContextTokens is for load or smoke_test; CustomDownload is only for
+// custom_download.
 type Action struct {
 	Name           string
 	Model          string
@@ -148,21 +152,26 @@ type Action struct {
 	DeferUntilIdle bool
 	ForceTerminate bool
 	StageOnly      bool
+	ContextTokens  uint64
+	CustomDownload *wire.LocalModelCustomDownloadInput
 }
 
 // Action names, as the Runner Gateway sends them.
 const (
-	ActionDownload      = "download"
-	ActionCancel        = "cancel"
-	ActionLoad          = "load"
-	ActionUnload        = "unload"
-	ActionRemove        = "remove"
-	ActionRefresh       = "refresh"
-	ActionUpgradeEngine = "upgrade_engine"
+	ActionDownload       = "download"
+	ActionCancel         = "cancel"
+	ActionLoad           = "load"
+	ActionUnload         = "unload"
+	ActionRemove         = "remove"
+	ActionRefresh        = "refresh"
+	ActionUpgradeEngine  = "upgrade_engine"
+	ActionSmokeTest      = "smoke_test"
+	ActionCustomDownload = "custom_download"
 )
 
 // arguments are the `library` arguments of one call. Model IDs are validated
-// by the caller, so none starts with "-".
+// by the caller, so none starts with "-". Transient hub tokens are never
+// placed on argv; custom_download receives its JSON input on stdin.
 func (t Tool) arguments(action Action) []string {
 	args := []string{"-P", "-s", "-m", "localmodels", "library"}
 	switch action.Name {
@@ -170,6 +179,14 @@ func (t Tool) arguments(action Action) []string {
 		return append(args, "status", "--base-dir", t.BaseDirectory, "--json")
 	case ActionDownload:
 		return append(args, "download", action.Model, "--base-dir", t.BaseDirectory, "--jsonl")
+	case ActionCustomDownload:
+		return append(args, "custom", "download", "--config-stdin", "--base-dir", t.BaseDirectory, "--jsonl")
+	case ActionSmokeTest:
+		ctxTokens := action.ContextTokens
+		if ctxTokens == 0 {
+			ctxTokens = 4096
+		}
+		return append(args, "smoke-test", action.Model, "--ctx", strconv.FormatUint(ctxTokens, 10), "--base-dir", t.BaseDirectory, "--jsonl")
 	case ActionLoad:
 		args = append(args, "load", action.Model)
 		for _, other := range action.UnloadFirst {
@@ -177,6 +194,9 @@ func (t Tool) arguments(action Action) []string {
 		}
 		if action.Force {
 			args = append(args, "--force")
+		}
+		if action.ContextTokens > 0 {
+			args = append(args, "--ctx", strconv.FormatUint(action.ContextTokens, 10))
 		}
 		return append(args, "--base-dir", t.BaseDirectory, "--jsonl")
 	case ActionUpgradeEngine:

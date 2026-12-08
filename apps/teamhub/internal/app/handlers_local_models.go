@@ -17,6 +17,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
+	"github.com/simplexai-labs/linger/contracts-go/nodeservicesinternal"
 	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -126,12 +127,21 @@ var localModelRefusalCodes = map[string]httpapi.LocalModelsErrorCode{
 	"RUNTIME_DEPENDENCY_MISSING": httpapi.LocalModelsErrorCodeLOCALMODELRUNTIMEDEPENDENCYMISSING,
 	"ENGINE_UPGRADE_UNSUPPORTED": httpapi.LocalModelsErrorCodeENGINEUPGRADEUNSUPPORTED,
 	"MODEL_BUSY":                 httpapi.LocalModelsErrorCodeMODELBUSY,
+	"HUB_AUTH_REQUIRED":          httpapi.LocalModelsErrorCodeLOCALMODELHUBAUTHREQUIRED,
+	"HUB_FORBIDDEN":              httpapi.LocalModelsErrorCodeLOCALMODELHUBFORBIDDEN,
+	"HUB_REPO_NOT_FOUND":         httpapi.LocalModelsErrorCodeLOCALMODELHUBREPONOTFOUND,
+	"HUB_FORMAT_UNSUPPORTED":     httpapi.LocalModelsErrorCodeLOCALMODELHUBFORMATUNSUPPORTED,
+	"HUB_UNREACHABLE":            httpapi.LocalModelsErrorCodeLOCALMODELHUBUNREACHABLE,
+	"NETWORK_UNAVAILABLE":        httpapi.LocalModelsErrorCodeLOCALMODELHUBUNREACHABLE,
+	"UNSUPPORTED_ARCHITECTURE":   httpapi.LocalModelsErrorCodeLOCALMODELUNSUPPORTEDARCHITECTURE,
+	"CORRUPT_WEIGHTS":            httpapi.LocalModelsErrorCodeLOCALMODELCORRUPTWEIGHTS,
 }
 
 var localModelsErrorMessages = map[httpapi.LocalModelsErrorCode]string{
 	httpapi.LocalModelsErrorCodeLOCALCOMPUTEROFFLINE:               "Local Computer is offline",
 	httpapi.LocalModelsErrorCodeLOCALMODELACTIONFORBIDDEN:          "Only the Computer's owner can change its models",
 	httpapi.LocalModelsErrorCodeLOCALMODELSUNAVAILABLE:             "The Computer has no usable model library",
+	httpapi.LocalModelsErrorCodeLOCALMODELSCUSTOMUNSUPPORTED:       "Update Linger on this Computer to install custom hub models",
 	httpapi.LocalModelsErrorCodeLOCALMODELUNKNOWN:                  "The Computer does not know this model",
 	httpapi.LocalModelsErrorCodeLOCALMODELINVALIDSTATE:             "The model cannot do that in its current state",
 	httpapi.LocalModelsErrorCodeLOCALMODELJOBRUNNING:               "The Computer is already working on this model",
@@ -145,6 +155,13 @@ var localModelsErrorMessages = map[httpapi.LocalModelsErrorCode]string{
 	httpapi.LocalModelsErrorCodeENGINEUPGRADEUNSUPPORTED:           "This Computer does not support in-place inference engine upgrades yet",
 	httpapi.LocalModelsErrorCodeMODELBUSY:                          "This model is currently answering an active request",
 	httpapi.LocalModelsErrorCodeAGENTHASACTIVERUNS:                 "Active Agent runs are using this model",
+	httpapi.LocalModelsErrorCodeLOCALMODELHUBAUTHREQUIRED:          "The model hub requires an access token for this repository",
+	httpapi.LocalModelsErrorCodeLOCALMODELHUBFORBIDDEN:             "Access to this hub repository was denied",
+	httpapi.LocalModelsErrorCodeLOCALMODELHUBREPONOTFOUND:          "The requested repository was not found on the model hub",
+	httpapi.LocalModelsErrorCodeLOCALMODELHUBFORMATUNSUPPORTED:     "This repository format is not supported on this Computer",
+	httpapi.LocalModelsErrorCodeLOCALMODELHUBUNREACHABLE:           "The Computer could not reach the model hub",
+	httpapi.LocalModelsErrorCodeLOCALMODELUNSUPPORTEDARCHITECTURE:  "This model architecture is not supported by the installed inference engine",
+	httpapi.LocalModelsErrorCodeLOCALMODELCORRUPTWEIGHTS:           "The downloaded model weights appear corrupted",
 	httpapi.LocalModelsErrorCodeLOCALMODELACTIONFAILED:             "The Computer could not start this action",
 	httpapi.LocalModelsErrorCodeLOCALMODELACTIONUNCONFIRMED:        "The Computer did not confirm the action in time",
 	httpapi.LocalModelsErrorCodeLOCALMODELSSERVICEUNAVAILABLE:      "Local models are unavailable",
@@ -153,6 +170,7 @@ var localModelsErrorMessages = map[httpapi.LocalModelsErrorCode]string{
 var localModelsErrorStatuses = map[httpapi.LocalModelsErrorCode]int{
 	httpapi.LocalModelsErrorCodeLOCALCOMPUTEROFFLINE:          http.StatusServiceUnavailable,
 	httpapi.LocalModelsErrorCodeLOCALMODELACTIONFORBIDDEN:     http.StatusForbidden,
+	httpapi.LocalModelsErrorCodeLOCALMODELHUBUNREACHABLE:      http.StatusBadGateway,
 	httpapi.LocalModelsErrorCodeLOCALMODELACTIONFAILED:        http.StatusBadGateway,
 	httpapi.LocalModelsErrorCodeLOCALMODELACTIONUNCONFIRMED:   http.StatusGatewayTimeout,
 	httpapi.LocalModelsErrorCodeLOCALMODELSSERVICEUNAVAILABLE: http.StatusServiceUnavailable,
@@ -253,7 +271,9 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 		// Host filesystem paths and raw error details belong to the owner's machine.
 		if !view.ViewerIsOwner {
 			if model.Error != nil {
-				model.Error.Path = nil
+				errCopy := *model.Error
+				errCopy.Path = nil
+				model.Error = &errCopy
 			}
 			if model.EngineUpdate != nil && model.EngineUpdate.Error != nil {
 				copied := *model.EngineUpdate
@@ -264,6 +284,13 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 				model.EngineUpdate = &copied
 			}
 			model.Storage = nil
+			if model.Verification != nil && model.Verification.Failure != nil && model.Verification.Failure.DiagnosticLog != nil {
+				verCopy := *model.Verification
+				failCopy := *model.Verification.Failure
+				failCopy.DiagnosticLog = nil
+				verCopy.Failure = &failCopy
+				model.Verification = &verCopy
+			}
 		} else if model.EngineUpdate != nil && model.EngineUpdate.Error != nil && model.EngineUpdate.Error.Detail != nil {
 			copied := *model.EngineUpdate
 			errCopy := *copied.Error
@@ -321,7 +348,7 @@ func (a *App) actOnLocalComputerModel(c *gin.Context) {
 	force := request.Force != nil && *request.Force
 	deferUntilIdle := request.DeferUntilIdle != nil && *request.DeferUntilIdle
 	forceTerminate := request.ForceTerminate != nil && *request.ForceTerminate
-	a.forwardLocalModelAction(c, string(request.Action), modelID, unloadFirst, force, deferUntilIdle, forceTerminate, func(computerID string) {
+	a.forwardLocalModelAction(c, string(request.Action), modelID, unloadFirst, force, deferUntilIdle, forceTerminate, request.ContextTokens, func(computerID string) {
 		c.JSON(http.StatusAccepted, httpapi.LocalModelActionAccepted{
 			ComputerId: computerID, ModelId: modelID, Action: httpapi.LocalModelActionAcceptedAction(request.Action),
 		})
@@ -331,65 +358,208 @@ func (a *App) actOnLocalComputerModel(c *gin.Context) {
 // refreshLocalComputerModels asks an owned connected Computer to recheck
 // free memory and models and report a fresh library snapshot.
 func (a *App) refreshLocalComputerModels(c *gin.Context) {
-	a.forwardLocalModelAction(c, "refresh", "", nil, false, false, false, func(computerID string) {
+	a.forwardLocalModelAction(c, "refresh", "", nil, false, false, false, nil, func(computerID string) {
 		c.JSON(http.StatusAccepted, httpapi.LocalModelsRefreshAccepted{
 			ComputerId: computerID, Action: httpapi.LocalModelsRefreshAcceptedRefresh,
 		})
 	})
 }
 
-func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID string, unloadFirst []string, force bool, deferUntilIdle bool, forceTerminate bool, onAccepted func(computerID string)) {
+func (a *App) ownedOnlineLocalModelsComputer(c *gin.Context) (agentruntimestate.LocalComputer, string, bool) {
 	tenantID, computerID := c.Param("tenantId"), c.Param("computerId")
 	viewerID, ok := a.spaceHuman(c, tenantID)
 	if !ok {
-		return
+		return agentruntimestate.LocalComputer{}, "", false
 	}
 	reader := a.localModelsReader()
 	if reader == nil || a.localComputers == nil {
 		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELSSERVICEUNAVAILABLE)
-		return
+		return agentruntimestate.LocalComputer{}, "", false
 	}
 	computer, err := reader.GetLocalComputer(c.Request.Context(), computerID)
 	switch {
 	case errors.Is(err, agentruntimestate.ErrNotFound), errors.Is(err, agentruntimestate.ErrInvalid),
 		err == nil && computer.Owner.TenantID != tenantID:
 		a.writeError(c, http.StatusNotFound, "LOCAL_COMPUTER_NOT_FOUND", "Local Computer was not found")
-		return
+		return agentruntimestate.LocalComputer{}, "", false
 	case err != nil:
 		a.internalError(c, "read Local Computer for a model action", err)
-		return
+		return agentruntimestate.LocalComputer{}, "", false
 	}
 	if computer.Owner.OwnerActorID != viewerID {
 		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELACTIONFORBIDDEN)
-		return
+		return agentruntimestate.LocalComputer{}, "", false
 	}
 	if !localComputerOnline(computer.Status, computer.LastSeenAt, time.Now()) {
 		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALCOMPUTEROFFLINE)
+		return agentruntimestate.LocalComputer{}, "", false
+	}
+	return computer, viewerID, true
+}
+
+// searchLocalComputerCustomModels searches Hugging Face or ModelScope via the
+// owner's connected Computer.
+func (a *App) searchLocalComputerCustomModels(c *gin.Context) {
+	var request httpapi.LocalModelCustomSearchRequest
+	if err := decodeJSON(c, &request); err != nil || !validCustomSearchRequest(request) {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Custom model search request is invalid")
+		return
+	}
+	computer, _, ok := a.ownedOnlineLocalModelsComputer(c)
+	if !ok {
+		return
+	}
+	customMgmt, ok := a.localComputers.(roomagent.LocalModelsCustomManagement)
+	if !ok {
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELSSERVICEUNAVAILABLE)
+		return
+	}
+	internalReq, err := reencodeJSON[nodeservicesinternal.LocalModelCustomSearchRequest](request)
+	if err != nil {
+		a.internalError(c, "encode custom model search", err)
+		return
+	}
+	result, err := customMgmt.SearchLocalComputerCustomModels(c.Request.Context(), modelSourceTarget(computer), internalReq)
+	if err != nil {
+		a.writeLocalModelsCustomFailure(c, computer.ComputerID, "search", err)
+		return
+	}
+	public, err := reencodeJSON[httpapi.LocalModelCustomSearchResponse](result)
+	if err != nil {
+		a.internalError(c, "project custom model search", err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, public)
+}
+
+// probeLocalComputerCustomModel probes a Hugging Face or ModelScope repository
+// from the owner's connected Computer. Classified outcomes including gated
+// (hub_http_status 401/403) always answer HTTP 200 so browser sessions never
+// confuse hub auth with session expiry.
+func (a *App) probeLocalComputerCustomModel(c *gin.Context) {
+	var request httpapi.LocalModelCustomProbeRequest
+	if err := decodeJSON(c, &request); err != nil || !validCustomProbeRequest(request) {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Custom model probe request is invalid")
+		return
+	}
+	computer, _, ok := a.ownedOnlineLocalModelsComputer(c)
+	if !ok {
+		return
+	}
+	customMgmt, ok := a.localComputers.(roomagent.LocalModelsCustomManagement)
+	if !ok {
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELSSERVICEUNAVAILABLE)
+		return
+	}
+	internalReq, err := reencodeJSON[nodeservicesinternal.LocalModelCustomProbeRequest](request)
+	if err != nil {
+		a.internalError(c, "encode custom model probe", err)
+		return
+	}
+	result, err := customMgmt.ProbeLocalComputerCustomModel(c.Request.Context(), modelSourceTarget(computer), internalReq)
+	if err != nil {
+		a.writeLocalModelsCustomFailure(c, computer.ComputerID, "probe", err)
+		return
+	}
+	public, err := reencodeJSON[httpapi.LocalModelCustomProbeResponse](result)
+	if err != nil {
+		a.internalError(c, "project custom model probe", err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, public)
+}
+
+// downloadLocalComputerCustomModel starts a Standby-First custom model download
+// on the owner's connected Computer.
+func (a *App) downloadLocalComputerCustomModel(c *gin.Context) {
+	var request httpapi.LocalModelCustomDownloadInput
+	if err := decodeJSON(c, &request); err != nil || !validCustomDownloadInput(request) {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Custom model download request is invalid")
+		return
+	}
+	computer, viewerID, ok := a.ownedOnlineLocalModelsComputer(c)
+	if !ok {
+		return
+	}
+	customMgmt, ok := a.localComputers.(roomagent.LocalModelsCustomManagement)
+	if !ok {
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELSSERVICEUNAVAILABLE)
+		return
+	}
+	internalInput, err := reencodeJSON[nodeservicesinternal.LocalModelCustomDownloadInput](request)
+	if err != nil {
+		a.internalError(c, "encode custom model download", err)
+		return
+	}
+	command := roomagent.LocalModelCustomDownloadCommand{
+		TenantID:       computer.Owner.TenantID,
+		OwnerActorID:   viewerID,
+		ComputerID:     computer.ComputerID,
+		RequestID:      ids.New("local_model_action"),
+		CustomDownload: internalInput,
+		ExpiresAt:      time.Now().UTC().Add(localModelActionLifetime),
+	}
+	modelID, refusal, err := customMgmt.DownloadLocalComputerCustomModel(c.Request.Context(), command)
+	switch {
+	case err == nil && refusal == nil:
+		accepted := httpapi.LocalModelCustomDownloadAccepted{
+			ComputerId: computer.ComputerID,
+			Action:     httpapi.LocalModelCustomDownloadAcceptedCustomDownload,
+		}
+		if modelID != "" && localModelIDPattern.MatchString(modelID) {
+			accepted.ModelId = &modelID
+		}
+		c.JSON(http.StatusAccepted, accepted)
+	case err == nil:
+		a.writeMappedLocalModelRefusal(c, computer.ComputerID, "custom_download", refusal)
+	default:
+		a.writeLocalModelsActionTransportError(c, computer.ComputerID, "custom_download", err)
+	}
+}
+
+func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID string, unloadFirst []string, force bool, deferUntilIdle bool, forceTerminate bool, contextTokens *int64, onAccepted func(computerID string)) {
+	computer, viewerID, ok := a.ownedOnlineLocalModelsComputer(c)
+	if !ok {
 		return
 	}
 	if action == string(httpapi.LocalModelActionRequestUpgradeEngine) {
-		if !a.guardLoadedModelEngineUpgrade(c, reader, tenantID, viewerID, computerID, modelID, deferUntilIdle, forceTerminate) {
+		reader := a.localModelsReader()
+		if !a.guardLoadedModelEngineUpgrade(c, reader, computer.Owner.TenantID, viewerID, computer.ComputerID, modelID, deferUntilIdle, forceTerminate) {
 			return
 		}
 	}
 	command := roomagent.LocalModelActionCommand{
-		TenantID: tenantID, OwnerActorID: viewerID, ComputerID: computerID,
+		TenantID: computer.Owner.TenantID, OwnerActorID: viewerID, ComputerID: computer.ComputerID,
 		RequestID: ids.New("local_model_action"), Action: action, ModelID: modelID,
 		UnloadFirst: unloadFirst, Force: force,
 		DeferUntilIdle: deferUntilIdle, ForceTerminate: forceTerminate,
-		ExpiresAt: time.Now().UTC().Add(localModelActionLifetime),
+		ContextTokens: contextTokens,
+		ExpiresAt:     time.Now().UTC().Add(localModelActionLifetime),
 	}
 	refusal, err := a.localComputers.ActOnLocalModels(c.Request.Context(), command)
 	switch {
 	case err == nil && refusal == nil:
-		onAccepted(computerID)
+		onAccepted(computer.ComputerID)
 	case err == nil:
-		code, known := localModelRefusalCodes[refusal.Code]
-		if !known {
-			a.logger.Warn("local_models.action_refused", "computer_id", computerID, "action", command.Action, "refusal_code", refusal.Code)
-			code = httpapi.LocalModelsErrorCodeLOCALMODELACTIONFAILED
-		}
-		a.writeLocalModelsErrorDetails(c, code, localModelRefusalDetails(refusal))
+		a.writeMappedLocalModelRefusal(c, computer.ComputerID, command.Action, refusal)
+	default:
+		a.writeLocalModelsActionTransportError(c, computer.ComputerID, command.Action, err)
+	}
+}
+
+func (a *App) writeMappedLocalModelRefusal(c *gin.Context, computerID, action string, refusal *roomagent.LocalModelActionRefusal) {
+	code, known := localModelRefusalCodes[refusal.Code]
+	if !known {
+		a.logger.Warn("local_models.action_refused", "computer_id", computerID, "action", action, "refusal_code", refusal.Code)
+		code = httpapi.LocalModelsErrorCodeLOCALMODELACTIONFAILED
+	}
+	a.writeLocalModelsRefusal(c, code, refusal)
+}
+
+func (a *App) writeLocalModelsActionTransportError(c *gin.Context, computerID, action string, err error) {
+	switch {
 	case errors.Is(err, roomagent.ErrLocalComputerNotFound):
 		a.writeError(c, http.StatusNotFound, "LOCAL_COMPUTER_NOT_FOUND", "Local Computer was not found")
 	case errors.Is(err, roomagent.ErrLocalComputerOffline):
@@ -397,10 +567,12 @@ func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID str
 	case errors.Is(err, roomagent.ErrLocalModelsTimeout):
 		// The Computer is connected but had not decided; it may still act.
 		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELACTIONUNCONFIRMED)
+	case errors.Is(err, roomagent.ErrLocalModelsCustomUnsupported):
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELSCUSTOMUNSUPPORTED)
 	case errors.Is(err, roomagent.ErrLocalModelsUnsupported):
 		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELSUNAVAILABLE)
 	default:
-		a.logger.Error("local_models.action_failed", "computer_id", computerID, "action", command.Action, "error", err)
+		a.logger.Error("local_models.action_failed", "computer_id", computerID, "action", action, "error", err)
 		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELSSERVICEUNAVAILABLE)
 	}
 }
@@ -481,6 +653,165 @@ func (a *App) writeLocalModelAgentsBusy(c *gin.Context, agents []agentregistry.B
 	a.writeLocalModelsErrorDetails(c, httpapi.LocalModelsErrorCodeAGENTHASACTIVERUNS, details)
 }
 
+func (a *App) writeLocalModelsCustomFailure(c *gin.Context, computerID, action string, err error) {
+	var customErr *roomagent.LocalModelsCustomError
+	switch {
+	case errors.Is(err, roomagent.ErrLocalComputerNotFound):
+		a.writeError(c, http.StatusNotFound, "LOCAL_COMPUTER_NOT_FOUND", "Local Computer was not found")
+	case errors.Is(err, roomagent.ErrLocalComputerOffline):
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALCOMPUTEROFFLINE)
+	case errors.Is(err, roomagent.ErrLocalModelsTimeout), errors.Is(err, context.DeadlineExceeded):
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELACTIONUNCONFIRMED)
+	case errors.Is(err, roomagent.ErrLocalModelsCustomUnsupported):
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELSCUSTOMUNSUPPORTED)
+	case errors.Is(err, roomagent.ErrLocalModelsUnsupported):
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELSUNAVAILABLE)
+	case errors.As(err, &customErr):
+		if customErr.Code == "INVALID_REPO_SPEC" {
+			a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Custom repository specification is invalid")
+			return
+		}
+		code, known := localModelRefusalCodes[customErr.Code]
+		if !known {
+			a.logger.Warn("local_models_custom.failed", "computer_id", computerID, "action", action, "refusal_code", customErr.Code)
+			code = httpapi.LocalModelsErrorCodeLOCALMODELACTIONFAILED
+		}
+		a.writeLocalModelsError(c, code)
+	default:
+		a.logger.Error("local_models_custom.failed", "computer_id", computerID, "action", action, "error", err)
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELSSERVICEUNAVAILABLE)
+	}
+}
+
+func validCustomSearchRequest(request httpapi.LocalModelCustomSearchRequest) bool {
+	if request.Hub != nil && !request.Hub.Valid() {
+		return false
+	}
+	if request.Format != nil && !request.Format.Valid() {
+		return false
+	}
+	if request.Query != nil && len(*request.Query) > 256 {
+		return false
+	}
+	if request.Limit != nil && (*request.Limit < 1 || *request.Limit > 50) {
+		return false
+	}
+	if request.Token != nil && len(*request.Token) > 4096 {
+		return false
+	}
+	return true
+}
+
+func hasASCIIControl(value string) bool {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func hasWindowsDrivePrefix(value string) bool {
+	if len(value) < 2 || value[1] != ':' {
+		return false
+	}
+	c := value[0]
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+func validCustomFilePath(path string) bool {
+	if path == "" || len(path) > 512 || strings.ContainsRune(path, '\\') || hasASCIIControl(path) || hasWindowsDrivePrefix(path) {
+		return false
+	}
+	for _, seg := range strings.Split(path, "/") {
+		if seg == "" || seg == "." || seg == ".." || hasWindowsDrivePrefix(seg) {
+			return false
+		}
+	}
+	return true
+}
+
+func validCustomRepoID(repoID string) bool {
+	if repoID == "" || len(repoID) > 256 || hasASCIIControl(repoID) {
+		return false
+	}
+	owner, name, ok := strings.Cut(repoID, "/")
+	if !ok || strings.ContainsRune(name, '/') {
+		return false
+	}
+	for _, seg := range []string{owner, name} {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+		for _, r := range seg {
+			if !((r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validCustomRevision(revision string) bool {
+	if revision == "" || len(revision) > 128 || hasASCIIControl(revision) ||
+		strings.ContainsAny(revision, "\\ \t\r\n") || strings.Contains(revision, "..") {
+		return false
+	}
+	for _, seg := range strings.Split(revision, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func validCustomProbeRequest(request httpapi.LocalModelCustomProbeRequest) bool {
+	if strings.TrimSpace(request.Target) == "" || len(request.Target) > 2048 || hasASCIIControl(request.Target) {
+		return false
+	}
+	if request.Hub != nil && !request.Hub.Valid() {
+		return false
+	}
+	if request.Revision != nil && !validCustomRevision(strings.TrimSpace(*request.Revision)) {
+		return false
+	}
+	if request.FileName != nil && !validCustomFilePath(strings.TrimSpace(*request.FileName)) {
+		return false
+	}
+	if request.Token != nil && len(*request.Token) > 4096 {
+		return false
+	}
+	return true
+}
+
+func validCustomDownloadInput(request httpapi.LocalModelCustomDownloadInput) bool {
+	if !request.Hub.Valid() || !validCustomRepoID(strings.TrimSpace(request.RepoId)) ||
+		strings.TrimSpace(request.VariantId) == "" || len(request.VariantId) > 128 ||
+		hasASCIIControl(request.VariantId) {
+		return false
+	}
+	if request.Revision != nil && !validCustomRevision(strings.TrimSpace(*request.Revision)) {
+		return false
+	}
+	if request.Files != nil {
+		if len(*request.Files) > 256 {
+			return false
+		}
+		for _, f := range *request.Files {
+			if !validCustomFilePath(f) {
+				return false
+			}
+		}
+	}
+	if request.Mmproj != nil && !validCustomFilePath(strings.TrimSpace(*request.Mmproj)) {
+		return false
+	}
+	if request.Token != nil && len(*request.Token) > 4096 {
+		return false
+	}
+	return true
+}
+
 func validLocalModelAction(modelID string, request httpapi.LocalModelActionRequest) bool {
 	if !localModelIDPattern.MatchString(modelID) || !request.Action.Valid() {
 		return false
@@ -493,6 +824,21 @@ func validLocalModelAction(modelID string, request httpapi.LocalModelActionReque
 	}
 	if request.DeferUntilIdle != nil && *request.DeferUntilIdle && request.ForceTerminate != nil && *request.ForceTerminate {
 		return false
+	}
+	if request.ContextTokens != nil {
+		ctxTokens := *request.ContextTokens
+		switch request.Action {
+		case httpapi.LocalModelActionRequestSmokeTest:
+			if ctxTokens != 2048 && ctxTokens != 4096 {
+				return false
+			}
+		case httpapi.LocalModelActionRequestLoad:
+			if ctxTokens < 512 || ctxTokens > 1_048_576 {
+				return false
+			}
+		default:
+			return false
+		}
 	}
 	if request.UnloadFirst == nil {
 		return true
@@ -549,6 +895,42 @@ func (a *App) writeLocalModelsErrorDetails(c *gin.Context, code httpapi.LocalMod
 	a.writeErrorWithDetails(c, status, string(code), localModelsErrorMessages[code], details)
 }
 
+func (a *App) writeLocalModelsRefusal(c *gin.Context, code httpapi.LocalModelsErrorCode, refusal *roomagent.LocalModelActionRefusal) {
+	status, found := localModelsErrorStatuses[code]
+	if !found {
+		status = http.StatusConflict
+	}
+	requestID, _ := c.Get("request_id")
+	reqIDStr, _ := requestID.(string)
+	body := httpapi.LocalModelsError{
+		Code:      code,
+		Message:   localModelsErrorMessages[code],
+		RequestId: reqIDStr,
+		Details: func() *[]httpapi.ErrorDetail {
+			details := localModelRefusalDetails(refusal)
+			if len(details) == 0 {
+				return nil
+			}
+			return &details
+		}(),
+	}
+	if refusal != nil && status == http.StatusConflict {
+		if refusal.NeedBytes != nil && *refusal.NeedBytes >= 0 {
+			need := *refusal.NeedBytes
+			body.NeedBytes = &need
+		}
+		if refusal.FreeBytes != nil && *refusal.FreeBytes >= 0 {
+			free := *refusal.FreeBytes
+			body.FreeBytes = &free
+		}
+		if refusal.Pool != "" && localModelPoolIDPattern.MatchString(refusal.Pool) {
+			pool := refusal.Pool
+			body.Pool = &pool
+		}
+	}
+	c.JSON(status, httpapi.LocalModelsErrorResponse{Error: body})
+}
+
 // recordAgentRuntimeLocalModels stores a Computer's latest model library as
 // the Agent Service forwarded it.
 func (a *App) recordAgentRuntimeLocalModels(c *gin.Context) {
@@ -593,6 +975,22 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 	}
 	if snapshot.Debug != nil && (!snapshot.Debug.Mode.Valid() || !snapshot.Debug.Source.Valid()) {
 		snapshot.Debug = nil
+	}
+	if snapshot.Host != nil && snapshot.Host.SupportedFormats != nil {
+		filtered := make([]teamhubinternal.LocalModelFormat, 0, min(len(*snapshot.Host.SupportedFormats), 8))
+		for _, f := range *snapshot.Host.SupportedFormats {
+			if f.Valid() && !slices.Contains(filtered, f) {
+				filtered = append(filtered, f)
+				if len(filtered) == 8 {
+					break
+				}
+			}
+		}
+		if len(filtered) > 0 {
+			snapshot.Host.SupportedFormats = &filtered
+		} else {
+			snapshot.Host.SupportedFormats = nil
+		}
 	}
 	for i := range snapshot.Models {
 		model := &snapshot.Models[i]
@@ -667,6 +1065,64 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 				model.Forced = nil
 			}
 		}
+		if model.Download != nil {
+			if model.Download.ShardIndex != nil && *model.Download.ShardIndex < 1 {
+				model.Download.ShardIndex = nil
+			}
+			if model.Download.ShardCount != nil && *model.Download.ShardCount < 1 {
+				model.Download.ShardCount = nil
+			}
+		}
+		if model.Origin != nil && !model.Origin.Valid() {
+			model.Origin = nil
+		}
+		if model.Custom != nil {
+			custom := model.Custom
+			if !custom.Hub.Valid() || !custom.Format.Valid() ||
+				strings.TrimSpace(custom.RepoId) == "" || len(custom.RepoId) > 256 ||
+				strings.TrimSpace(custom.VariantId) == "" || len(custom.VariantId) > 128 {
+				model.Custom = nil
+			} else {
+				if custom.ShardCount < 1 {
+					custom.ShardCount = 1
+				} else if custom.ShardCount > 256 {
+					custom.ShardCount = 256
+				}
+				if custom.Url != nil && (len(*custom.Url) > 2048 || !localModelSourceURLPattern.MatchString(*custom.Url)) {
+					custom.Url = nil
+				}
+				if custom.MmprojBytes != nil && *custom.MmprojBytes < 0 {
+					custom.MmprojBytes = nil
+				}
+			}
+		}
+		if model.Verification != nil {
+			ver := model.Verification
+			if !ver.Status.Valid() {
+				model.Verification = nil
+			} else {
+				if ver.ContextTokens != nil && *ver.ContextTokens < 1 {
+					ver.ContextTokens = nil
+				}
+				if ver.Failure != nil {
+					fail := ver.Failure
+					if !fail.Kind.Valid() {
+						fail.Kind = teamhubinternal.LocalModelVerificationFailureKindUnknown
+					}
+					if !fail.Code.Valid() {
+						fail.Code = teamhubinternal.UNKNOWNERROR
+					}
+					if fail.ContextTokens < 1 {
+						fail.ContextTokens = 4096
+					}
+					if fail.DiagnosticLog != nil {
+						scrubbed := safeDiagnosticLog(*fail.DiagnosticLog)
+						fail.DiagnosticLog = &scrubbed
+					}
+				}
+			}
+		}
+
 		if model.Capabilities != nil {
 			filtered := make([]teamhubinternal.LocalModelCapability, 0, len(*model.Capabilities))
 			for _, capability := range *model.Capabilities {
@@ -1004,6 +1460,22 @@ func validLocalModelsSnapshot(snapshot teamhubinternal.LocalModelsSnapshot) bool
 				return false
 			}
 		}
+		if model.Origin != nil && !model.Origin.Valid() {
+			return false
+		}
+		if model.Custom != nil && (!model.Custom.Hub.Valid() || !model.Custom.Format.Valid() ||
+			strings.TrimSpace(model.Custom.RepoId) == "" || strings.TrimSpace(model.Custom.VariantId) == "" ||
+			model.Custom.ShardCount < 1 || model.Custom.ShardCount > 256) {
+			return false
+		}
+		if model.Verification != nil {
+			if !model.Verification.Status.Valid() {
+				return false
+			}
+			if model.Verification.Failure != nil && (!model.Verification.Failure.Kind.Valid() || !model.Verification.Failure.Code.Valid() || model.Verification.Failure.ContextTokens < 1) {
+				return false
+			}
+		}
 		seen[model.Id] = true
 	}
 	return true
@@ -1062,4 +1534,17 @@ func validInternalPosture(posture teamhubinternal.LocalModelPosture) bool {
 		return false
 	}
 	return true
+}
+
+func safeDiagnosticLog(raw string) string {
+	scrubbed := computerMessageURLQueryPattern.ReplaceAllString(raw, "${1}?[REDACTED]")
+	scrubbed = computerMessageURLUserinfoPattern.ReplaceAllString(scrubbed, "${1}[REDACTED]@")
+	scrubbed = computerMessageBearerPattern.ReplaceAllString(scrubbed, "${1} [REDACTED]")
+	scrubbed = computerMessageSecretAssignPattern.ReplaceAllString(scrubbed, "${1}${2}[REDACTED]")
+	scrubbed = computerMessageTokenPattern.ReplaceAllString(scrubbed, "[REDACTED]")
+	runes := []rune(scrubbed)
+	if len(runes) > 4000 {
+		return string(runes[:4000])
+	}
+	return scrubbed
 }

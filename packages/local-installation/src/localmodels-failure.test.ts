@@ -564,3 +564,17 @@ it("reads a stack-result/v1 failure report that has no event field", () => {
       "The graphics card doesn't have enough free memory to start the local model (7.0 GB free, 8.0 GB needed). Close programs that use the GPU and try again.",
   });
 });
+
+it("redacts Hugging Face and ModelScope hub tokens", () => {
+  const hfToken = "hf_AbCdEfGhIjKlMnOpQrStUvWxYz012345";
+  const msUnderscoreToken = "ms_0123456789abcdefghij_klmnop";
+  const msDashToken = "ms-0123456789abcdefghij-klmnop";
+  const input = `probe failed using ${hfToken} and ${msUnderscoreToken} and ${msDashToken}`;
+  const redacted = redactLocalmodelsOutput(input);
+  expect(redacted).not.toContain(hfToken);
+  expect(redacted).not.toContain(msUnderscoreToken);
+  expect(redacted).not.toContain(msDashToken);
+  expect(redacted).toBe(
+    "probe failed using [REDACTED] and [REDACTED] and [REDACTED]",
+  );
+});

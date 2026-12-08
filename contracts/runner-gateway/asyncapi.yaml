@@ -21,7 +21,8 @@ info:
     prepared (target operation or provider), cancel (target operation,
     model_invoke or local_tts_stream), execute and executed (kind
     session_compact, model_invoke, computer_tool, skills_scan, browser_connect,
-    computer_permission, local_models, local_models_kit, local_speech_action,
+    computer_permission, local_models, local_models_custom, local_models_kit,
+    local_speech_action,
     local_asr_transcribe, local_tts_action, local_tts_synthesize,
     local_tts_stream, model_source, download_source, runtime_setup,
     debug_history or cli_credential), local_tts.stream_chunk, agent_runner.state
@@ -140,6 +141,11 @@ info:
     execute with kind download_source reads or sets the Computer's model
     download source. It is sent only to Computer 0.75.0 and later; an older
     Computer closes the connection on a command kind it cannot decode.
+    Custom hub models (execute kind local_models_custom for search and probe,
+    custom_download and smoke_test actions on local_models, and custom/
+    verification/shard/mlx/supported_formats snapshot fields) travel only after
+    a runner.welcome whose service_features names local_models_custom,
+    advertised to Computer 0.80.0 and later.
     execute with kind model_source reads or switches the Computer's model
     source. A BYOK input names its address as base_url, path and endpoint
     with an explicit protocol, and the Computer sends one request there; the

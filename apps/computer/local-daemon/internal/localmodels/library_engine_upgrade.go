@@ -69,10 +69,11 @@ func cloneDownloadProgress(progress *wire.LocalModelDownloadProgress) *wire.Loca
 		return nil
 	}
 	copied := *progress
-	if progress.BytesPerSecond != nil {
-		rate := *progress.BytesPerSecond
-		copied.BytesPerSecond = &rate
-	}
+	copied.BytesPerSecond = cloneUint64Ptr(progress.BytesPerSecond)
+	copied.ShardIndex = cloneUint64Ptr(progress.ShardIndex)
+	copied.ShardCount = cloneUint64Ptr(progress.ShardCount)
+	copied.EngineTotalBytes = cloneUint64Ptr(progress.EngineTotalBytes)
+	copied.EngineDoneBytes = cloneUint64Ptr(progress.EngineDoneBytes)
 	return &copied
 }
 

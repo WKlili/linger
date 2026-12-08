@@ -1420,6 +1420,10 @@ export function uniqueLibraryModelIds(values: readonly unknown[]): string[] {
   return result;
 }
 
+function isCustomOriginModel(origin: unknown, id: string): boolean {
+  return origin === "custom" || id.startsWith("custom.");
+}
+
 /**
  * Reads the persisted model list saved before a quit or upgrade stop, or
  * undefined when no valid record exists.
@@ -1436,7 +1440,9 @@ export async function readResumeLocalModels(
       !Array.isArray(parsed.models)
     )
       return undefined;
-    return uniqueLibraryModelIds(parsed.models);
+    return uniqueLibraryModelIds(parsed.models).filter(
+      (id) => !isCustomOriginModel(undefined, id),
+    );
   } catch {
     return undefined;
   }
@@ -1495,7 +1501,14 @@ export async function readOnDiskLoadedLibraryModels(
     if (!record) continue;
     const state = field(record, "state");
     const id = field(record, "id");
-    if (state === "loaded" && isLibraryModelId(id)) loaded.push(id);
+    const origin = field(record, "origin");
+    // Standby-First: custom hub models never auto-load after a crash or reboot.
+    if (
+      state === "loaded" &&
+      isLibraryModelId(id) &&
+      !isCustomOriginModel(origin, id)
+    )
+      loaded.push(id);
   }
   return uniqueLibraryModelIds(loaded);
 }
@@ -2488,6 +2501,9 @@ const STOPPED_DOWNLOAD_ERROR_CODES = new Set([
   "DOWNLOAD_FAILED",
   "NETWORK_UNAVAILABLE",
   "DISK_INSUFFICIENT",
+  "HUB_AUTH_REQUIRED",
+  "HUB_FORBIDDEN",
+  "HUB_UNREACHABLE",
 ]);
 
 const NON_RECOVERABLE_FAILED_ERROR_CODES = new Set([
@@ -2517,15 +2533,30 @@ export function isNonRecoverableFailedErrorCode(code: unknown): boolean {
 // include, or undefined when stdout is not a status report.
 function libraryModels(
   stdout: string,
-  include: (model: { id: string; state?: unknown; error?: unknown }) => boolean,
+  include: (model: {
+    id: string;
+    state?: unknown;
+    error?: unknown;
+    origin?: unknown;
+  }) => boolean,
 ): string[] | undefined {
   try {
     const models = (JSON.parse(stdout) as { models?: unknown }).models;
     if (!Array.isArray(models)) return undefined;
     return models.flatMap(
-      (model: { id?: unknown; state?: unknown; error?: unknown }) => {
+      (model: {
+        id?: unknown;
+        state?: unknown;
+        error?: unknown;
+        origin?: unknown;
+      }) => {
         if (!isLibraryModelId(model?.id)) return [];
-        return include({ id: model.id, state: model.state, error: model.error })
+        return include({
+          id: model.id,
+          state: model.state,
+          error: model.error,
+          origin: model.origin,
+        })
           ? [model.id]
           : [];
       },
@@ -2561,9 +2592,10 @@ function unloadableLibraryModels(stdout: string): string[] | undefined {
 }
 // The ids of models active before stop that should be restored on next launch:
 // loaded, currently loading, or failed after a server/load failure (excluding
-// stopped downloads).
+// stopped downloads and Standby-First custom models).
 function resumableLibraryModels(stdout: string): string[] | undefined {
   const ids = libraryModels(stdout, (model) => {
+    if (isCustomOriginModel(model.origin, model.id)) return false;
     if (model.state === "loaded" || model.state === "loading") return true;
     if (model.state !== "failed") return false;
     return isRecoverableFailedLibraryModel(model.error);

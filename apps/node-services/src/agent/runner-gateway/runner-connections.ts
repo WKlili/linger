@@ -39,6 +39,7 @@ import {
   FIRST_LOCAL_MODELS_CONCURRENCY_PROBE_COMPUTER_VERSION,
   FIRST_PI_SESSION_COMPACTION_COMPUTER_VERSION,
   FIRST_ANTIGRAVITY_SESSION_COMPACTION_COMPUTER_VERSION,
+  FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_ASR_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
   FIRST_SERVICE_FEATURES_COMPUTER_VERSION,
@@ -64,7 +65,10 @@ import {
   type RunnerGatewayPrincipal,
 } from "./runner-gateway-principal.js";
 import { isLocalSkillOutcome } from "./runner-local-capabilities.js";
-import { isLocalModelsOutcome } from "./runner-local-models.js";
+import {
+  isLocalModelsCustomOutcome,
+  isLocalModelsOutcome,
+} from "./runner-local-models.js";
 import { isLocalModelsKitOutcome } from "./runner-local-models-kit.js";
 import {
   isLocalAsrTranscribeOutcome,
@@ -568,6 +572,12 @@ export class RunnerConnections {
               )
                 ? (["local_voice_tts"] as const)
                 : []),
+              ...(isComputerVersionAtLeast(
+                connection.hello.daemon_version,
+                FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION,
+              )
+                ? (["local_models_custom"] as const)
+                : []),
               // A Computer ignores a feature it does not know, so these
               // need no release gate.
               "local_model_unavailable",
@@ -939,6 +949,10 @@ export class RunnerConnections {
     }
     if (isLocalTtsStreamOutcome(envelope)) {
       this.owners.localTts().receiveStreamOutcome(connection, envelope);
+      return;
+    }
+    if (isLocalModelsCustomOutcome(envelope)) {
+      this.owners.localModels().receiveCustomOutcome(connection, envelope);
       return;
     }
     if (envelope.type === "prepared" && envelope.target === "provider") {

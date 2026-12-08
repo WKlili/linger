@@ -220,6 +220,9 @@ type Daemon struct {
 	localModelLoadingStatus atomic.Bool
 	prestartRuntimeStages   atomic.Bool
 	activityProgress        atomic.Bool
+	// localModelsCustom holds whether the current Agent Service declared
+	// serviceFeatureLocalModelsCustom in its welcome.
+	localModelsCustom atomic.Bool
 	// modelInvokeOutcomes holds whether the current Agent Service declared
 	// serviceFeatureModelInvokeOutcomes in its welcome.
 	modelInvokeOutcomes atomic.Bool

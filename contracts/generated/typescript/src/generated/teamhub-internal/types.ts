@@ -2951,6 +2951,11 @@ export interface components {
       /** Format: int64 */
       free_bytes: number;
     };
+    /**
+     * @description Local weight format supported by localmodels engines.
+     * @enum {string}
+     */
+    LocalModelFormat: "gguf" | "mlx";
     /** @description Hardware and software of the Computer as localmodels reports it. */
     LocalModelHost: {
       /** @enum {string} */
@@ -2970,6 +2975,8 @@ export interface components {
       /** @description Whether models_dir currently exists on disk on the Computer. Sent only when service_features declares local_models_storage; omitted for non-owners in the public view. */
       models_dir_exists?: boolean;
       gpus: components["schemas"]["LocalModelGpu"][];
+      /** @description Weight formats the host can run natively (gguf, mlx). */
+      supported_formats?: components["schemas"]["LocalModelFormat"][];
     };
     /** @description A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs). */
     LocalModelPoolId: string;
@@ -3074,6 +3081,20 @@ export interface components {
       bytes_per_second?: number;
       /** @description Download source the kit is using, such as modelscope, huggingface, or custom. */
       source?: string;
+      /** @description 1-based index of the shard currently downloading. */
+      shard_index?: number;
+      /** @description Total number of shards in this download. */
+      shard_count?: number;
+      /**
+       * Format: int64
+       * @description Bytes of the local engine counted inside total_bytes, present while a first custom download also fetches the engine.
+       */
+      engine_total_bytes?: number;
+      /**
+       * Format: int64
+       * @description Engine bytes counted inside done_bytes; at most engine_total_bytes and present only with it.
+       */
+      engine_done_bytes?: number;
     };
     LocalModelEndpoint: {
       base_url: string;
@@ -3102,6 +3123,13 @@ export interface components {
       | "MODEL_FILES_MISSING"
       | "GATEWAY_REGISTRATION_FAILED"
       | "CANCELLED"
+      | "HUB_AUTH_REQUIRED"
+      | "HUB_FORBIDDEN"
+      | "HUB_REPO_NOT_FOUND"
+      | "HUB_FORMAT_UNSUPPORTED"
+      | "HUB_UNREACHABLE"
+      | "UNSUPPORTED_ARCHITECTURE"
+      | "CORRUPT_WEIGHTS"
       | "UNKNOWN_ERROR";
     LocalModelError: {
       code: components["schemas"]["LocalModelErrorCode"];
@@ -3324,6 +3352,68 @@ export interface components {
       error?: components["schemas"]["LocalModelError"];
       deferred?: boolean;
     };
+    /**
+     * @description Whether a model entry comes from the curated catalog or a custom hub repository.
+     * @enum {string}
+     */
+    LocalModelOrigin: "curated" | "custom";
+    /**
+     * @description Remote model hub hosting a custom repository.
+     * @enum {string}
+     */
+    LocalModelCustomHub: "huggingface" | "modelscope";
+    /** @description Provenance and Standby-First metadata for a custom hub model. */
+    LocalModelCustomInfo: {
+      hub: components["schemas"]["LocalModelCustomHub"];
+      repo_id: string;
+      revision?: string;
+      url?: string;
+      format: components["schemas"]["LocalModelFormat"];
+      variant_id: string;
+      shard_count: number;
+      mmproj_file?: string;
+      /** Format: int64 */
+      mmproj_bytes?: number;
+      accepted_risk?: boolean;
+      standby_on_restart: boolean;
+    };
+    /**
+     * @description Smoke-test verification state for a custom model.
+     * @enum {string}
+     */
+    LocalModelVerificationStatus:
+      | "untested"
+      | "running"
+      | "verified"
+      | "failed";
+    /**
+     * @description Classified failure category of a custom model smoke test.
+     * @enum {string}
+     */
+    LocalModelVerificationFailureKind:
+      | "oom"
+      | "unsupported_arch"
+      | "corrupt"
+      | "unknown";
+    /** @description Structured details of a failed custom model smoke test. */
+    LocalModelVerificationFailure: {
+      kind: components["schemas"]["LocalModelVerificationFailureKind"];
+      code: components["schemas"]["LocalModelErrorCode"];
+      /** Format: int64 */
+      context_tokens: number;
+      can_retry_lower_ctx: boolean;
+      can_redownload: boolean;
+      /** @description Redacted diagnostic excerpt from the smoke test; owner-only in public views. */
+      diagnostic_log?: string;
+    };
+    /** @description Smoke-test verification record for a custom model. */
+    LocalModelVerification: {
+      status: components["schemas"]["LocalModelVerificationStatus"];
+      /** Format: int64 */
+      context_tokens?: number;
+      tested_at?: components["schemas"]["Timestamp"];
+      failure?: components["schemas"]["LocalModelVerificationFailure"];
+    };
     /** @description One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them. */
     LocalModel: {
       id: components["schemas"]["LocalModelId"];
@@ -3434,6 +3524,12 @@ export interface components {
       estimated_tokens_per_second?: number;
       /** @description Optional per-model inference engine drift and in-place upgrade status reported by decoupled localmodels kits. Sent only when service_features declares local_models_engine_upgrade. */
       engine_update?: components["schemas"]["LocalModelEngineUpdate"];
+      /** @description Absent means curated for backward compatibility. */
+      origin?: components["schemas"]["LocalModelOrigin"];
+      /** @description Present when origin is custom. */
+      custom?: components["schemas"]["LocalModelCustomInfo"];
+      /** @description Smoke-test verification state for custom models. */
+      verification?: components["schemas"]["LocalModelVerification"];
     };
     /** @description Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner. */
     LocalModelsDebugInfo: {

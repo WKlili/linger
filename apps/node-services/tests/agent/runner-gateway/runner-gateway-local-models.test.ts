@@ -213,6 +213,98 @@ describe("Runner Gateway local models", () => {
         "local_models_concurrency_probe",
         "local_voice_asr",
         "local_voice_tts",
+        "local_models_custom",
+        "local_model_unavailable",
+        "model_gateway_unavailable",
+        "byok_authentication_failed",
+        "local_models_external_holders",
+        "local_models_storage",
+        "runtime_failure_detail",
+        "operation_background_wait",
+        "dynamic_reasoning_efforts",
+        "runtime_available_version",
+        "antigravity_history",
+        "antigravity_usage_provider",
+        "pi_usage_provider",
+        "model_invoke_usage_details",
+        "session_compact_usage",
+        "local_models_admission_v2",
+        "local_model_loading_status",
+        "prestart_runtime_stages",
+        "browser_pairing",
+        "direct_pi_model_source",
+        "local_models_catalog_v2",
+        "local_models_best_for_tier",
+        "local_models_download_source",
+        "local_models_forward_compat",
+        "local_speech_forward_compat",
+        "windows_git_bash",
+        "local_models_kit_update",
+        "local_models_kit_current_engines",
+        "local_models_engine_upgrade",
+        "byok_concurrency",
+        "model_invoke_delta",
+        "antigravity_model_source",
+        "activity_progress",
+      ],
+    ],
+    [
+      "0.80.0",
+      [
+        "local_models",
+        "byok_endpoint",
+        "local_models_diagnostics",
+        "model_invoke_outcomes",
+        "local_models_engine",
+        "local_models_concurrency_probe",
+        "local_voice_asr",
+        "local_voice_tts",
+        "local_models_custom",
+        "local_model_unavailable",
+        "model_gateway_unavailable",
+        "byok_authentication_failed",
+        "local_models_external_holders",
+        "local_models_storage",
+        "runtime_failure_detail",
+        "operation_background_wait",
+        "dynamic_reasoning_efforts",
+        "runtime_available_version",
+        "antigravity_history",
+        "antigravity_usage_provider",
+        "pi_usage_provider",
+        "model_invoke_usage_details",
+        "session_compact_usage",
+        "local_models_admission_v2",
+        "local_model_loading_status",
+        "prestart_runtime_stages",
+        "browser_pairing",
+        "direct_pi_model_source",
+        "local_models_catalog_v2",
+        "local_models_best_for_tier",
+        "local_models_download_source",
+        "local_models_forward_compat",
+        "local_speech_forward_compat",
+        "windows_git_bash",
+        "local_models_kit_update",
+        "local_models_kit_current_engines",
+        "local_models_engine_upgrade",
+        "byok_concurrency",
+        "model_invoke_delta",
+        "antigravity_model_source",
+        "activity_progress",
+      ],
+    ],
+    [
+      "0.73.0",
+      [
+        "local_models",
+        "byok_endpoint",
+        "local_models_diagnostics",
+        "model_invoke_outcomes",
+        "local_models_engine",
+        "local_models_concurrency_probe",
+        "local_voice_asr",
+        "local_voice_tts",
         "local_model_unavailable",
         "model_gateway_unavailable",
         "byok_authentication_failed",
@@ -1707,6 +1799,183 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
         expiresAt: new Date(Date.now() + 30_000).toISOString(),
       }),
     ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
+
+    // An explicit `force: false` is equivalent to omitting `force` and must
+    // stay compatible with `< 0.70.0` Computers that reject unknown fields.
+    const nonForced = older.gateway.actOnLocalModels({
+      ...target,
+      action: "load",
+      modelId: "qwen3-4b:Q4_K_M",
+      force: false,
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+    });
+    const olderCommand = await older.command();
+    expect(olderCommand.action).toBe("load");
+    expect("force" in olderCommand).toBe(false);
+    await older.connection.receive({
+      type: "executed",
+      kind: "local_models",
+      protocol_version: "2",
+      command_id: olderCommand.command_id,
+      runner_id: target.computerId,
+      tenant_id: target.tenantId,
+      owner_actor_id: target.ownerActorId,
+      connection_epoch: olderCommand.connection_epoch,
+      expires_at: olderCommand.expires_at,
+      action: "load",
+      model_id: "qwen3-4b:Q4_K_M",
+      outcome: "accepted",
+    });
+    await expect(nonForced).resolves.toEqual({ outcome: "accepted" });
+  });
+
+  it("rejects custom model RPCs, custom_download, and smoke_test on Computers below 0.80.0 including shipped 0.79.0", async () => {
+    for (const version of [
+      "0.74.0",
+      "0.75.0",
+      "0.76.0",
+      "0.77.0",
+      "0.78.0",
+      "0.79.0",
+    ]) {
+      const { gateway, connection, sent } = await connectWithPi(version);
+      await connection.receive({
+        type: "runner.local_models",
+        protocol_version: "2",
+        runner_id: target.computerId,
+        sent_at: new Date().toISOString(),
+        revision: 1,
+        local_models: snapshot("v1"),
+      });
+      const sentBefore = sent.length;
+      await expect(
+        gateway.probeCustomLocalModel({
+          ...target,
+          input: { target: "bartowski/Qwen2.5-7B-Instruct-GGUF" },
+        }),
+      ).rejects.toMatchObject({ name: "LocalModelsCustomUnsupportedError" });
+      await expect(
+        gateway.searchCustomLocalModels({
+          ...target,
+          input: { query: "qwen" },
+        }),
+      ).rejects.toMatchObject({ name: "LocalModelsCustomUnsupportedError" });
+      await expect(
+        gateway.downloadCustomLocalModel({
+          ...target,
+          customDownload: {
+            hub: "huggingface",
+            repo_id: "bartowski/Qwen2.5-7B-Instruct-GGUF",
+            variant_id: "Q4_K_M",
+          },
+          expiresAt: new Date(Date.now() + 10_000).toISOString(),
+        }),
+      ).rejects.toMatchObject({ name: "LocalModelsCustomUnsupportedError" });
+      await expect(
+        gateway.actOnLocalModels({
+          ...target,
+          action: "smoke_test",
+          modelId: "custom.hf.bartowski--qwen:Q4_K_M",
+          contextTokens: 4096,
+          expiresAt: new Date(Date.now() + 10_000).toISOString(),
+        }),
+      ).rejects.toMatchObject({ name: "LocalModelsCustomUnsupportedError" });
+      expect(sent.slice(sentBefore)).toEqual([]);
+    }
+  });
+
+  it("relays custom search, probe, download, and smoke_test on Computers 0.80.0+", async () => {
+    const { gateway, connection, sent } = await connectWithPi("0.80.0");
+    await connection.receive({
+      type: "runner.local_models",
+      protocol_version: "2",
+      runner_id: target.computerId,
+      sent_at: new Date().toISOString(),
+      revision: 1,
+      local_models: snapshot("v1"),
+    });
+
+    const probePromise = gateway.probeCustomLocalModel({
+      ...target,
+      input: {
+        target: "meta-llama/Llama-3.1-8B-GGUF",
+        hub: "huggingface",
+      },
+    });
+    const probeFrame = sent.find(
+      (frame) =>
+        frame.type === "execute" && frame.kind === "local_models_custom",
+    );
+    expect(probeFrame).toBeDefined();
+    if (
+      probeFrame?.type === "execute" &&
+      probeFrame.kind === "local_models_custom"
+    ) {
+      await connection.receive({
+        type: "executed",
+        kind: "local_models_custom",
+        protocol_version: "2",
+        command_id: probeFrame.command_id,
+        runner_id: target.computerId,
+        tenant_id: target.tenantId,
+        owner_actor_id: target.ownerActorId,
+        connection_epoch: probeFrame.connection_epoch,
+        expires_at: probeFrame.expires_at,
+        action: "probe",
+        outcome: "succeeded",
+        probe_result: {
+          outcome: "gated",
+          hub_http_status: 401,
+          token_provided: false,
+          repo: {
+            hub: "huggingface",
+            repo_id: "meta-llama/Llama-3.1-8B-GGUF",
+            url: "https://huggingface.co/meta-llama/Llama-3.1-8B-GGUF",
+          },
+        },
+      });
+    }
+    const probeRes = await probePromise;
+    expect(probeRes.outcome).toBe("gated");
+    expect(probeRes.hub_http_status).toBe(401);
+
+    const downloadPromise = gateway.downloadCustomLocalModel({
+      ...target,
+      customDownload: {
+        hub: "huggingface",
+        repo_id: "bartowski/Qwen2.5-7B-Instruct-GGUF",
+        variant_id: "Q4_K_M",
+      },
+      expiresAt: new Date(Date.now() + 10_000).toISOString(),
+    });
+    const dlFrame = sent.find(
+      (frame) =>
+        frame.type === "execute" &&
+        frame.kind === "local_models" &&
+        frame.action === "custom_download",
+    );
+    expect(dlFrame).toBeDefined();
+    if (dlFrame?.type === "execute" && dlFrame.kind === "local_models") {
+      await connection.receive({
+        type: "executed",
+        kind: "local_models",
+        protocol_version: "2",
+        command_id: dlFrame.command_id,
+        runner_id: target.computerId,
+        tenant_id: target.tenantId,
+        owner_actor_id: target.ownerActorId,
+        connection_epoch: dlFrame.connection_epoch,
+        expires_at: dlFrame.expires_at,
+        action: "custom_download",
+        model_id: "custom.hf.bartowski--qwen2.5-7b-instruct-gguf:Q4_K_M",
+        outcome: "accepted",
+      });
+    }
+    const dlAck = await downloadPromise;
+    expect(dlAck).toEqual({
+      outcome: "accepted",
+      modelId: "custom.hf.bartowski--qwen2.5-7b-instruct-gguf:Q4_K_M",
+    });
   });
 
   it("ensureLocalModelLoaded wakes standby Pi models once and exposes degraded effective_posture", async () => {

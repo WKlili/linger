@@ -42,6 +42,7 @@ import {
   configuredDevTool,
   ensureLocalmodelsTool,
   installedPinnedTool,
+  isStoppedDownloadErrorCode,
   localmodelsLegacyToolsMarkerFile,
   localmodelsResumeModelsFile,
   localmodelsStateDirectory,
@@ -1860,6 +1861,19 @@ test("stopLocalmodels and read-only commands stay isolated per home", async () =
   await runLocalmodels(
     f.home,
     ["setup", "inspect", "--json"],
+    {},
+    { run: inspectRun },
+  );
+  // Read-only library custom search and probe also never allocate or persist a port.
+  await runLocalmodels(
+    f.home,
+    ["library", "custom", "search", "--config-stdin", "--json"],
+    {},
+    { run: inspectRun },
+  );
+  await runLocalmodels(
+    f.home,
+    ["library", "custom", "probe", "--config-stdin", "--json"],
     {},
     { run: inspectRun },
   );
@@ -4121,4 +4135,125 @@ test("ensureLocalmodelsTool reports changed=true on install and repair and chang
     expect(second.python).toBe(first.python);
     expect(second.moduleDir).toBe(first.moduleDir);
   });
+});
+
+test("stopLocalmodels unloads loaded custom model IDs without persisting them as resumable", async () => {
+  const f = await fixture();
+  const curatedLoaded = "qwen3.5-9b";
+  const customLoaded = "custom.hf.bartowski--qwen2.5-7b-instruct-gguf:Q4_K_M";
+  const customLoading = "custom.hf.org--loading-model:Q4_K_M";
+  const customFailed = "custom.hf.org--failed-model:Q4_K_M";
+  const customStopped = "custom.ms.org--gated-model:Q4_K_M";
+  const seen: string[][] = [];
+  let loadingCancelled = false;
+  const run = vi.fn<typeof runLocalmodels>(async (_home, args) => {
+    seen.push(args);
+    if (
+      args[0] === "library" &&
+      args[1] === "cancel" &&
+      args[2] === customLoading
+    ) {
+      loadingCancelled = true;
+      return { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" };
+    }
+    if (args[0] === "library" && args[1] === "status") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "localmodels.library-status/v1",
+          models: [
+            { id: curatedLoaded, state: "loaded", origin: "curated" },
+            { id: customLoaded, state: "loaded", origin: "custom" },
+            {
+              id: customLoading,
+              state: loadingCancelled ? "idle" : "loading",
+              origin: "custom",
+            },
+            {
+              id: customFailed,
+              state: "failed",
+              origin: "custom",
+              error: { code: "SERVER_CRASHED" },
+            },
+            {
+              id: customStopped,
+              state: "failed",
+              origin: "custom",
+              error: { code: "HUB_AUTH_REQUIRED" },
+            },
+          ],
+        }),
+        stderr: "",
+      };
+    }
+    return { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" };
+  });
+  await stopLocalmodels(
+    f.home,
+    { signal: AbortSignal.timeout(5000) },
+    { run, installed: async () => true },
+  );
+  const cancelled = seen
+    .filter((args) => args[0] === "library" && args[1] === "cancel")
+    .map((args) => args[2]);
+  const unloaded = seen
+    .filter((args) => args[0] === "library" && args[1] === "unload")
+    .map((args) => args[2]);
+  expect(cancelled).toEqual([customLoading]);
+  expect(unloaded).toEqual([curatedLoaded, customLoaded, customFailed]);
+  expect(await readResumeLocalModels(f.home)).toEqual([curatedLoaded]);
+  expect(isStoppedDownloadErrorCode("HUB_AUTH_REQUIRED")).toBe(true);
+  expect(isStoppedDownloadErrorCode("HUB_FORBIDDEN")).toBe(true);
+  expect(isStoppedDownloadErrorCode("HUB_UNREACHABLE")).toBe(true);
+});
+
+test("stopLocalmodels writes empty resume list when only custom models are active and on-disk scan skips custom models", async () => {
+  const f = await fixture();
+  const customLoaded = "custom.hf.bartowski--smollm2-135m-instruct-gguf:Q4_K_M";
+  const run = vi.fn<typeof runLocalmodels>(async (_home, args) => {
+    if (args[0] === "library" && args[1] === "status") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "localmodels.library-status/v1",
+          models: [{ id: customLoaded, state: "loaded", origin: "custom" }],
+        }),
+        stderr: "",
+      };
+    }
+    return { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" };
+  });
+  await stopLocalmodels(
+    f.home,
+    { signal: AbortSignal.timeout(5000) },
+    { run, installed: async () => true },
+  );
+  expect(await readResumeLocalModels(f.home)).toEqual([]);
+
+  const modelsDir = path.join(
+    localmodelsStateDirectory(f.home),
+    "library",
+    "models",
+  );
+  await mkdir(modelsDir, { recursive: true });
+  await writeFile(
+    path.join(modelsDir, "curated.json"),
+    JSON.stringify({ id: "qwen3.5-9b", state: "loaded", origin: "curated" }),
+  );
+  await writeFile(
+    path.join(modelsDir, "custom-by-origin.json"),
+    JSON.stringify({
+      id: "by-origin-model",
+      state: "loaded",
+      origin: "custom",
+    }),
+  );
+  await writeFile(
+    path.join(modelsDir, "custom-by-prefix.json"),
+    JSON.stringify({ id: customLoaded, state: "loaded" }),
+  );
+  expect(await readOnDiskLoadedLibraryModels(f.home)).toEqual(["qwen3.5-9b"]);
+
+  await writeResumeLocalModels(f.home, [customLoaded, "qwen3.5-9b"]);
+  expect(await readResumeLocalModels(f.home)).toEqual(["qwen3.5-9b"]);
 });
