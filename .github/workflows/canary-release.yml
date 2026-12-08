@@ -1,0 +1,611 @@
+name: Canary desktop release
+
+# Builds isolated Linger Canary packages (LINGER_FLAVOR=canary) for Apple
+# silicon, Linux x64, and Windows x64, runs packaged smoke checks on every
+# platform, and publishes installers + signed auto-update feed + static
+# download portal directly to Cloudflare R2 (https://canary.heylinger.com).
+#
+# This workflow triggers on `desktop-canary-v*` tags pushed from the `canary`
+# branch (for example `desktop-canary-v0.2.4-canary.1`) and NEVER creates or
+# edits GitHub Releases or triggers `desktop-release.yml` (`desktop-v*`).
+on:
+  push:
+    tags: ["desktop-canary-v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Canary version to build, such as 0.2.4-canary.1
+        required: true
+      publish:
+        description: Publish signed packages, update feed, and index.html to Cloudflare R2 (canary.heylinger.com)
+        type: boolean
+        default: true
+      notes:
+        description: Optional QA focus notes shown on https://canary.heylinger.com/
+        required: false
+        default: ""
+      allow_migration_reset:
+        description: Allow diverging from the previously published Canary SQL migration history (for example after resetting canary back to main); origin/main history is still strictly enforced
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+# Serialize all publishing runs on a single channel-wide concurrency group so
+# two releases never race on migration history checks or R2 manifest/portal
+# pointers. Non-publishing preview builds remain scoped per branch and version.
+concurrency:
+  group: ${{ (github.event_name == 'push' || inputs.publish) && 'canary-desktop-release-publish' || format('canary-desktop-preview-{0}-{1}', github.ref, inputs.version) }}
+  cancel-in-progress: false
+
+env:
+  LINGER_FLAVOR: canary
+  CANARY_ARTIFACT_PREFIX: Linger-Canary
+  CANARY_FEED_URL: ${{ vars.CANARY_FEED_URL || 'https://canary.heylinger.com' }}
+  LINGER_NATIVE_DEPS_URL: ${{ secrets.LINGER_NATIVE_DEPS_URL || vars.LINGER_NATIVE_DEPS_URL || 'https://github.com/simplexai-labs/linger/releases/download/native-deps' }}
+  APPLE_CODESIGN_VERSION: 0.29.0
+  APPLE_CODESIGN_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+
+jobs:
+  prepare:
+    if: ${{ !(github.event_name == 'push' && contains(github.ref_name, '-portal')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.validate.outputs.version }}
+      publish: ${{ steps.validate.outputs.publish }}
+      published_at: ${{ steps.validate.outputs.published_at }}
+      allow_migration_reset: ${{ steps.validate.outputs.allow_migration_reset }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - id: validate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_ALLOW_RESET: ${{ inputs.allow_migration_reset }}
+        run: |
+          set -euo pipefail
+          allow_reset="false"
+          if [ "$EVENT_NAME" = "push" ]; then
+            raw="${REF_NAME#desktop-canary-v}"
+            if [[ "$raw" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.(0|[1-9][0-9]*)$ ]]; then
+              version="${BASH_REMATCH[1]}-canary.${BASH_REMATCH[2]}"
+            else
+              version="$raw"
+            fi
+            publish="true"
+            git fetch --no-tags origin canary
+            if ! git merge-base --is-ancestor HEAD origin/canary; then
+              echo "::error::Tag '$REF_NAME' ($(git rev-parse --short HEAD)) is not reachable from origin/canary. Push the canary branch first before tagging."
+              exit 1
+            fi
+            git fetch --force --no-tags origin "refs/tags/$REF_NAME:refs/tags/$REF_NAME"
+            if [ "$(git cat-file -t "refs/tags/$REF_NAME" 2>/dev/null || true)" = "tag" ]; then
+              tag_msg="$(git for-each-ref "refs/tags/$REF_NAME" --format='%(contents)')"
+              if grep -qi '\[allow-migration-reset\]' <<<"$tag_msg"; then
+                allow_reset="true"
+              fi
+            fi
+          else
+            version="${INPUT_VERSION#desktop-canary-v}"
+            version="${version#desktop-v}"
+            publish="${INPUT_PUBLISH:-false}"
+            if [ "$INPUT_ALLOW_RESET" = "true" ]; then
+              allow_reset="true"
+            fi
+            if [ "$publish" = "true" ] && [ "$GITHUB_REF" != "refs/heads/canary" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::Publishing Canary to R2 is only allowed from desktop-canary-v* tags or the 'canary' branch (got '$GITHUB_REF')."
+              exit 1
+            fi
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-canary\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Canary version must match X.Y.Z-canary.<N> (for example tag desktop-canary-v0.2.4-canary.1), got '$version'."
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "publish=$publish" >>"$GITHUB_OUTPUT"
+          echo "allow_migration_reset=$allow_reset" >>"$GITHUB_OUTPUT"
+          echo "published_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")" >>"$GITHUB_OUTPUT"
+      - name: Guard SQL migration history and version immutability
+        shell: bash
+        env:
+          ALLOW_MIGRATION_RESET: ${{ steps.validate.outputs.allow_migration_reset }}
+          PUBLISH: ${{ steps.validate.outputs.publish }}
+          CANDIDATE_VERSION: ${{ steps.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          args=(scripts/ci/canary-r2-publish.mjs check-migrations --base origin/main --candidate HEAD)
+          if [ "$PUBLISH" = true ]; then
+            args+=(--previous-from-feed "$CANARY_FEED_URL" --check-version "$CANDIDATE_VERSION")
+            if [ "$ALLOW_MIGRATION_RESET" = true ]; then
+              args+=(--allow-previous-reset)
+            fi
+          else
+            args+=(--pr-base-only)
+          fi
+          node "${args[@]}"
+
+  prepare-publish:
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main')
+    environment: canary-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      update_public_key_pem: ${{ steps.keys.outputs.update_public_key_pem }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - id: keys
+        shell: bash
+        env:
+          HAS_MACOS_DEVELOPER_ID: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 != '' && secrets.MACOS_DEVELOPER_ID_PASSWORD != '' }}
+          HAS_MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY_JSON != '' }}
+          DESKTOP_CANARY_UPDATE_KEY_PEM: ${{ secrets.DESKTOP_CANARY_UPDATE_KEY_PEM }}
+          HAS_R2_CONFIG: ${{ secrets.CANARY_R2_ENDPOINT != '' && secrets.CANARY_R2_BUCKET != '' && secrets.CANARY_R2_ACCESS_KEY_ID != '' && secrets.CANARY_R2_SECRET_ACCESS_KEY != '' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ "$HAS_MACOS_DEVELOPER_ID" = true ] || missing+=(MACOS_DEVELOPER_ID_P12_BASE64/MACOS_DEVELOPER_ID_PASSWORD)
+          [ "$HAS_MACOS_NOTARY_KEY" = true ] || missing+=(MACOS_NOTARY_KEY_JSON)
+          [ -n "$DESKTOP_CANARY_UPDATE_KEY_PEM" ] || missing+=(DESKTOP_CANARY_UPDATE_KEY_PEM)
+          [ "$HAS_R2_CONFIG" = true ] || missing+=(CANARY_R2_ENDPOINT/CANARY_R2_BUCKET/CANARY_R2_ACCESS_KEY_ID/CANARY_R2_SECRET_ACCESS_KEY)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Publishing Canary to R2 requires secrets: ${missing[*]} (see docs/desktop-release.md#linger-canary)."
+            exit 1
+          fi
+
+          # Derive the public half once inside the protected canary-release
+          # environment so build jobs embed the Canary update key without ever
+          # receiving the private signing key.
+          pub_pem="$(node scripts/ci/canary-r2-publish.mjs derive-public-key)"
+          {
+            echo "update_public_key_pem<<EOF_CANARY_PUBKEY"
+            printf '%s\n' "$pub_pem"
+            echo "EOF_CANARY_PUBKEY"
+          } >>"$GITHUB_OUTPUT"
+
+  build-macos-window-share:
+    name: build-helper (darwin-arm64)
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compile macOS ScreenCaptureKit window-share helper
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/window-share"
+          swiftc -O -target arm64-apple-macos14.0 \
+            apps/desktop/packaging/mac/linger-window-share.swift \
+            apps/desktop/packaging/mac/FloatingPIP.swift \
+            -o "$RUNNER_TEMP/window-share/linger-window-share"
+          chmod 0755 "$RUNNER_TEMP/window-share/linger-window-share"
+          file "$RUNNER_TEMP/window-share/linger-window-share"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/window-share/linger-window-share
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    needs: [prepare, prepare-publish, build-macos-window-share]
+    if: ${{ !failure() && !cancelled() && needs.prepare.result == 'success' && needs.build-macos-window-share.result == 'success' && (needs.prepare-publish.result == 'success' || needs.prepare-publish.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [darwin-arm64, linux-x64]
+        include:
+          - target: darwin-arm64
+            docker_image: dmgtool
+            bundle_localmodels_kit: false
+          - target: linux-x64
+            docker_image: ""
+            bundle_localmodels_kit: true
+    env:
+      DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_OUT: ${{ github.workspace }}/.linger-runtime/desktop-release
+      LINGER_NATIVE_POSTGRES_DIR: ${{ github.workspace }}/.linger-runtime/native-deps
+      LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ${{ matrix.bundle_localmodels_kit && format('{0}/.linger-runtime/localmodels-kit', github.workspace) || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        if: matrix.target == 'darwin-arm64'
+        with:
+          name: linger-window-share
+          path: ${{ runner.temp }}/window-share
+          skip-decompress: true
+      - name: Mark macOS window-share helper executable
+        if: matrix.target == 'darwin-arm64'
+        run: chmod 0755 "${{ runner.temp }}/window-share/linger-window-share"
+      - uses: ./.github/actions/desktop-build
+        with:
+          target: ${{ matrix.target }}
+          docker-image: ${{ matrix.docker_image }}
+          flavor: canary
+          artifact-prefix: ${{ env.CANARY_ARTIFACT_PREFIX }}
+          update-feed-url: ${{ env.CANARY_FEED_URL }}
+          update-public-key-pem: ${{ needs.prepare-publish.outputs.update_public_key_pem }}
+          require-update-public-key: ${{ needs.prepare.outputs.publish }}
+          require-macos-signing: ${{ needs.prepare.outputs.publish == 'true' }}
+          macos-window-share-bin: ${{ matrix.target == 'darwin-arm64' && format('{0}/window-share/linger-window-share', runner.temp) || '' }}
+          ghcr-token: ${{ github.token }}
+          diagnostics-upload-url: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.LINGER_DIAGNOSTICS_UPLOAD_URL || '' }}
+          macos-developer-id-p12-base64: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.MACOS_DEVELOPER_ID_P12_BASE64 || '' }}
+          macos-developer-id-password: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.MACOS_DEVELOPER_ID_PASSWORD || '' }}
+          macos-notary-key-json: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.MACOS_NOTARY_KEY_JSON || '' }}
+
+  build-win32:
+    name: build (win32-x64)
+    needs: [prepare, prepare-publish]
+    if: ${{ !failure() && !cancelled() && needs.prepare.result == 'success' && (needs.prepare-publish.result == 'success' || needs.prepare-publish.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_OUT: ${{ github.workspace }}/.linger-runtime/desktop-release
+      LINGER_NATIVE_POSTGRES_DIR: ${{ github.workspace }}/.linger-runtime/native-deps
+      LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ${{ github.workspace }}/.linger-runtime/localmodels-kit
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/desktop-build
+        with:
+          target: win32-x64
+          docker-image: wintool
+          flavor: canary
+          artifact-prefix: ${{ env.CANARY_ARTIFACT_PREFIX }}
+          update-feed-url: ${{ env.CANARY_FEED_URL }}
+          update-public-key-pem: ${{ needs.prepare-publish.outputs.update_public_key_pem }}
+          require-update-public-key: ${{ needs.prepare.outputs.publish }}
+          ghcr-token: ${{ github.token }}
+          diagnostics-upload-url: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.LINGER_DIAGNOSTICS_UPLOAD_URL || '' }}
+          windows-signing-p12-base64: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.WINDOWS_SIGNING_P12_BASE64 || '' }}
+          windows-signing-password: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.WINDOWS_SIGNING_PASSWORD || '' }}
+
+  macos-smoke:
+    needs: [prepare, build]
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: Linger-Canary-${{ needs.prepare.outputs.version }}-macos-arm64.app.tar.gz
+          path: candidate
+          skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: Linger-Canary-${{ needs.prepare.outputs.version }}-macos-arm64.dmg
+          path: candidate
+          skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-arm64.sha256
+          path: candidate
+          skip-decompress: true
+      - name: Verify macOS package digests
+        working-directory: candidate
+        run: shasum -a 256 -c macos-arm64.sha256
+      - name: Extract macOS Canary app bundle
+        env:
+          DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/macos-smoke"
+          /usr/bin/tar -xzf "candidate/Linger-Canary-$DESKTOP_VERSION-macos-arm64.app.tar.gz" -C "$RUNNER_TEMP/macos-smoke"
+      - name: Smoke the packaged macOS Canary app, signature, installer security, and Pi RPC
+        env:
+          DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+          REQUIRE_NOTARIZED: ${{ needs.prepare.outputs.publish == 'true' }}
+        run: |
+          set -euo pipefail
+          args=(
+            scripts/ci/posix-desktop-smoke.mjs
+            --target darwin-arm64
+            --package-root "$RUNNER_TEMP/macos-smoke/Linger Canary.app"
+            --dmg "candidate/Linger-Canary-$DESKTOP_VERSION-macos-arm64.dmg"
+            --verify-codesign
+          )
+          if [ "$REQUIRE_NOTARIZED" = true ]; then
+            args+=(--require-notarized)
+          fi
+          "$RUNNER_TEMP/macos-smoke/Linger Canary.app/Contents/Resources/runtime/bin/node" "${args[@]}"
+
+  linux-smoke:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: Linger-Canary-${{ needs.prepare.outputs.version }}-linux-x64.tar.gz
+          path: candidate
+          skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-x64.sha256
+          path: candidate
+          skip-decompress: true
+      - name: Verify Linux package digest
+        working-directory: candidate
+        run: sha256sum -c linux-x64.sha256
+      - name: Extract Linux Canary package
+        env:
+          DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/linux-smoke"
+          tar -xzf "candidate/Linger-Canary-$DESKTOP_VERSION-linux-x64.tar.gz" -C "$RUNNER_TEMP/linux-smoke"
+      - name: Smoke the packaged Linux Canary app, installer security, and Pi RPC
+        env:
+          DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: >-
+          "$RUNNER_TEMP/linux-smoke/Linger-Canary-$DESKTOP_VERSION-linux-x64/resources/runtime/bin/node"
+          scripts/ci/posix-desktop-smoke.mjs
+          --target linux-x64
+          --package-root "$RUNNER_TEMP/linux-smoke/Linger-Canary-$DESKTOP_VERSION-linux-x64"
+
+  windows-smoke:
+    needs: [prepare, build-win32]
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: Linger-Canary-${{ needs.prepare.outputs.version }}-windows-x64-setup.exe
+          path: candidate
+          skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-setup.sha256
+          path: candidate
+          skip-decompress: true
+      - name: Smoke the packaged Windows Canary setup and Pi runtime
+        shell: powershell
+        env:
+          DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $setup = "candidate\Linger-Canary-$env:DESKTOP_VERSION-windows-x64-setup.exe"
+          $digest = (Get-Content -LiteralPath 'candidate\windows-setup.sha256' -Raw).Split(' ')[0]
+          scripts/ci/windows-desktop-smoke.ps1 -Setup $setup -ExpectedSha256 $digest -InstallDirName 'Linger Canary'
+
+  publish-r2:
+    needs:
+      [
+        prepare,
+        prepare-publish,
+        build,
+        build-win32,
+        macos-smoke,
+        linux-smoke,
+        windows-smoke,
+      ]
+    if: needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main')
+    environment: canary-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Re-verify SQL migration history before R2 upload
+        shell: bash
+        env:
+          ALLOW_MIGRATION_RESET: ${{ needs.prepare.outputs.allow_migration_reset }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          args=(
+            scripts/ci/canary-r2-publish.mjs
+            check-migrations
+            --base origin/main
+            --candidate HEAD
+            --previous-from-feed "$CANARY_FEED_URL"
+          )
+          if [ "$ALLOW_MIGRATION_RESET" = true ]; then
+            args+=(--allow-previous-reset)
+          fi
+          node "${args[@]}"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: Linger-Canary-${{ needs.prepare.outputs.version }}-*
+          path: release
+          merge-multiple: true
+          skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-arm64.sha256
+          path: release
+          skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-x64.sha256
+          path: release
+          skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-setup.sha256
+          path: release
+          skip-decompress: true
+      - name: Verify packages that passed smoke
+        working-directory: release
+        run: sha256sum -c macos-arm64.sha256 linux-x64.sha256 windows-setup.sha256 && rm macos-arm64.sha256 linux-x64.sha256 windows-setup.sha256
+      - name: Sign the Canary update manifest
+        env:
+          DESKTOP_CANARY_UPDATE_KEY_PEM: ${{ secrets.DESKTOP_CANARY_UPDATE_KEY_PEM }}
+          DESKTOP_UPDATE_PUBLIC_KEY_PEM: ${{ needs.prepare-publish.outputs.update_public_key_pem }}
+          DESKTOP_REQUIRE_UPDATE_KEY: "true"
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/canary-update.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$DESKTOP_CANARY_UPDATE_KEY_PEM" >"$key"
+          export DESKTOP_UPDATE_KEY="$key"
+          scripts/ci/desktop-release.sh manifest release "${{ needs.prepare.outputs.version }}"
+      - name: Generate Canary changelog and SHA256SUMS.txt
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          CANARY_NOTES: ${{ inputs.notes }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          notes_file="$RUNNER_TEMP/canary-notes.txt"
+          commits_file="$RUNNER_TEMP/recent-commits.txt"
+          commit_sha="$(git rev-parse HEAD)"
+          if [ "$EVENT_NAME" = "push" ]; then
+            git fetch --force --no-tags origin "refs/tags/$REF_NAME:refs/tags/$REF_NAME"
+            if [ "$(git cat-file -t "refs/tags/$REF_NAME" 2>/dev/null || true)" = "tag" ]; then
+              git for-each-ref "refs/tags/$REF_NAME" --format='%(contents)' |
+                sed '/^-----BEGIN \(PGP\|SSH\) SIGNATURE-----$/,$d' |
+                sed 's/\[[Aa][Ll][Ll][Oo][Ww]-[Mm][Ii][Gg][Rr][Aa][Tt][Ii][Oo][Nn]-[Rr][Ee][Ss][Ee][Tt]\]//g' >"$notes_file"
+            else
+              : >"$notes_file"
+            fi
+          else
+            printf '%s' "$CANARY_NOTES" >"$notes_file"
+          fi
+          git log -n 20 --abbrev=8 --pretty=format:'%h %s' >"$commits_file" || true
+          node scripts/ci/canary-r2-publish.mjs write-changelog \
+            --version="${{ needs.prepare.outputs.version }}" \
+            --published-at="${{ needs.prepare.outputs.published_at }}" \
+            --out="release/changelog.json" \
+            --commit="$commit_sha" \
+            --notes-file="$notes_file" \
+            --commits-file="$commits_file"
+          scripts/ci/desktop-release.sh checksums release "${{ needs.prepare.outputs.version }}"
+      - name: Stage and upload Canary R2 site and feed
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_TOKEN: ${{ github.token }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CANARY_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CANARY_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_PAGER: ""
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          CANARY_R2_BUCKET: ${{ secrets.CANARY_R2_BUCKET }}
+          CANARY_R2_ENDPOINT: ${{ secrets.CANARY_R2_ENDPOINT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v aws >/dev/null 2>&1; then
+            curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "$RUNNER_TEMP/awscliv2.zip"
+            unzip -q "$RUNNER_TEMP/awscliv2.zip" -d "$RUNNER_TEMP"
+            sudo "$RUNNER_TEMP/aws/install"
+          fi
+          git fetch --tags --force origin
+          commit_sha="$(git rev-parse HEAD)"
+          source_branch="${GITHUB_REF_NAME}"
+          if [ "$EVENT_NAME" = "push" ]; then
+            source_branch="canary"
+          fi
+          node scripts/ci/canary-r2-publish.mjs stage \
+            --assets="release" \
+            --version="${{ needs.prepare.outputs.version }}" \
+            --published-at="${{ needs.prepare.outputs.published_at }}" \
+            --out="$RUNNER_TEMP/r2-stage" \
+            --commit="$commit_sha" \
+            --branch="$source_branch" \
+            --repo-slug="${{ github.repository }}" \
+            --notes-file="$RUNNER_TEMP/canary-notes.txt" \
+            --commits-file="$RUNNER_TEMP/recent-commits.txt" \
+            --previous-releases-from-feed="$CANARY_FEED_URL" \
+            --feed-url="$CANARY_FEED_URL" \
+            --artifact-prefix="$CANARY_ARTIFACT_PREFIX"
+          node scripts/ci/canary-r2-publish.mjs upload \
+            --stage "$RUNNER_TEMP/r2-stage" \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --bucket "$CANARY_R2_BUCKET" \
+            --endpoint "$CANARY_R2_ENDPOINT"
+          node scripts/ci/canary-r2-publish.mjs prune \
+            --current-version "${{ needs.prepare.outputs.version }}" \
+            --bucket "$CANARY_R2_BUCKET" \
+            --endpoint "$CANARY_R2_ENDPOINT" \
+            --keep 4
+          {
+            echo "## Linger Canary ${{ needs.prepare.outputs.version }} published"
+            echo ""
+            echo "- Download portal: ${CANARY_FEED_URL}/"
+            echo "- Update feed: ${CANARY_FEED_URL}/latest/download/manifest.json"
+            echo "- Commit: \`${commit_sha}\` (\`${source_branch}\`)"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  refresh-portal:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/desktop-canary-v') && contains(github.ref_name, '-portal')
+    environment: canary-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Refresh Canary R2 download portal and PR/commit links
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CANARY_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CANARY_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_PAGER: ""
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          CANARY_R2_BUCKET: ${{ secrets.CANARY_R2_BUCKET }}
+          CANARY_R2_ENDPOINT: ${{ secrets.CANARY_R2_ENDPOINT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin canary
+          if ! git merge-base --is-ancestor HEAD origin/canary; then
+            echo "::error::Portal refresh tag '$GITHUB_REF_NAME' is not reachable from origin/canary."
+            exit 1
+          fi
+          git fetch --tags --force origin
+          if ! command -v aws >/dev/null 2>&1; then
+            curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "$RUNNER_TEMP/awscliv2.zip"
+            unzip -q "$RUNNER_TEMP/awscliv2.zip" -d "$RUNNER_TEMP"
+            sudo "$RUNNER_TEMP/aws/install"
+          fi
+          node scripts/ci/canary-r2-publish.mjs refresh-portal \
+            --feed-url="$CANARY_FEED_URL" \
+            --out="$RUNNER_TEMP/r2-portal" \
+            --bucket="$CANARY_R2_BUCKET" \
+            --endpoint="$CANARY_R2_ENDPOINT" \
+            --repo-slug="${{ github.repository }}"

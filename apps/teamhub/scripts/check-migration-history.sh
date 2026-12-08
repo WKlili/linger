@@ -2,22 +2,28 @@
 set -euo pipefail
 
 # The caller refreshes/resolves the target. No network or database access here.
+require_target_files=0
+if [[ ${1:-} == "--require-target-files" ]]; then
+	require_target_files=1
+	shift
+fi
 if [[ -z ${1:-} ]]; then
-	echo "Usage: $0 <target-ref> [candidate-ref]" >&2
+	echo "Usage: $0 [--require-target-files] <target-ref> [candidate-ref]" >&2
 	exit 2
 fi
 target_ref=$1
 candidate_ref=${2:-}
 repository_root=$(git rev-parse --show-toplevel)
 
-python3 - "$repository_root" "$target_ref" "$candidate_ref" <<'PY'
+python3 - "$repository_root" "$target_ref" "$candidate_ref" "$require_target_files" <<'PY'
 import json
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-repository_root, target_ref, candidate_ref = sys.argv[1:]
+repository_root, target_ref, candidate_ref, require_target_files_arg = sys.argv[1:]
+require_target_files = require_target_files_arg == "1"
 migration_directory = "apps/teamhub/migrations"
 
 
@@ -148,7 +154,13 @@ for filename, digest in published_files.items():
     if candidate_files[filename] != digest and not corrected(filename, candidate_files[filename]):
         raise SystemExit(f"modified target migration: {filename}; restore it and use a new forward migration")
 for filename, digest in target_files.items():
-    if filename in candidate_files and candidate_files[filename] != digest and not corrected(filename, candidate_files[filename]):
+    if filename not in candidate_files:
+        if require_target_files:
+            if baseline_file in candidate_files and next(iter(versions([filename]))) <= retired_maximum:
+                continue
+            raise SystemExit(f"missing target migration: {filename}; restore the file as it exists at {target_ref}")
+        continue
+    if candidate_files[filename] != digest and not corrected(filename, candidate_files[filename]):
         raise SystemExit(f"modified target migration: {filename}; restore it and use a new forward migration")
 
 target_maximum = max(target_versions)
