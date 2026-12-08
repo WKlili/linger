@@ -264,6 +264,8 @@ func blockedReasonRefusal(reason string) *wire.LocalModelActionRefusal {
 		return &wire.LocalModelActionRefusal{Code: "DISK_INSUFFICIENT", Detail: "not enough free disk space to stage the engine upgrade"}
 	case "unsupported_platform":
 		return &wire.LocalModelActionRefusal{Code: "PLATFORM_UNSUPPORTED", Detail: "the target engine is not supported on this host"}
+	case "gpu_arch_unsupported":
+		return &wire.LocalModelActionRefusal{Code: "GPU_ARCH_UNSUPPORTED", Detail: "this Computer's NVIDIA GPU architecture does not meet the target engine's compute capability requirement"}
 	case "glibc_too_old", "missing_host_library":
 		return &wire.LocalModelActionRefusal{Code: "RUNTIME_DEPENDENCY_MISSING", Detail: "missing required system runtime libraries for the target engine"}
 	default:

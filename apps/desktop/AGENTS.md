@@ -349,14 +349,19 @@ Gateway and runs Agents. The daemon exits with the app.
   `PolyStrata` / `Strata`, carrying `engineLabel` as its tooltip) whenever 2+
   distinct engines appear or an accelerated engine is listed, Best fit / Fastest
   / fidelity chips, and small Quality and Speed bars from the kit's numbers; a
-  model that cannot fit is dimmed with what it needs ("Needs 96 GB of memory",
-  rounded up to a common memory size, of which a model may use three quarters).
+  model that cannot fit is dimmed with what it needs — memory shortfalls show
+  the memory requirement ("Needs 96 GB of memory", rounded up to a common memory
+  size, of which a model may use three quarters, or "Needs more free memory now"),
+  while non-memory unavailable models show their structured requirement (GPU
+  architecture `SM` floor for `GPU_ARCH_UNSUPPORTED`, NVIDIA driver update, disk
+  space, missing runtime library, or platform support).
   Step 4 names the accelerated engine (e.g. "Downloading PolyStrata engine")
   while downloading it. Setup's words name no operating system except
   where a step is truly specific to one (the macOS permissions). A pick other than the kit's is priced again for
   this computer (`local.model.check`, the answer as state's `modelCheck`);
   Install waits for it and passes `model` only when one was picked. A check
-  refused for its ports (`PORTS_IN_USE`, `PORT_PROBE_FAILED`) says so, and
+  refused for its ports (`PORTS_IN_USE`, `PORT_PROBE_FAILED`) or unsupported GPU
+  architecture (`GPU_ARCH_UNSUPPORTED`) says so, and
   picking a refused model again checks it again. BYOK
   asks for the URL, API key and Model ID (with a refresh button that lists
   `/models` into the model combobox via `local.byok.models` and a `Test` button
@@ -408,14 +413,20 @@ Gateway and runs Agents. The daemon exits with the app.
   there is no local model. The page words each reason by its code and the structured
   counts, GPU vendor, or numeric versions it carries (`gpuIndex`, `freeBytes`,
   `requiredBytes`, `detectedCudaVersion`, `requiredCudaVersion`,
-  `driverVersion`, `gpuVendor`); the tool's message goes only to the main process log
+  `driverVersion`, `gpuVendor`, `detectedComputeCapability`,
+  `requiredComputeCapability`); the tool's message goes only to the main process log
   (`local_server.inspected`), never to the page. When `localmodels` reports an
   unavailable plan on a host without a supported GPU (from library `GPU_UNSUPPORTED`
   or `facts.gpu_vendor_class` when the library document is absent),
   `setup-plan.ts` surfaces `gpu-unsupported` with `gpuVendor` so Setup explains
   that managed local models require an NVIDIA GPU or Apple Silicon and points
   users toward a model API key (including an existing local server) or Subscription instead
-  of saying no local model fits. The Local model card stays
+  of saying no local model fits. When every library model is unavailable because
+  of `GPU_ARCH_UNSUPPORTED` (or `localmodels` reports `gpu-architecture-unsupported`
+  directly), `setup-plan.ts` surfaces `gpu-architecture-unsupported` with
+  `detectedComputeCapability` and the lowest `requiredComputeCapability`, keeping
+  Local disabled without Check again or driver-update actions and guiding users
+  toward a model API key or Subscription. The Local model card stays
   visible once the check ends: disabled, "Not available here", with that
   reason inside the card. For `cuda-driver-update-required` and
   `cuda-driver-version-unknown`, the page explains the NVIDIA graphics driver
@@ -604,8 +615,9 @@ Gateway and runs Agents. The daemon exits with the app.
   approval in the same run) still replan once, and `LOCAL_MODELS_UNAVAILABLE`
   selects user guidance by `errorCauseCode` (`HUB_UNREACHABLE`,
   `DISK_INSUFFICIENT`, retryable `PORT_PROBE_FAILED` and `PORTS_IN_USE`,
-  `GPU_CONFLICT`,
-  `STACK_PLAN_FAILED`, or memory when `MEMORY_INSUFFICIENT`/absent). Any other
+  `GPU_CONFLICT`, `GPU_ARCH_UNSUPPORTED`, `GPU_UNSUPPORTED`,
+  `DRIVER_UPDATE_REQUIRED`, `STACK_PLAN_FAILED`, or memory when
+  `MEMORY_INSUFFICIENT`/absent). Any other
   `LOCAL_MODELS_RECOVERY_REQUIRED` failure says the local model service didn't
   start or couldn't be verified and ends with
   `Details (<errorCauseCode>): <job message>`, which carries the localmodels

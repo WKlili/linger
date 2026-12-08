@@ -1959,3 +1959,227 @@ it("requires non-empty memory reasons in isBlockedOnlyByMemoryOrPlan and guards 
     expect.objectContaining({ code: "plan-unavailable" }),
   ]);
 });
+
+it("preserves and sanitizes GPU compute capability on hardware and gpu-architecture-unsupported reasons", async () => {
+  const base = upstream(false);
+  const report = await inspectWithoutDaemon({
+    runDaemon: runner({
+      ...base,
+      facts: {
+        ...base.facts,
+        gpus: [
+          {
+            index: 0,
+            name: "NVIDIA GeForce GTX 780 Ti",
+            total_bytes: 3 * 1024 ** 3,
+            free_bytes: 2 * 1024 ** 3,
+            compute_capability: " 3.5 ",
+          },
+          {
+            index: 1,
+            name: "NVIDIA Bad CC",
+            total_bytes: 3 * 1024 ** 3,
+            free_bytes: 2 * 1024 ** 3,
+            compute_capability: "sm_35",
+          },
+        ],
+      },
+      stack: {
+        available: false,
+        state: "unavailable",
+        reasons: [
+          {
+            code: "gpu-architecture-unsupported",
+            message: "Kepler sm_35 < sm_50",
+            detectedComputeCapability: "3.5",
+            requiredComputeCapability: "5.0",
+          },
+          {
+            code: "gpu-architecture-unsupported",
+            message: "malformed",
+            detectedComputeCapability: "sm_35",
+            requiredComputeCapability: "5.0.1",
+          },
+        ],
+        plan: null,
+      },
+    }),
+  });
+  expect(report.hardware.gpus[0]?.computeCapability).toBe("3.5");
+  expect(report.hardware.gpus[1]?.computeCapability).toBeUndefined();
+  expect(report.localModels.reasons).toEqual([
+    {
+      code: "gpu-architecture-unsupported",
+      message: "Kepler sm_35 < sm_50",
+      detectedComputeCapability: "3.5",
+      requiredComputeCapability: "5.0",
+    },
+    {
+      code: "gpu-architecture-unsupported",
+      message: "malformed",
+    },
+  ]);
+
+  const fallback = await inspectWithoutDaemon({
+    runDaemon: vi.fn(async () => ({
+      code: 0,
+      stdout: JSON.stringify({
+        schema: "linger.localmodels-setup-inspect/v1",
+        ok: true,
+        forks: 1,
+        include_models: true,
+        report: {
+          ...base,
+          facts: {
+            ...base.facts,
+            gpus: [
+              {
+                index: 0,
+                name: "NVIDIA GeForce GTX 780 Ti",
+                total_bytes: 3 * 1024 ** 3,
+                free_bytes: 2 * 1024 ** 3,
+                compute_capability: "3.5",
+              },
+            ],
+          },
+          stack: {
+            available: false,
+            state: "unavailable",
+            reasons: [{ code: "plan-unavailable", message: "no plan" }],
+            plan: null,
+          },
+        },
+        library: {
+          schema: "localmodels.library-status/v1",
+          models: [
+            {
+              id: "qwen3-poly:IQ3_S",
+              name: "Qwen3 PolyStrata",
+              quant: "IQ3_S",
+              download_bytes: 8_000_000_000,
+              memory_bytes: 9_000_000_000,
+              fit: "none",
+              state: "absent",
+              availability: {
+                downloadable: false,
+                reason: {
+                  code: "GPU_ARCH_UNSUPPORTED",
+                  detected_compute_capability: "3.5",
+                  required_compute_capability: "7.5",
+                },
+              },
+            },
+            {
+              id: "qwen3-llama:Q4_K_M",
+              name: "Qwen3 llama.cpp",
+              quant: "Q4_K_M",
+              download_bytes: 4_000_000_000,
+              memory_bytes: 5_000_000_000,
+              fit: "none",
+              state: "absent",
+              availability: {
+                downloadable: false,
+                reason: {
+                  code: "GPU_ARCH_UNSUPPORTED",
+                  detected_compute_capability: "3.5",
+                  required_compute_capability: "5.0",
+                },
+              },
+            },
+          ],
+        },
+      }),
+      stderr: "",
+    })),
+  });
+  expect(fallback.localModels.state).toBe("unavailable");
+  expect(fallback.localModels.eligible).toBe(false);
+  expect(fallback.localModels.reasons).toEqual([
+    {
+      code: "gpu-architecture-unsupported",
+      message: "no plan",
+      detectedComputeCapability: "3.5",
+      requiredComputeCapability: "5.0",
+    },
+  ]);
+
+  const mixedHost = await inspectWithoutDaemon({
+    runDaemon: vi.fn(async () => ({
+      code: 0,
+      stdout: JSON.stringify({
+        schema: "linger.localmodels-setup-inspect/v1",
+        ok: true,
+        forks: 1,
+        include_models: true,
+        report: {
+          ...base,
+          facts: {
+            ...base.facts,
+            gpus: [
+              {
+                index: 0,
+                name: "NVIDIA GeForce GTX 1080 Ti",
+                total_bytes: 11 * 1024 ** 3,
+                free_bytes: 10 * 1024 ** 3,
+                compute_capability: "6.1",
+              },
+            ],
+          },
+          stack: {
+            available: false,
+            state: "unavailable",
+            reasons: [{ code: "plan-unavailable", message: "no plan" }],
+            plan: null,
+          },
+        },
+        library: {
+          schema: "localmodels.library-status/v1",
+          models: [
+            {
+              id: "inkling-2-mini-poly:GSQ-RCO-IQ3_S",
+              name: "Inkling 2 Mini · PolyStrata",
+              display_name: "Inkling 2 Mini",
+              quant: "GSQ-RCO-IQ3_S",
+              engine: "polystrata",
+              download_bytes: 11_000_000_000,
+              memory_bytes: 9_500_000_000,
+              fit: "none",
+              fits_now: false,
+              state: "absent",
+              availability: {
+                downloadable: false,
+                reason: {
+                  code: "GPU_ARCH_UNSUPPORTED",
+                  detected_compute_capability: "6.1",
+                  required_compute_capability: "7.5",
+                },
+              },
+            },
+            {
+              id: "qwen3-8b:Q4_K_M",
+              name: "Qwen3 8B (Q4_K_M)",
+              display_name: "Qwen3 8B",
+              quant: "Q4_K_M",
+              engine: "llama.cpp",
+              download_bytes: 5_000_000_000,
+              memory_bytes: 6_500_000_000,
+              fit: "gpu",
+              pool: "gpu:0",
+              fits_now: true,
+              state: "absent",
+              availability: { downloadable: true },
+            },
+          ],
+        },
+      }),
+      stderr: "",
+    })),
+  });
+  expect(mixedHost.localModels).toMatchObject({
+    eligible: true,
+    state: "ready",
+    libraryModel: "qwen3-8b:Q4_K_M",
+    selectedGpuIndex: 0,
+    reasons: [],
+  });
+});

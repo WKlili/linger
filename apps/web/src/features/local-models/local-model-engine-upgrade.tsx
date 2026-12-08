@@ -49,6 +49,10 @@ function blockedReasonCopy(
         : t(m.engineUpgradeBlockedDriverGeneric);
     case "unsupported_platform":
       return t(m.engineUpgradeBlockedPlatform);
+    case "gpu_arch_unsupported":
+      return update.target_version
+        ? t(m.engineUpgradeBlockedGpuArch, { version: update.target_version })
+        : t(m.engineUpgradeBlockedGpuArchGeneric);
     case "glibc_too_old":
       return t(m.engineUpgradeBlockedGlibc);
     case "missing_host_library":

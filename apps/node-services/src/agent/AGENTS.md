@@ -328,6 +328,11 @@ take precedence.
   only to Computer 0.76.0 or later
   (`FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION`); older Computers return
   a structured `ENGINE_UPGRADE_UNSUPPORTED` refusal before any frame is sent.
+- `local_models_gpu_arch` is advertised in `runner.welcome`'s `service_features`
+  to every Computer (`>= 0.52.0`) so newer Daemons preserve `GPU_ARCH_UNSUPPORTED`
+  availability reasons, error/refusal codes, and `compute_capability` /
+  `detected_compute_capability` / `required_compute_capability` fields while
+  downgrading them for older Agent Services that enforce strict envelope schemas.
 - `operation_background_wait` in `runner.welcome`'s `service_features` is
   advertised to every Computer (a Daemon ignores an unknown feature); only a
   Daemon that sees it emits `run.background_waiting` and

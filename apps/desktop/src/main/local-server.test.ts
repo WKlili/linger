@@ -268,7 +268,17 @@ if (args.includes("--prefetch-bifrost")) {
       LINGER_SYSTEM_HTTPS_PROXY: process.env.LINGER_SYSTEM_HTTPS_PROXY,
     }),
   );
-  const hardware = { totalMemoryBytes: 64 * 1024 ** 3, diskFreeBytes: 200 * 1024 ** 3, gpus: [{ name: "RTX 4090" }] };
+  const mixedGpusOldDriver = fs.existsSync(path.join(target, "mixed-gpus-old-driver"));
+  const hardware = {
+    totalMemoryBytes: 64 * 1024 ** 3,
+    diskFreeBytes: 200 * 1024 ** 3,
+    gpus: mixedGpusOldDriver
+      ? [
+          { index: 0, name: "NVIDIA GeForce GTX 1060", totalMemoryBytes: 6 * 1024 ** 3, freeMemoryBytes: 5 * 1024 ** 3 },
+          { index: 1, name: "NVIDIA GeForce RTX 4090", totalMemoryBytes: 24 * 1024 ** 3, freeMemoryBytes: 22 * 1024 ** 3 },
+        ]
+      : [{ name: "RTX 4090" }],
+  };
   const eligible = !fs.existsSync(path.join(target, "small-computer"));
   const modelFile = path.join(target, "inspect-model");
   const modelName = fs.existsSync(path.join(target, "unnamed-model"))
@@ -293,7 +303,7 @@ if (args.includes("--prefetch-bifrost")) {
   }
   process.stderr.write("Checked this computer in 1.5s.\n");
   const portBlocked = fs.existsSync(path.join(target, "port-in-use"));
-  const oldDriver = !portBlocked && fs.existsSync(path.join(target, "old-driver"));
+  const oldDriver = !portBlocked && (mixedGpusOldDriver || fs.existsSync(path.join(target, "old-driver")));
   const amdGpu = !portBlocked && !oldDriver && fs.existsSync(path.join(target, "amd-gpu"));
   const lowMemory = eligible && !portBlocked && !oldDriver && !amdGpu && fs.existsSync(path.join(target, "low-memory"));
   const reasons = portBlocked
@@ -3091,6 +3101,30 @@ describe("LocalServerModule", () => {
     expect(serialized).not.toContain("AMD Radeon RX 7800 XT");
   });
 
+  it("prefers a direct-install GeForce RTX GPU over a legacy GPU when driver updates block planning", async () => {
+    const f = fixture({ checkout: "/src" }, {}, (home) => {
+      mkdirSync(home, { recursive: true });
+      writeFileSync(path.join(home, "mixed-gpus-old-driver"), "");
+    });
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({
+        state: "checked",
+        eligible: false,
+        gpu: "NVIDIA GeForce RTX 4090",
+        gpuTotalMemoryBytes: 24 * 1024 ** 3,
+        gpuFreeMemoryBytes: 22 * 1024 ** 3,
+        reasons: expect.arrayContaining([
+          expect.objectContaining({
+            code: "cuda-driver-update-required",
+            requiredCudaVersion: "12.4",
+          }),
+        ]),
+      }),
+    );
+  });
+
   it("holds a local model that needs free memory until a check finds it", async () => {
     const info = vi.spyOn(silentLog, "info");
     const f = fixture({ checkout: "/src" }, {}, (home) => {
@@ -3438,6 +3472,32 @@ describe("LocalServerModule", () => {
     ).toBe(
       "The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU and try again, or choose another AI runtime. (requires 6.2 GiB VRAM, 3.1 GiB available.)",
     );
+  });
+
+  it("gives non-memory guidance for GPU architecture, GPU unsupported, and driver update install failures", () => {
+    const gpuArch = formatInstallJobFailure({
+      errorCode: "LOCAL_MODELS_UNAVAILABLE",
+      errorCauseCode: "GPU_ARCH_UNSUPPORTED",
+      message: "GPU compute capability 6.1 is below required 7.5.",
+    });
+    expect(gpuArch).toContain("graphics card architecture isn't supported");
+    expect(gpuArch).not.toMatch(/free memory/i);
+
+    const gpuUnsupported = formatInstallJobFailure({
+      errorCode: "LOCAL_MODELS_UNAVAILABLE",
+      errorCauseCode: "GPU_UNSUPPORTED",
+    });
+    expect(gpuUnsupported).toContain("No supported graphics card was detected");
+    expect(gpuUnsupported).not.toMatch(/free memory/i);
+
+    const driverUpdate = formatInstallJobFailure({
+      errorCode: "LOCAL_MODELS_UNAVAILABLE",
+      errorCauseCode: "DRIVER_UPDATE_REQUIRED",
+    });
+    expect(driverUpdate).toContain(
+      "NVIDIA graphics driver needs to be updated",
+    );
+    expect(driverUpdate).not.toMatch(/free memory/i);
   });
 
   it("blames GPU memory for the localmodels STACK_VRAM_INSUFFICIENT cause and never folder permissions", () => {

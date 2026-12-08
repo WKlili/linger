@@ -3,7 +3,10 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { minNvidiaDriverForCuda } from "@linger/service-kit/nvidia-driver";
+import {
+  minNvidiaDriverForCuda,
+  nvidiaGpuFamilyKeyForComputeCapability,
+} from "@linger/service-kit/nvidia-driver";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Language } from "../i18n/language.js";
@@ -98,6 +101,7 @@ const openPage = async (
       nvidiaDriverDownloadUrl: NVIDIA_DRIVER_DOWNLOAD_URL,
       nvidiaDriverGuideUrl: NVIDIA_DRIVER_GUIDE_URL,
       minDriverForCuda: minNvidiaDriverForCuda,
+      gpuFamilyKeyForComputeCapability: nvidiaGpuFamilyKeyForComputeCapability,
       getState: async () => current,
       onState: (callback: (next: SetupState) => void) => {
         listener = callback;
@@ -304,6 +308,8 @@ describe("setup page two-step welcome", () => {
         nvidiaDriverDownloadUrl: NVIDIA_DRIVER_DOWNLOAD_URL,
         nvidiaDriverGuideUrl: NVIDIA_DRIVER_GUIDE_URL,
         minDriverForCuda: minNvidiaDriverForCuda,
+        gpuFamilyKeyForComputeCapability:
+          nvidiaGpuFamilyKeyForComputeCapability,
         getState: () =>
           new Promise<SetupState>((resolve) => {
             resolveState = resolve;
@@ -1295,6 +1301,39 @@ describe("setup page two-step welcome", () => {
         "No supported GPU was detected for managed local models (NVIDIA GPU or Apple Silicon required). Use a model API key (including an existing local server) or Subscription instead.",
       ],
       [
+        {
+          ...small,
+          reasons: [
+            reason({
+              code: "gpu-architecture-unsupported",
+              detectedComputeCapability: "3.5",
+              requiredComputeCapability: "5.0",
+            }),
+          ],
+        },
+        "Your NVIDIA GPU (SM 3.5) is older than the minimum required for managed local models (GTX 900 / Maxwell series, SM 5.0+). Updating drivers won't enable this GPU. Use a model API key (including an existing local server) or Subscription instead.",
+      ],
+      [
+        {
+          ...small,
+          reasons: [
+            reason({
+              code: "gpu-architecture-unsupported",
+              detectedComputeCapability: "6.1",
+              requiredComputeCapability: "7.5",
+            }),
+          ],
+        },
+        "Your NVIDIA GPU (SM 6.1) is older than the minimum required for managed local models (RTX 20 series, SM 7.5+). Updating drivers won't enable this GPU. Use a model API key (including an existing local server) or Subscription instead.",
+      ],
+      [
+        {
+          ...small,
+          reasons: [reason({ code: "gpu-architecture-unsupported" })],
+        },
+        "Your NVIDIA GPU architecture isn't supported for managed local models. Updating drivers won't enable this GPU. Use a model API key (including an existing local server) or Subscription instead.",
+      ],
+      [
         { ...small, reasons: [reason({ code: "a-new-code" })] },
         "This computer can't run a local model now.",
       ],
@@ -1304,6 +1343,185 @@ describe("setup page two-step welcome", () => {
       expect($("plan-why").textContent).toContain(words);
       expect(document.body.textContent).not.toContain(TOOL_WORDS);
     }
+  });
+
+  it("shows no driver update or recheck CTA for gpu-architecture-unsupported and localizes in zh-CN", async () => {
+    const keplerCheck: SetupLocalModelsCheck = {
+      ...small,
+      reasons: [
+        reason({
+          code: "gpu-architecture-unsupported",
+          detectedComputeCapability: "3.5",
+          requiredComputeCapability: "5.0",
+        }),
+      ],
+    };
+    await openPage(welcome(keplerCheck), "welcome");
+    expect(card("local").disabled).toBe(true);
+    expect($("plan-why").textContent).toContain("SM 3.5");
+    expect($("plan-why").textContent).toContain("GTX 900 / Maxwell series");
+    expect($("local-recheck").hidden).toBe(true);
+    expect($("local-driver-action").hidden).toBe(true);
+
+    await openPage(welcome(keplerCheck), "welcome", "zh-CN");
+    expect($("plan-why").textContent).toContain("SM 3.5");
+    expect($("plan-why").textContent).toContain(zhCN.setup.gpuFamilyMaxwell);
+    expect($("local-recheck").hidden).toBe(true);
+    expect($("local-driver-action").hidden).toBe(true);
+  });
+
+  it("labels non-memory unavailable models in the picker with GPU architecture or driver reasons instead of memory", async () => {
+    const models: SetupModelOption[] = [
+      {
+        library: "inkling-2-mini-llama:UD-Q4_K_M",
+        name: "Inkling 2 Mini (UD-Q4_K_M)",
+        displayName: "Inkling 2 Mini",
+        groupId: "inkling-2-mini",
+        quant: "UD-Q4_K_M",
+        engine: "llama.cpp",
+        engineDisplayName: "llama.cpp",
+        downloadBytes: 5_000_000_000,
+        memoryBytes: 6_500_000_000,
+        fits: true,
+        recommended: true,
+      },
+      {
+        library: "inkling-2-mini-poly:GSQ-RCO-IQ3_S",
+        name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+        displayName: "Inkling 2 Mini",
+        groupId: "inkling-2-mini",
+        quant: "GSQ-RCO-IQ3_S",
+        engine: "polystrata",
+        engineDisplayName: "PolyStrata",
+        downloadBytes: 11_000_000_000,
+        memoryBytes: 9_500_000_000,
+        fits: false,
+        unavailableReason: {
+          code: "GPU_ARCH_UNSUPPORTED",
+          detectedComputeCapability: "6.1",
+          requiredComputeCapability: "7.5",
+        },
+      },
+      {
+        library: "qwen3-mix:Q4_K_M",
+        name: "Qwen3 Mix",
+        quant: "Q4_K_M",
+        engine: "llama.cpp",
+        engineDisplayName: "llama.cpp",
+        downloadBytes: 7_000_000_000,
+        memoryBytes: 8_000_000_000,
+        fits: false,
+        unavailableReason: {
+          code: "GPU_ARCH_UNSUPPORTED",
+          detectedComputeCapability: "6.1",
+          requiredComputeCapability: "7.0",
+        },
+      },
+      {
+        library: "qwen3-driver:Q4_K_M",
+        name: "Qwen3 Driver",
+        quant: "Q4_K_M",
+        downloadBytes: 5_000_000_000,
+        memoryBytes: 6_000_000_000,
+        fits: false,
+        unavailableReason: {
+          code: "DRIVER_UPDATE_REQUIRED",
+          requiredCuda: "12.8",
+        },
+      },
+      {
+        library: "qwen3-huge:Q8_0",
+        name: "Qwen3 Huge",
+        quant: "Q8_0",
+        downloadBytes: 30_000_000_000,
+        memoryBytes: 36_000_000_000,
+        fits: false,
+        tooLarge: true,
+        needsMemoryBytes: 36_000_000_000,
+        unavailableReason: {
+          code: "MEMORY_INSUFFICIENT",
+        },
+      },
+    ];
+    const check: SetupLocalModelsCheck = {
+      state: "checked",
+      eligible: true,
+      memoryBytes: 32 * 1024 ** 3,
+      totalMemoryBytes: 32 * 1024 ** 3,
+      availableMemoryBytes: 24 * 1024 ** 3,
+      diskFreeBytes: 200 * 1024 ** 3,
+      gpu: "NVIDIA GeForce GTX 1080 Ti",
+      model: {
+        name: "Inkling 2 Mini (UD-Q4_K_M)",
+        library: "inkling-2-mini-llama:UD-Q4_K_M",
+        downloadBytes: 5_000_000_000,
+        diskBytes: 6_000_000_000,
+        memoryBytes: 6_500_000_000,
+      },
+      models,
+      recommendation: "local-models",
+    };
+    await openPage(welcome(check), "welcome");
+    $("source-continue").click();
+    $("model-change").click();
+    const rowNeeds = (lib: string) =>
+      document
+        .querySelector(`.mrow[data-library="${lib}"] .needs`)
+        ?.textContent?.trim();
+    expect(rowNeeds("inkling-2-mini-poly:GSQ-RCO-IQ3_S")).toBe(
+      "Needs RTX 20 series (SM 7.5+)",
+    );
+    expect(rowNeeds("qwen3-mix:Q4_K_M")).toBe(
+      "Needs Volta / RTX 20 series (SM 7.0+)",
+    );
+    expect(rowNeeds("qwen3-driver:Q4_K_M")).toBe("Driver update needed");
+    expect(rowNeeds("qwen3-huge:Q8_0")).toBe("Needs 48 GB of memory");
+  });
+
+  it("shows non-memory unavailable guidance on the Step 2 card when the selected model fails GPU architecture", async () => {
+    const blockedOnly: SetupModelOption[] = [
+      {
+        library: "inkling-2-mini-poly:GSQ-RCO-IQ3_S",
+        name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+        displayName: "Inkling 2 Mini",
+        groupId: "inkling-2-mini",
+        quant: "GSQ-RCO-IQ3_S",
+        engine: "polystrata",
+        engineDisplayName: "PolyStrata",
+        downloadBytes: 11_000_000_000,
+        memoryBytes: 9_500_000_000,
+        fits: false,
+        unavailableReason: {
+          code: "GPU_ARCH_UNSUPPORTED",
+          detectedComputeCapability: "6.1",
+          requiredComputeCapability: "7.5",
+        },
+      },
+    ];
+    const check: SetupLocalModelsCheck = {
+      state: "checked",
+      eligible: true,
+      memoryBytes: 32 * 1024 ** 3,
+      totalMemoryBytes: 32 * 1024 ** 3,
+      availableMemoryBytes: 24 * 1024 ** 3,
+      diskFreeBytes: 200 * 1024 ** 3,
+      gpu: "NVIDIA GeForce GTX 1080 Ti",
+      model: {
+        name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+        library: "inkling-2-mini-poly:GSQ-RCO-IQ3_S",
+        downloadBytes: 11_000_000_000,
+        diskBytes: 12_000_000_000,
+        memoryBytes: 9_500_000_000,
+      },
+      models: blockedOnly,
+      recommendation: "local-models",
+    };
+    await openPage(welcome(check), "welcome");
+    $("source-continue").click();
+    expect($("local-model-why").textContent).toBe(
+      "Needs RTX 20 series (SM 7.5+)",
+    );
+    expect($("local-model-why").textContent).not.toMatch(/memory/i);
   });
 
   it("shows the Local model card disabled with the reason when none can run", async () => {

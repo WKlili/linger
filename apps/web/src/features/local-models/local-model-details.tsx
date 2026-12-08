@@ -624,6 +624,9 @@ export function AdvancedDialog({
                   label={t(m.gpuIndex, { index: String(gpu.index) })}
                 >
                   {gpu.name} · {formatGigabytes(gpu.total_bytes, t)}
+                  {gpu.compute_capability
+                    ? ` · SM ${gpu.compute_capability}`
+                    : ""}
                 </Fact>
               ))}
               <Fact label={t(m.factFreeDisk)}>

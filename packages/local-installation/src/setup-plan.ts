@@ -1,5 +1,9 @@
 import { arch, homedir } from "node:os";
 import path from "node:path";
+import {
+  compareComputeCapability,
+  normalizeComputeCapability,
+} from "@linger/service-kit/nvidia-driver";
 import type { InstallerEvent } from "./events.js";
 import {
   parseSetupInspect,
@@ -72,6 +76,10 @@ export interface SetupReason {
   driverVersion?: string;
   /** On gpu-unsupported: the detected non-supported GPU vendor class. */
   gpuVendor?: SetupGpuVendor;
+  /** On gpu-architecture-unsupported: the detected NVIDIA compute capability (e.g. "3.5"). */
+  detectedComputeCapability?: string;
+  /** On gpu-architecture-unsupported: the minimum NVIDIA compute capability required (e.g. "5.0"). */
+  requiredComputeCapability?: string;
 }
 /** Whether local models can install now, as the localmodels tool says. */
 export type LocalModelsState = "ready" | "blocked-now" | "unavailable";
@@ -88,6 +96,7 @@ export interface SetupGpu {
   totalMemoryBytes: number;
   freeMemoryBytes: number;
   busy: boolean;
+  computeCapability?: string;
 }
 export interface SetupEstimate {
   downloadBytes: number | null;
@@ -238,6 +247,7 @@ interface UpstreamReport {
       name: string;
       total_bytes: number;
       free_bytes: number;
+      compute_capability?: unknown;
     }[];
     services?: { compute_processes?: { gpu_uuid: string }[] | null };
   };
@@ -411,6 +421,74 @@ function unsupportedGpuVendorFromFacts(
   return vendor && vendor !== "unknown" ? vendor : undefined;
 }
 
+function unsupportedGpuArchFromLibrary(
+  library: Record<string, unknown> | undefined,
+):
+  | {
+      detectedComputeCapability?: string;
+      requiredComputeCapability?: string;
+    }
+  | undefined {
+  if (
+    library?.schema !== "localmodels.library-status/v1" ||
+    !Array.isArray(library.models) ||
+    library.models.length === 0
+  ) {
+    return undefined;
+  }
+  let sawGpuArch = false;
+  let detected: string | undefined;
+  let minRequired: string | undefined;
+  for (const raw of library.models) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const model = raw as Record<string, unknown>;
+    const modelState = typeof model.state === "string" ? model.state : "";
+    const availability =
+      model.availability &&
+      typeof model.availability === "object" &&
+      !Array.isArray(model.availability)
+        ? (model.availability as Record<string, unknown>)
+        : undefined;
+    if (
+      availability?.downloadable === true ||
+      modelState === "loaded" ||
+      modelState === "loading" ||
+      modelState === "downloading"
+    ) {
+      return undefined;
+    }
+    const reason =
+      availability?.reason &&
+      typeof availability.reason === "object" &&
+      !Array.isArray(availability.reason)
+        ? (availability.reason as Record<string, unknown>)
+        : undefined;
+    const code = typeof reason?.code === "string" ? reason.code : "";
+    if (code === "PLATFORM_UNSUPPORTED") continue;
+    if (code !== "GPU_ARCH_UNSUPPORTED") return undefined;
+    sawGpuArch = true;
+    const rowDetected = normalizeComputeCapability(
+      reason?.detected_compute_capability,
+    );
+    const rowRequired = normalizeComputeCapability(
+      reason?.required_compute_capability,
+    );
+    if (!detected && rowDetected) detected = rowDetected;
+    if (
+      rowRequired &&
+      (!minRequired || compareComputeCapability(rowRequired, minRequired) < 0)
+    ) {
+      minRequired = rowRequired;
+    }
+  }
+  return sawGpuArch
+    ? {
+        ...(detected ? { detectedComputeCapability: detected } : {}),
+        ...(minRequired ? { requiredComputeCapability: minRequired } : {}),
+      }
+    : undefined;
+}
+
 function modelsFromInspectPayload(payload: {
   library?: Record<string, unknown>;
   hardware?: Record<string, unknown>;
@@ -536,8 +614,12 @@ function sanitizeSetupReason({
   requiredCudaVersion,
   driverVersion,
   gpuVendor,
+  detectedComputeCapability,
+  requiredComputeCapability,
 }: SetupReason): SetupReason {
   const parsedGpuVendor = parseGpuVendor(gpuVendor);
+  const detectedCC = normalizeComputeCapability(detectedComputeCapability);
+  const requiredCC = normalizeComputeCapability(requiredComputeCapability);
   return {
     code,
     message,
@@ -548,6 +630,8 @@ function sanitizeSetupReason({
     ...(isVersionString(requiredCudaVersion) ? { requiredCudaVersion } : {}),
     ...(isVersionString(driverVersion) ? { driverVersion } : {}),
     ...(parsedGpuVendor ? { gpuVendor: parsedGpuVendor } : {}),
+    ...(detectedCC ? { detectedComputeCapability: detectedCC } : {}),
+    ...(requiredCC ? { requiredComputeCapability: requiredCC } : {}),
   };
 }
 
@@ -709,7 +793,10 @@ export function resolveSetupLocalModels({
     !promotedModel &&
     (!stack.available || rawState !== "ready") &&
     blockedOnlyByMemory
-      ? choices.models.filter((option) => !option.tooLarge && !option.fits)
+      ? choices.models.filter(
+          (option) =>
+            !option.tooLarge && !option.fits && !option.unavailableReason,
+        )
       : [];
   const state: LocalModelsState = promotedModel
     ? "ready"
@@ -876,6 +963,13 @@ export function resolveSetupLocalModels({
             ? undefined
             : unsupportedGpuVendorFromFacts(facts)))
         : undefined;
+    const unsupportedGpuArch =
+      state === "unavailable" &&
+      onlyPlanUnavailable &&
+      !unsupportedGpuVendor &&
+      hasSupportedGpuHardware(facts)
+        ? unsupportedGpuArchFromLibrary(library)
+        : undefined;
     reasons = unsupportedGpuVendor
       ? rawReasons.map((reason) =>
           reason.code === "plan-unavailable"
@@ -886,7 +980,17 @@ export function resolveSetupLocalModels({
               }
             : reason,
         )
-      : rawReasons;
+      : unsupportedGpuArch
+        ? rawReasons.map((reason) =>
+            reason.code === "plan-unavailable"
+              ? {
+                  code: "gpu-architecture-unsupported",
+                  message: reason.message,
+                  ...unsupportedGpuArch,
+                }
+              : reason,
+          )
+        : rawReasons;
   }
 
   return {
@@ -1016,16 +1120,22 @@ export async function inspectSetup(
         arch: value.facts.arch,
         totalMemoryBytes: value.facts.ram.total_bytes,
         diskFreeBytes: value.facts.disk.free_bytes,
-        gpus: value.facts.gpus.map((g) => ({
-          index: g.index,
-          name: g.name,
-          totalMemoryBytes: g.total_bytes,
-          freeMemoryBytes: g.free_bytes,
-          busy:
-            value.facts.services?.compute_processes?.some(
-              (process) => process.gpu_uuid === g.uuid,
-            ) ?? false,
-        })),
+        gpus: value.facts.gpus.map((g) => {
+          const computeCapability = normalizeComputeCapability(
+            g.compute_capability,
+          );
+          return {
+            index: g.index,
+            name: g.name,
+            totalMemoryBytes: g.total_bytes,
+            freeMemoryBytes: g.free_bytes,
+            busy:
+              value.facts.services?.compute_processes?.some(
+                (process) => process.gpu_uuid === g.uuid,
+              ) ?? false,
+            ...(computeCapability ? { computeCapability } : {}),
+          };
+        }),
       },
       choices: [...setupChoices],
       localModels,

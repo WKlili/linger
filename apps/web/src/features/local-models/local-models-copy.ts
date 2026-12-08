@@ -1,4 +1,8 @@
-import { minNvidiaDriverForCuda } from "@linger/service-kit/nvidia-driver";
+import {
+  minNvidiaDriverForCuda,
+  nvidiaGpuFamilyKeyForComputeCapability,
+  type NvidiaGpuFamilyKey,
+} from "@linger/service-kit/nvidia-driver";
 import type { components } from "@linger/wire-contracts/teamhub-public/types";
 
 import type { Translate } from "@/i18n/language";
@@ -37,6 +41,7 @@ const actionRefusals: Record<
   LOCAL_MODEL_ACTION_FORBIDDEN: m.refusalForbidden,
   LOCAL_MODEL_DISK_INSUFFICIENT: m.refusalDiskInsufficient,
   LOCAL_MODEL_DRIVER_UPDATE_REQUIRED: m.refusalDriverUpdateRequired,
+  LOCAL_MODEL_GPU_ARCH_UNSUPPORTED: m.refusalGpuArchUnsupported,
   LOCAL_MODEL_GPU_UNSUPPORTED: m.refusalGpuUnsupported,
   LOCAL_MODEL_INVALID_STATE: m.refusalInvalidState,
   LOCAL_MODEL_JOB_RUNNING: m.refusalJobRunning,
@@ -78,6 +83,7 @@ const modelErrors: Record<Schemas["LocalModelErrorCode"], Message<string>> = {
   DRIVER_UPDATE_REQUIRED: m.errorDriverUpdateRequired,
   ENGINE_START_FAILED: m.errorEngineStartFailed,
   GATEWAY_REGISTRATION_FAILED: m.errorGatewayRegistrationFailed,
+  GPU_ARCH_UNSUPPORTED: m.errorGpuArchUnsupported,
   GPU_UNSUPPORTED: m.errorGpuUnsupported,
   HEALTH_CHECK_FAILED: m.errorHealthCheckFailed,
   INVALID_STATE: m.errorInvalidState,
@@ -303,6 +309,24 @@ export function standbyMemoryShortfallCopy(
   return memoryShortfallDetailCopy(model, standbyShortfallDetailMessages, t);
 }
 
+const gpuFamilyMessages: Record<NvidiaGpuFamilyKey, Message<string>> = {
+  ada: m.gpuFamilyAda,
+  ampere: m.gpuFamilyAmpere,
+  blackwell: m.gpuFamilyBlackwell,
+  maxwell: m.gpuFamilyMaxwell,
+  pascal: m.gpuFamilyPascal,
+  turing: m.gpuFamilyTuring,
+  volta: m.gpuFamilyVolta,
+};
+
+function gpuFamilyCopy(
+  requiredComputeCapability: string | undefined,
+  t: Translate,
+): string | undefined {
+  const key = nvidiaGpuFamilyKeyForComputeCapability(requiredComputeCapability);
+  return key ? t(gpuFamilyMessages[key]) : undefined;
+}
+
 type AvailabilityReason = Schemas["LocalModelAvailabilityReason"];
 
 /** The full reason a model can't be downloaded, shown in its details. */
@@ -363,6 +387,56 @@ export function unavailableCopy(
       if (reason.gpu_vendor === "amd") return t(m.unavailableGpuAmd);
       if (reason.gpu_vendor === "intel") return t(m.unavailableGpuIntel);
       return t(m.unavailableGpuNone);
+    case "GPU_ARCH_UNSUPPORTED": {
+      const detected = reason.detected_compute_capability;
+      const required = reason.required_compute_capability;
+      const family = gpuFamilyCopy(required, t);
+      if (engine) {
+        if (required && family && detected) {
+          return t(m.unavailableGpuArchEngineDetectedRequiredFamily, {
+            detected,
+            engine,
+            family,
+            required,
+          });
+        }
+        if (required && detected) {
+          return t(m.unavailableGpuArchEngineDetectedRequired, {
+            detected,
+            engine,
+            required,
+          });
+        }
+        if (required && family) {
+          return t(m.unavailableGpuArchEngineRequiredFamily, {
+            engine,
+            family,
+            required,
+          });
+        }
+        if (required) {
+          return t(m.unavailableGpuArchEngineRequired, { engine, required });
+        }
+        return t(m.unavailableGpuArchEngineGeneric, { engine });
+      }
+      if (required && family && detected) {
+        return t(m.unavailableGpuArchDetectedRequiredFamily, {
+          detected,
+          family,
+          required,
+        });
+      }
+      if (required && detected) {
+        return t(m.unavailableGpuArchDetectedRequired, { detected, required });
+      }
+      if (required && family) {
+        return t(m.unavailableGpuArchRequiredFamily, { family, required });
+      }
+      if (required) {
+        return t(m.unavailableGpuArchRequired, { required });
+      }
+      return t(m.unavailableGpuArchGeneric);
+    }
     case "DRIVER_UPDATE_REQUIRED": {
       const driver = minNvidiaDriverForCuda(reason.required_cuda);
       if (engine) {
@@ -452,6 +526,29 @@ export function hostBlockerCopy(blocker: HostBlockerReason, t: Translate) {
         ),
         title: t(m.hostBlockerGpuTitle),
       };
+    case "GPU_ARCH_UNSUPPORTED": {
+      const detected = blocker.detected_compute_capability;
+      const required = blocker.required_compute_capability;
+      const family = gpuFamilyCopy(required, t);
+      const body =
+        detected && required && family
+          ? t(m.hostBlockerGpuArchDetectedRequiredFamilyBody, {
+              detected,
+              family,
+              required,
+            })
+          : detected && required
+            ? t(m.hostBlockerGpuArchDetectedRequiredBody, {
+                detected,
+                required,
+              })
+            : required && family
+              ? t(m.hostBlockerGpuArchRequiredFamilyBody, { family, required })
+              : required
+                ? t(m.hostBlockerGpuArchRequiredBody, { required })
+                : t(m.hostBlockerGpuArchGenericBody);
+      return { body, title: t(m.hostBlockerGpuArchTitle) };
+    }
     case "DRIVER_UPDATE_REQUIRED":
       return {
         body:

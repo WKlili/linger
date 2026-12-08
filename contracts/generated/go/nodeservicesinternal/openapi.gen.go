@@ -978,6 +978,7 @@ const (
 	ENGINESTARTFAILED         LocalModelActionRefusalCode = "ENGINE_START_FAILED"
 	ENGINEUPGRADEUNSUPPORTED  LocalModelActionRefusalCode = "ENGINE_UPGRADE_UNSUPPORTED"
 	GATEWAYREGISTRATIONFAILED LocalModelActionRefusalCode = "GATEWAY_REGISTRATION_FAILED"
+	GPUARCHUNSUPPORTED        LocalModelActionRefusalCode = "GPU_ARCH_UNSUPPORTED"
 	GPUUNSUPPORTED            LocalModelActionRefusalCode = "GPU_UNSUPPORTED"
 	HEALTHCHECKFAILED         LocalModelActionRefusalCode = "HEALTH_CHECK_FAILED"
 	INVALIDSTATE              LocalModelActionRefusalCode = "INVALID_STATE"
@@ -1014,6 +1015,8 @@ func (e LocalModelActionRefusalCode) Valid() bool {
 	case ENGINEUPGRADEUNSUPPORTED:
 		return true
 	case GATEWAYREGISTRATIONFAILED:
+		return true
+	case GPUARCHUNSUPPORTED:
 		return true
 	case GPUUNSUPPORTED:
 		return true

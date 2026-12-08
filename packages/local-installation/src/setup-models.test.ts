@@ -571,4 +571,124 @@ it("treats a loaded library model as fitting even if fits_now is false", async (
     }),
   ]);
   expect(listing.models[0]).not.toHaveProperty("tooLarge");
+  expect(listing.models[0]).not.toHaveProperty("unavailableReason");
+});
+
+it("carries non-memory availability reasons without flagging them as tooLarge", async () => {
+  const gtx1080TiLibrary = {
+    schema: "localmodels.library-status/v1",
+    host: {
+      platform: "windows",
+      arch: "x86_64",
+      ram_total_bytes: 32 * 1024 ** 3,
+      ram_available_bytes: 24 * 1024 ** 3,
+    },
+    models: [
+      {
+        id: "inkling-2-mini-poly:GSQ-RCO-IQ3_S",
+        name: "Inkling 2 Mini · PolyStrata",
+        quant: "GSQ-RCO-IQ3_S",
+        engine: "polystrata",
+        download_bytes: 11_000_000_000,
+        memory_bytes: 9_500_000_000,
+        fit: "none",
+        availability: {
+          downloadable: false,
+          reason: {
+            code: "GPU_ARCH_UNSUPPORTED",
+            detected_compute_capability: "6.1",
+            required_compute_capability: "7.5",
+          },
+        },
+      },
+      {
+        id: "qwen3-driver:Q4_K_M",
+        name: "Qwen3 Driver",
+        quant: "Q4_K_M",
+        download_bytes: 5_000_000_000,
+        memory_bytes: 6_000_000_000,
+        fit: "none",
+        availability: {
+          downloadable: false,
+          reason: {
+            code: "DRIVER_UPDATE_REQUIRED",
+            required_cuda: "12.8",
+          },
+        },
+      },
+      {
+        id: "qwen3-huge:Q8_0",
+        name: "Qwen3 Huge",
+        quant: "Q8_0",
+        download_bytes: 30_000_000_000,
+        memory_bytes: 36_000_000_000,
+        fit: "none",
+        availability: {
+          downloadable: false,
+          reason: {
+            code: "MEMORY_INSUFFICIENT",
+            need_bytes: 36_000_000_000,
+          },
+        },
+      },
+      {
+        id: "qwen3-future:Q4_K_M",
+        name: "Qwen3 Future",
+        quant: "Q4_K_M",
+        download_bytes: 5_000_000_000,
+        memory_bytes: 6_000_000_000,
+        fit: "none",
+        availability: {
+          downloadable: false,
+          reason: {
+            code: "FUTURE_HARDWARE_CHECK",
+          },
+        },
+      },
+    ],
+  };
+
+  const listing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments(gtx1080TiLibrary),
+  });
+  expect(listing.models[0]).toMatchObject({
+    library: "inkling-2-mini-poly:GSQ-RCO-IQ3_S",
+    fits: false,
+    unavailableReason: {
+      code: "GPU_ARCH_UNSUPPORTED",
+      detectedComputeCapability: "6.1",
+      requiredComputeCapability: "7.5",
+    },
+  });
+  expect(listing.models[0]?.tooLarge).toBeUndefined();
+  expect(listing.models[0]?.needsMemoryBytes).toBeUndefined();
+
+  expect(listing.models[1]).toMatchObject({
+    library: "qwen3-driver:Q4_K_M",
+    fits: false,
+    unavailableReason: {
+      code: "DRIVER_UPDATE_REQUIRED",
+      requiredCuda: "12.8",
+    },
+  });
+  expect(listing.models[1]?.tooLarge).toBeUndefined();
+
+  expect(listing.models[2]).toMatchObject({
+    library: "qwen3-huge:Q8_0",
+    fits: false,
+    tooLarge: true,
+    needsMemoryBytes: 36_000_000_000,
+    unavailableReason: {
+      code: "MEMORY_INSUFFICIENT",
+    },
+  });
+
+  expect(listing.models[3]).toMatchObject({
+    library: "qwen3-future:Q4_K_M",
+    fits: false,
+    unavailableReason: {
+      code: "UNAVAILABLE",
+    },
+  });
+  expect(listing.models[3]?.tooLarge).toBeUndefined();
 });

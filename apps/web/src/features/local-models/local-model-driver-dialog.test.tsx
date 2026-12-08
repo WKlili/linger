@@ -387,4 +387,70 @@ describe("UpdateDriverDialog", () => {
     expect(ubuntu).toHaveAttribute("aria-selected", "true");
     expect(ubuntu).toHaveFocus();
   });
+
+  it("picks a supported RTX GPU on mixed multi-GPU hosts instead of blocking on GPU 0", async () => {
+    const startInstall = vi.fn(async () => ({ ok: true as const }));
+    defineGlobalProperty(window, "lingerDesktop", {
+      configurable: true,
+      value: {
+        driverUpdate: {
+          clearInstallState: vi.fn(async () => {}),
+          getCapabilities: vi.fn(async () => ({
+            directInstallSupported: true,
+            nvidiaApp: "nvidia_app" as const,
+            platform: "win32",
+          })),
+          getInstallState: vi.fn(async () => ({ phase: "idle" as const })),
+          onInstallState: vi.fn(() => () => undefined),
+          openGuide: vi.fn(async () => ({ ok: true as const })),
+          openNvidiaApp: vi.fn(async () => ({ ok: true as const })),
+          openOfficialDownload: vi.fn(async () => ({ ok: true as const })),
+          startInstall,
+        },
+      },
+    });
+    const baseView = makeView();
+    const mixedHostView = {
+      ...baseView,
+      computer: {
+        ...baseView.computer,
+        host: {
+          ...baseView.computer.host!,
+          gpus: [
+            {
+              compute_capability: "6.1",
+              free_bytes: 5 * 1024 ** 3,
+              index: 0,
+              name: "NVIDIA GeForce GTX 1060",
+              total_bytes: 6 * 1024 ** 3,
+            },
+            {
+              compute_capability: "8.9",
+              free_bytes: 22 * 1024 ** 3,
+              index: 1,
+              name: "NVIDIA GeForce RTX 4090",
+              total_bytes: 24 * 1024 ** 3,
+            },
+          ],
+        },
+      },
+    };
+    render(
+      <UpdateDriverDialog
+        isLocalDesktop
+        onClose={vi.fn()}
+        reason={{ detected_cuda: "12.4", required_cuda: "13.0" }}
+        view={mixedHostView}
+      />,
+    );
+    const installButton = await screen.findByRole("button", {
+      name: "Install driver update",
+    });
+    fireEvent.click(installButton);
+    await waitFor(() =>
+      expect(startInstall).toHaveBeenCalledWith(
+        expect.objectContaining({ gpuName: "NVIDIA GeForce RTX 4090" }),
+      ),
+    );
+  });
 });

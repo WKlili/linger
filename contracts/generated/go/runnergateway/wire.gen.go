@@ -1472,11 +1472,12 @@ func (CapabilitySkillsFailed) RequiredFields() []string {
 
 // LocalModelGpu mirrors the LocalModelGpu schema shape.
 type LocalModelGpu struct {
-	Index      uint64 `json:"index"`
-	Uuid       string `json:"uuid,omitempty"`
-	Name       string `json:"name"`
-	TotalBytes uint64 `json:"total_bytes"`
-	FreeBytes  uint64 `json:"free_bytes"`
+	Index             uint64 `json:"index"`
+	Uuid              string `json:"uuid,omitempty"`
+	Name              string `json:"name"`
+	TotalBytes        uint64 `json:"total_bytes"`
+	FreeBytes         uint64 `json:"free_bytes"`
+	ComputeCapability string `json:"compute_capability,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModelGpu.
@@ -1555,17 +1556,19 @@ func (LocalModelPool) RequiredFields() []string {
 
 // LocalModelAvailabilityReason mirrors the LocalModelAvailabilityReason schema shape.
 type LocalModelAvailabilityReason struct {
-	Code             string   `json:"code"`
-	NeedBytes        *uint64  `json:"need_bytes,omitempty"`
-	HaveBytes        *uint64  `json:"have_bytes,omitempty"`
-	MemoryKind       string   `json:"memory_kind,omitempty"`
-	GpuVendor        string   `json:"gpu_vendor,omitempty"`
-	RequiredCuda     string   `json:"required_cuda,omitempty"`
-	DetectedCuda     string   `json:"detected_cuda,omitempty"`
-	DriverVersion    string   `json:"driver_version,omitempty"`
-	MissingLibraries []string `json:"missing_libraries,omitempty"`
-	RequiredGlibc    string   `json:"required_glibc,omitempty"`
-	DetectedGlibc    string   `json:"detected_glibc,omitempty"`
+	Code                      string   `json:"code"`
+	NeedBytes                 *uint64  `json:"need_bytes,omitempty"`
+	HaveBytes                 *uint64  `json:"have_bytes,omitempty"`
+	MemoryKind                string   `json:"memory_kind,omitempty"`
+	GpuVendor                 string   `json:"gpu_vendor,omitempty"`
+	RequiredCuda              string   `json:"required_cuda,omitempty"`
+	DetectedCuda              string   `json:"detected_cuda,omitempty"`
+	DriverVersion             string   `json:"driver_version,omitempty"`
+	MissingLibraries          []string `json:"missing_libraries,omitempty"`
+	RequiredGlibc             string   `json:"required_glibc,omitempty"`
+	DetectedGlibc             string   `json:"detected_glibc,omitempty"`
+	DetectedComputeCapability string   `json:"detected_compute_capability,omitempty"`
+	RequiredComputeCapability string   `json:"required_compute_capability,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModelAvailabilityReason.

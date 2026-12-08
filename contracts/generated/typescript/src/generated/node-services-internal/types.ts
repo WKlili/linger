@@ -1933,6 +1933,7 @@ export interface components {
       | "DISK_INSUFFICIENT"
       | "PLATFORM_UNSUPPORTED"
       | "GPU_UNSUPPORTED"
+      | "GPU_ARCH_UNSUPPORTED"
       | "DRIVER_UPDATE_REQUIRED"
       | "RUNTIME_DEPENDENCY_MISSING"
       | "LOAD_NO_ROOM"

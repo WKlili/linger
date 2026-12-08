@@ -39,7 +39,7 @@ const (
 // UNKNOWN_ERROR for forward-compatible degradation of newer tool codes.
 var errorCodes = []string{
 	"MODEL_UNKNOWN", "INVALID_STATE", "JOB_RUNNING", "MEMORY_INSUFFICIENT", "DISK_INSUFFICIENT",
-	"PLATFORM_UNSUPPORTED", "GPU_UNSUPPORTED", "DRIVER_UPDATE_REQUIRED", "RUNTIME_DEPENDENCY_MISSING",
+	"PLATFORM_UNSUPPORTED", "GPU_UNSUPPORTED", "GPU_ARCH_UNSUPPORTED", "DRIVER_UPDATE_REQUIRED", "RUNTIME_DEPENDENCY_MISSING",
 	"LOAD_NO_ROOM", "DOWNLOAD_FAILED", "CHECKSUM_MISMATCH", "NETWORK_UNAVAILABLE",
 	"ENGINE_START_FAILED", "HEALTH_CHECK_FAILED", "OUT_OF_MEMORY", "MODEL_FILES_MISSING",
 	"GATEWAY_REGISTRATION_FAILED", "CANCELLED", "UNKNOWN_ERROR",
@@ -56,7 +56,7 @@ var (
 	pressureLevels     = []string{"soft", "high"}
 	availabilityCodes  = []string{
 		"MEMORY_INSUFFICIENT", "DISK_INSUFFICIENT", "PLATFORM_UNSUPPORTED",
-		"GPU_UNSUPPORTED", "DRIVER_UPDATE_REQUIRED", "RUNTIME_DEPENDENCY_MISSING", "UNAVAILABLE",
+		"GPU_UNSUPPORTED", "GPU_ARCH_UNSUPPORTED", "DRIVER_UPDATE_REQUIRED", "RUNTIME_DEPENDENCY_MISSING", "UNAVAILABLE",
 	}
 	memoryKinds      = []string{"vram", "ram", "unified"}
 	gpuVendors       = []string{"amd", "intel", "none", "unknown"}
@@ -66,9 +66,10 @@ var (
 )
 
 var (
-	modelIDPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
-	sourceURLPattern     = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
-	blockedReasonPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	modelIDPattern           = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
+	sourceURLPattern         = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
+	blockedReasonPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	computeCapabilityPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
 )
 
 // ValidModelID reports whether id is a LocalModelId the tool may be given as
@@ -170,6 +171,13 @@ func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot
 	host.ModelsDir = clip(strings.TrimSpace(host.ModelsDir), 4096)
 	if host.Gpus == nil {
 		host.Gpus = []wire.LocalModelGpu{}
+	} else {
+		gpus := make([]wire.LocalModelGpu, len(host.Gpus))
+		for i, gpu := range host.Gpus {
+			gpu.ComputeCapability = sanitizeComputeCapability(gpu.ComputeCapability)
+			gpus[i] = gpu
+		}
+		host.Gpus = gpus
 	}
 	observedAt := now.UTC().Format(time.RFC3339Nano)
 	if parsed, err := time.Parse(time.RFC3339Nano, status.ObservedAt); err == nil {
@@ -375,14 +383,16 @@ func sanitizeReason(reason *wire.LocalModelAvailabilityReason) *wire.LocalModelA
 		return &wire.LocalModelAvailabilityReason{Code: "UNAVAILABLE"}
 	}
 	cleaned := &wire.LocalModelAvailabilityReason{
-		Code:          reason.Code,
-		NeedBytes:     reason.NeedBytes,
-		HaveBytes:     reason.HaveBytes,
-		RequiredCuda:  clip(strings.TrimSpace(reason.RequiredCuda), 32),
-		DetectedCuda:  clip(strings.TrimSpace(reason.DetectedCuda), 32),
-		DriverVersion: clip(strings.TrimSpace(reason.DriverVersion), 64),
-		RequiredGlibc: clip(strings.TrimSpace(reason.RequiredGlibc), 32),
-		DetectedGlibc: clip(strings.TrimSpace(reason.DetectedGlibc), 32),
+		Code:                      reason.Code,
+		NeedBytes:                 reason.NeedBytes,
+		HaveBytes:                 reason.HaveBytes,
+		RequiredCuda:              clip(strings.TrimSpace(reason.RequiredCuda), 32),
+		DetectedCuda:              clip(strings.TrimSpace(reason.DetectedCuda), 32),
+		DriverVersion:             clip(strings.TrimSpace(reason.DriverVersion), 64),
+		RequiredGlibc:             clip(strings.TrimSpace(reason.RequiredGlibc), 32),
+		DetectedGlibc:             clip(strings.TrimSpace(reason.DetectedGlibc), 32),
+		DetectedComputeCapability: sanitizeComputeCapability(reason.DetectedComputeCapability),
+		RequiredComputeCapability: sanitizeComputeCapability(reason.RequiredComputeCapability),
 	}
 	if slices.Contains(memoryKinds, reason.MemoryKind) {
 		cleaned.MemoryKind = reason.MemoryKind
@@ -1040,6 +1050,14 @@ func extractRawID(raw json.RawMessage) string {
 		return ""
 	}
 	return clip(strings.TrimSpace(doc.ID), 160)
+}
+
+func sanitizeComputeCapability(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) == 0 || len(trimmed) > 16 || !computeCapabilityPattern.MatchString(trimmed) {
+		return ""
+	}
+	return trimmed
 }
 
 // clip bounds display text to the schema's length in characters.

@@ -814,4 +814,30 @@ describe("Local model in-place engine upgrade UI", () => {
       "12",
     );
   });
+
+  it("renders gpu_arch_unsupported blocked engine upgrade copy without showing Update driver", () => {
+    const model = makeModel(
+      {},
+      {
+        available: true,
+        blocked_reason: "gpu_arch_unsupported",
+        installed_version: "b12977",
+        target_version: "0.2.20-poly.1",
+        upgradeable: false,
+      },
+    );
+    render(
+      <LocalModelEngineUpgradeSection
+        entry={makeEntry(model, "loaded")}
+        onUpdateDriver={vi.fn()}
+        view={makeView(model)}
+      />,
+    );
+    expect(
+      screen.getByText(
+        "Engine 0.2.20-poly.1 requires a newer NVIDIA GPU architecture than this computer has.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Update driver/i })).toBeNull();
+  });
 });

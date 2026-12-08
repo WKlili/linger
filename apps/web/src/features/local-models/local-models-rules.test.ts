@@ -610,6 +610,130 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       ],
     });
     expect(hostBlocker(memoryOnlyView)).toBeNull();
+
+    // All-GPU_ARCH_UNSUPPORTED selects the lowest required_compute_capability across the catalog.
+    const keplerView = labView({
+      models: [
+        blocked("poly", {
+          code: "GPU_ARCH_UNSUPPORTED",
+          detected_compute_capability: "3.5",
+          required_compute_capability: "7.5",
+        }),
+        blocked("llama", {
+          code: "GPU_ARCH_UNSUPPORTED",
+          detected_compute_capability: "3.5",
+          required_compute_capability: "5.0",
+        }),
+      ],
+    });
+    expect(hostBlocker(keplerView)).toEqual({
+      code: "GPU_ARCH_UNSUPPORTED",
+      detected_compute_capability: "3.5",
+      required_compute_capability: "5.0",
+    });
+
+    // Mixed GTX 1080 Ti host: llama.cpp is downloadable while PolyStrata is GPU_ARCH_UNSUPPORTED -> no host blocker.
+    const gtx1080TiView = labView({
+      models: [
+        modelView(localModel({ id: "llama:Q4", name: "Llama 4B" })),
+        blocked("poly", {
+          code: "GPU_ARCH_UNSUPPORTED",
+          detected_compute_capability: "6.1",
+          required_compute_capability: "7.5",
+        }),
+      ],
+    });
+    expect(hostBlocker(gtx1080TiView)).toBeNull();
+
+    // Mixed GTX 1080 Ti host where llama.cpp is idle (Standby), download-only,
+    // or memory-blocked must NOT promote PolyStrata's SM 7.5+ error into a host blocker.
+    const gtx1080TiStandbyView = labView({
+      models: [
+        modelView(
+          localModel({
+            availability: { downloadable: false },
+            fit: "gpu",
+            id: "llama-standby:Q4",
+            name: "Llama 4B",
+            state: "idle",
+          }),
+        ),
+        blocked("poly", {
+          code: "GPU_ARCH_UNSUPPORTED",
+          detected_compute_capability: "6.1",
+          required_compute_capability: "7.5",
+        }),
+      ],
+    });
+    expect(hostBlocker(gtx1080TiStandbyView)).toBeNull();
+
+    const gtx1080TiDownloadOnlyView = labView({
+      models: [
+        modelView(
+          localModel({
+            availability: {
+              downloadable: true,
+              reason: {
+                code: "MEMORY_INSUFFICIENT",
+                have_bytes: gb(8),
+                memory_kind: "vram",
+                need_bytes: gb(14),
+              },
+            },
+            fit: "none",
+            id: "llama-dl-only:Q4",
+            name: "Llama 14B",
+            pool: undefined,
+            state: "absent",
+          }),
+        ),
+        blocked("poly", {
+          code: "GPU_ARCH_UNSUPPORTED",
+          detected_compute_capability: "6.1",
+          required_compute_capability: "7.5",
+        }),
+      ],
+    });
+    expect(hostBlocker(gtx1080TiDownloadOnlyView)).toBeNull();
+
+    const gtx1080TiMemoryBlockedView = labView({
+      models: [
+        blocked("llama-mem", {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(8),
+          memory_kind: "vram",
+          need_bytes: gb(24),
+        }),
+        blocked("poly", {
+          code: "GPU_ARCH_UNSUPPORTED",
+          detected_compute_capability: "6.1",
+          required_compute_capability: "7.5",
+        }),
+      ],
+    });
+    expect(hostBlocker(gtx1080TiMemoryBlockedView)).toBeNull();
+
+    // Preserves detected_compute_capability from another row when the lowest
+    // required_compute_capability row omits it, and ignores PLATFORM_UNSUPPORTED rows.
+    const partialMetadataKeplerView = labView({
+      models: [
+        blocked("mlx", { code: "PLATFORM_UNSUPPORTED" }),
+        blocked("poly", {
+          code: "GPU_ARCH_UNSUPPORTED",
+          detected_compute_capability: "3.5",
+          required_compute_capability: "7.5",
+        }),
+        blocked("llama", {
+          code: "GPU_ARCH_UNSUPPORTED",
+          required_compute_capability: "5.0",
+        }),
+      ],
+    });
+    expect(hostBlocker(partialMetadataKeplerView)).toEqual({
+      code: "GPU_ARCH_UNSUPPORTED",
+      detected_compute_capability: "3.5",
+      required_compute_capability: "5.0",
+    });
   });
 
   it("evaluates memory_kind=ram against system pools instead of GPU pools", () => {
@@ -745,6 +869,49 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     expect(actionErrorCopy("LOCAL_MODEL_GPU_UNSUPPORTED", translate)).toContain(
       "supported GPU",
     );
+    expect(
+      actionErrorCopy("LOCAL_MODEL_GPU_ARCH_UNSUPPORTED", translate),
+    ).toContain("GPU architecture");
+    expect(
+      unavailableCopy(
+        {
+          code: "GPU_ARCH_UNSUPPORTED",
+          detected_compute_capability: "6.1",
+          required_compute_capability: "7.5",
+        },
+        false,
+        translate,
+        "PolyStrata",
+      ),
+    ).toBe(
+      "PolyStrata requires an NVIDIA RTX 20 series GPU (SM 7.5+) or newer. Your GPU supports SM 6.1.",
+    );
+    expect(
+      unavailableCopy(
+        {
+          code: "GPU_ARCH_UNSUPPORTED",
+          detected_compute_capability: "6.1",
+          required_compute_capability: "7.0",
+        },
+        false,
+        translate,
+      ),
+    ).toBe(
+      "This model requires an NVIDIA Volta / RTX 20 series GPU (SM 7.0+) or newer. Your GPU supports SM 6.1.",
+    );
+    expect(
+      hostBlockerCopy(
+        {
+          code: "GPU_ARCH_UNSUPPORTED",
+          detected_compute_capability: "3.5",
+          required_compute_capability: "5.0",
+        },
+        translate,
+      ),
+    ).toEqual({
+      body: "Your NVIDIA GPU (SM 3.5) is older than the minimum required for local models (GTX 900 / Maxwell series, SM 5.0+). Updating drivers won't enable this GPU.",
+      title: "GPU architecture isn't supported for local models",
+    });
     expect(modelErrorCopy({ code: "UNKNOWN_ERROR" }, translate)).toContain(
       "Something went wrong",
     );
@@ -1625,6 +1792,71 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     expect(isStandbyNoRoomModel(standbyNormalIdle)).toBe(false);
     expect(modelStatus(standbyNormalIdle)).toBe("idle");
 
+    // Standby idle model with GPU_ARCH_UNSUPPORTED must NOT be treated as a memory shortfall.
+    const standbyGpuArch = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "GPU_ARCH_UNSUPPORTED",
+          detected_compute_capability: "6.1",
+          required_compute_capability: "7.5",
+        },
+      },
+      fit: "none",
+      id: "standby-poly:IQ3",
+      memory_bytes: gb(9),
+      name: "Standby PolyStrata",
+      pool: undefined,
+      state: "idle",
+    });
+    expect(hasMemoryFitShortfall(standbyGpuArch)).toBe(false);
+    expect(isStandbyNoRoomModel(standbyGpuArch)).toBe(false);
+
+    // Among tier-8 unavailable variants in the same group, memory shortfall ranks ahead of GPU_ARCH_UNSUPPORTED.
+    const groupVariantsView = labView({
+      models: [
+        modelView(
+          localModel({
+            availability: {
+              downloadable: false,
+              reason: {
+                code: "GPU_ARCH_UNSUPPORTED",
+                detected_compute_capability: "6.1",
+                required_compute_capability: "7.5",
+              },
+            },
+            fit: "none",
+            group_id: "qwen3-test",
+            id: "qwen3-poly:IQ3",
+            memory_bytes: gb(9),
+            name: "Qwen3 Poly",
+            pool: undefined,
+          }),
+        ),
+        modelView(
+          localModel({
+            availability: {
+              downloadable: false,
+              reason: {
+                code: "MEMORY_INSUFFICIENT",
+                have_bytes: gb(11),
+                need_bytes: gb(20),
+              },
+            },
+            fit: "none",
+            group_id: "qwen3-test",
+            id: "qwen3-llama:Q4",
+            memory_bytes: gb(20),
+            name: "Qwen3 Llama",
+            pool: undefined,
+          }),
+        ),
+      ],
+    });
+    const grouped = buildModelGroups(modelEntries(groupVariantsView));
+    expect(grouped.blocked[0]?.defaultEntry.model.id).toBe("qwen3-llama:Q4");
+
+    // Each group lands in My Models, the Model Market, or the blocked list.
     const view = labView({
       models: [
         modelView(diskShortTooLarge),

@@ -33,6 +33,30 @@ const MIN_DRIVER_BY_CUDA: Readonly<Record<string, string>> = {
   "13.1": "580",
 };
 
+/** Valid dotted NVIDIA CUDA compute capability string (for example `"6.1"` or `"7.5"`). */
+export const COMPUTE_CAPABILITY_PATTERN = /^\d+\.\d+$/;
+
+export type NvidiaGpuFamilyKey =
+  | "maxwell"
+  | "pascal"
+  | "volta"
+  | "turing"
+  | "ampere"
+  | "ada"
+  | "blackwell";
+
+const GPU_FAMILY_BY_COMPUTE_CAPABILITY: Readonly<
+  Record<string, NvidiaGpuFamilyKey>
+> = {
+  "5.0": "maxwell",
+  "6.1": "pascal",
+  "7.0": "volta",
+  "7.5": "turing",
+  "8.0": "ampere",
+  "8.9": "ada",
+  "12.0": "blackwell",
+};
+
 export type DesktopNvidiaAppKind = "nvidia_app" | "geforce_experience" | "none";
 
 export type WindowsNvidiaGpuKind = "desktop" | "notebook" | "unsupported";
@@ -129,6 +153,23 @@ export function classifyWindowsNvidiaGpu(
 }
 
 /**
+ * Selects the first GPU eligible for unified Windows GeForce RTX direct driver
+ * installation, falling back to the first reported GPU when none match.
+ */
+export function selectPreferredWindowsDriverGpu<
+  T extends { readonly name?: unknown },
+>(gpus: readonly T[] | undefined): T | undefined {
+  if (!gpus?.length) return undefined;
+  return (
+    gpus.find(
+      (gpu) =>
+        typeof gpu.name === "string" &&
+        classifyWindowsNvidiaGpu(gpu.name) !== "unsupported",
+    ) ?? gpus[0]
+  );
+}
+
+/**
  * Compares two numeric dotted NVIDIA driver versions (for example `"621.24"`
  * vs `"580"`). Returns negative if `a < b`, 0 if equal, positive if `a > b`.
  */
@@ -165,6 +206,47 @@ export function minNvidiaDriverForCuda(
 ): string | undefined {
   const key = normalizeMajorMinor(requiredCuda);
   return key ? MIN_DRIVER_BY_CUDA[key] : undefined;
+}
+
+/**
+ * Validates and trims a dotted NVIDIA CUDA compute capability string such as
+ * `"6.1"` or `"7.5"`. Returns undefined for malformed or overly long values.
+ */
+export function normalizeComputeCapability(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 16) return undefined;
+  return COMPUTE_CAPABILITY_PATTERN.test(trimmed) ? trimmed : undefined;
+}
+
+/**
+ * Compares two dotted NVIDIA CUDA compute capability strings numerically
+ * (for example `"6.1"` vs `"7.5"`, or `"12.0"` vs `"8.9"`). Returns negative
+ * if `left < right`, `0` if equal, positive if `left > right`.
+ */
+export function compareComputeCapability(left: string, right: string): number {
+  const [leftMajor = 0, leftMinor = 0] = left
+    .trim()
+    .split(".")
+    .map((part) => Number.parseInt(part, 10) || 0);
+  const [rightMajor = 0, rightMinor = 0] = right
+    .trim()
+    .split(".")
+    .map((part) => Number.parseInt(part, 10) || 0);
+  return leftMajor !== rightMajor
+    ? leftMajor - rightMajor
+    : leftMinor - rightMinor;
+}
+
+/**
+ * Returns the structured NVIDIA GPU family key corresponding to a minimum
+ * required compute capability, or undefined when unmapped.
+ */
+export function nvidiaGpuFamilyKeyForComputeCapability(
+  required: string | null | undefined,
+): NvidiaGpuFamilyKey | undefined {
+  const normalized = normalizeComputeCapability(required);
+  return normalized ? GPU_FAMILY_BY_COMPUTE_CAPABILITY[normalized] : undefined;
 }
 
 /** Copyable shell command for updating the NVIDIA display driver on Linux. */

@@ -1,4 +1,7 @@
-import { minNvidiaDriverForCuda } from "@linger/service-kit/nvidia-driver";
+import {
+  minNvidiaDriverForCuda,
+  nvidiaGpuFamilyKeyForComputeCapability,
+} from "@linger/service-kit/nvidia-driver";
 import { contextBridge, ipcRenderer } from "electron";
 
 import {
@@ -14,6 +17,8 @@ const api: LingerSetupApi = {
   nvidiaDriverDownloadUrl: NVIDIA_DRIVER_DOWNLOAD_URL,
   nvidiaDriverGuideUrl: NVIDIA_DRIVER_GUIDE_URL,
   minDriverForCuda: (requiredCuda) => minNvidiaDriverForCuda(requiredCuda),
+  gpuFamilyKeyForComputeCapability: (requiredComputeCapability) =>
+    nvidiaGpuFamilyKeyForComputeCapability(requiredComputeCapability),
   getState: () => ipcRenderer.invoke(SETUP_IPC.state),
   onState: (callback) => {
     const listener = (_event: unknown, state: SetupState): void =>

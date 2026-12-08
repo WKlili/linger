@@ -331,6 +331,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_kit_update",
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
+        "local_models_gpu_arch",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -2723,6 +2724,7 @@ export const runnerGatewayEnvelopeSchema = {
         "DISK_INSUFFICIENT",
         "PLATFORM_UNSUPPORTED",
         "GPU_UNSUPPORTED",
+        "GPU_ARCH_UNSUPPORTED",
         "DRIVER_UPDATE_REQUIRED",
         "RUNTIME_DEPENDENCY_MISSING",
         "LOAD_NO_ROOM",
@@ -2754,6 +2756,7 @@ export const runnerGatewayEnvelopeSchema = {
         "DISK_INSUFFICIENT",
         "PLATFORM_UNSUPPORTED",
         "GPU_UNSUPPORTED",
+        "GPU_ARCH_UNSUPPORTED",
         "DRIVER_UPDATE_REQUIRED",
         "RUNTIME_DEPENDENCY_MISSING",
         "LOAD_NO_ROOM",
@@ -2796,6 +2799,13 @@ export const runnerGatewayEnvelopeSchema = {
         },
         free_bytes: {
           $ref: "#/$defs/NonNegativeInteger",
+        },
+        compute_capability: {
+          description:
+            "NVIDIA CUDA compute capability (for example 6.1 or 8.9) when detected. Sent only when runner.welcome service_features names local_models_gpu_arch.",
+          type: "string",
+          pattern: "^[0-9]+\\.[0-9]+$",
+          maxLength: 16,
         },
       },
     },
@@ -2951,6 +2961,7 @@ export const runnerGatewayEnvelopeSchema = {
             "DISK_INSUFFICIENT",
             "PLATFORM_UNSUPPORTED",
             "GPU_UNSUPPORTED",
+            "GPU_ARCH_UNSUPPORTED",
             "DRIVER_UPDATE_REQUIRED",
             "RUNTIME_DEPENDENCY_MISSING",
             "UNAVAILABLE",
@@ -3019,6 +3030,20 @@ export const runnerGatewayEnvelopeSchema = {
           type: "string",
           minLength: 1,
           maxLength: 32,
+        },
+        detected_compute_capability: {
+          description:
+            "With GPU_ARCH_UNSUPPORTED: highest NVIDIA CUDA compute capability detected on this Computer (for example 6.1 or 5.2). Sent only when runner.welcome service_features names local_models_gpu_arch.",
+          type: "string",
+          pattern: "^[0-9]+\\.[0-9]+$",
+          maxLength: 16,
+        },
+        required_compute_capability: {
+          description:
+            "With GPU_ARCH_UNSUPPORTED: minimum NVIDIA CUDA compute capability required by the model's inference engine (for example 7.5 or 5.0). Sent only when runner.welcome service_features names local_models_gpu_arch.",
+          type: "string",
+          pattern: "^[0-9]+\\.[0-9]+$",
+          maxLength: 16,
         },
       },
     },

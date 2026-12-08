@@ -600,6 +600,7 @@ export class RunnerConnections {
               "local_models_kit_update",
               "local_models_kit_current_engines",
               "local_models_engine_upgrade",
+              "local_models_gpu_arch",
               "byok_concurrency",
               "model_invoke_delta",
               "antigravity_model_source",

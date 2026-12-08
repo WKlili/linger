@@ -5530,6 +5530,8 @@ export interface components {
       total_bytes: number;
       /** Format: int64 */
       free_bytes: number;
+      /** @description NVIDIA CUDA compute capability (for example 6.1 or 8.9) when detected. Sent only when runner.welcome service_features names local_models_gpu_arch. */
+      compute_capability?: string;
     };
     /** @description Hardware and software of the Computer as localmodels reports it. */
     LocalModelHost: {
@@ -5615,6 +5617,7 @@ export interface components {
         | "DISK_INSUFFICIENT"
         | "PLATFORM_UNSUPPORTED"
         | "GPU_UNSUPPORTED"
+        | "GPU_ARCH_UNSUPPORTED"
         | "DRIVER_UPDATE_REQUIRED"
         | "RUNTIME_DEPENDENCY_MISSING"
         | "UNAVAILABLE";
@@ -5644,6 +5647,10 @@ export interface components {
       required_glibc?: string;
       /** @description With RUNTIME_DEPENDENCY_MISSING: glibc version detected on this Computer. */
       detected_glibc?: string;
+      /** @description With GPU_ARCH_UNSUPPORTED: highest NVIDIA CUDA compute capability detected on this Computer (for example 6.1 or 5.2). Sent only when runner.welcome service_features names local_models_gpu_arch. */
+      detected_compute_capability?: string;
+      /** @description With GPU_ARCH_UNSUPPORTED: minimum NVIDIA CUDA compute capability required by the model's inference engine (for example 7.5 or 5.0). Sent only when runner.welcome service_features names local_models_gpu_arch. */
+      required_compute_capability?: string;
     };
     LocalModelAvailability: {
       downloadable: boolean;
@@ -5688,6 +5695,7 @@ export interface components {
       | "DISK_INSUFFICIENT"
       | "PLATFORM_UNSUPPORTED"
       | "GPU_UNSUPPORTED"
+      | "GPU_ARCH_UNSUPPORTED"
       | "DRIVER_UPDATE_REQUIRED"
       | "RUNTIME_DEPENDENCY_MISSING"
       | "LOAD_NO_ROOM"
@@ -6088,6 +6096,7 @@ export interface components {
       | "LOCAL_MODEL_DISK_INSUFFICIENT"
       | "LOCAL_MODEL_PLATFORM_UNSUPPORTED"
       | "LOCAL_MODEL_GPU_UNSUPPORTED"
+      | "LOCAL_MODEL_GPU_ARCH_UNSUPPORTED"
       | "LOCAL_MODEL_DRIVER_UPDATE_REQUIRED"
       | "LOCAL_MODEL_RUNTIME_DEPENDENCY_MISSING"
       | "ENGINE_UPGRADE_UNSUPPORTED"

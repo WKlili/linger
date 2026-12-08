@@ -1184,3 +1184,106 @@ func TestMapStatusRejectsTotalRowDropAndAllowsEmptyCatalog(t *testing.T) {
 		}
 	})
 }
+
+func TestMapStatusKeepsAndSanitizesGpuComputeCapabilityAndArchUnsupported(t *testing.T) {
+	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(encoded, &document); err != nil {
+		t.Fatal(err)
+	}
+	host := document["host"].(map[string]any)
+	host["gpus"] = []any{
+		map[string]any{
+			"name":               "NVIDIA GeForce GTX 1080 Ti",
+			"total_bytes":        float64(11 << 30),
+			"compute_capability": " 6.1 ",
+			"architecture":       "Pascal",
+		},
+		map[string]any{
+			"name":               "NVIDIA GeForce Bad CC",
+			"total_bytes":        float64(8 << 30),
+			"compute_capability": "sm_61",
+		},
+	}
+
+	rows := document["models"].([]any)
+	row0 := rows[0].(map[string]any)
+	row0["state"] = "absent"
+	row0["fit"] = "none"
+	delete(row0, "pool")
+	row0["availability"] = map[string]any{
+		"downloadable": false,
+		"reason": map[string]any{
+			"code":                        "GPU_ARCH_UNSUPPORTED",
+			"detected_compute_capability": "6.1",
+			"required_compute_capability": "7.5",
+			"gpu_vendor":                  "nvidia",
+		},
+	}
+
+	row1 := rows[1].(map[string]any)
+	row1["state"] = "absent"
+	row1["fit"] = "none"
+	delete(row1, "pool")
+	row1["availability"] = map[string]any{
+		"downloadable": false,
+		"reason": map[string]any{
+			"code":                        "GPU_ARCH_UNSUPPORTED",
+			"detected_compute_capability": "bad-value",
+			"required_compute_capability": "7.5.1",
+		},
+	}
+
+	row2 := rows[2].(map[string]any)
+	row2["state"] = "failed"
+	row2["error"] = map[string]any{
+		"code":   "GPU_ARCH_UNSUPPORTED",
+		"detail": "PolyStrata requires compute capability 7.5+",
+	}
+
+	payload, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := mapStatus(payload, time.Now())
+	if err != nil {
+		t.Fatalf("mapStatus: %v", err)
+	}
+	if snapshot.Host == nil || len(snapshot.Host.Gpus) != 2 {
+		t.Fatalf("host gpus = %+v", snapshot.Host)
+	}
+	if snapshot.Host.Gpus[0].ComputeCapability != "6.1" {
+		t.Fatalf("gpu[0].ComputeCapability = %q, want 6.1", snapshot.Host.Gpus[0].ComputeCapability)
+	}
+	if snapshot.Host.Gpus[1].ComputeCapability != "" {
+		t.Fatalf("gpu[1] invalid ComputeCapability should be dropped, got %q", snapshot.Host.Gpus[1].ComputeCapability)
+	}
+
+	r0 := snapshot.Models[0].Availability.Reason
+	if r0 == nil || r0.Code != "GPU_ARCH_UNSUPPORTED" ||
+		r0.DetectedComputeCapability != "6.1" || r0.RequiredComputeCapability != "7.5" ||
+		r0.GpuVendor != "" {
+		t.Fatalf("row0 reason = %+v", r0)
+	}
+	r1 := snapshot.Models[1].Availability.Reason
+	if r1 == nil || r1.Code != "GPU_ARCH_UNSUPPORTED" ||
+		r1.DetectedComputeCapability != "" || r1.RequiredComputeCapability != "" {
+		t.Fatalf("row1 malformed compute capabilities should be dropped, got %+v", r1)
+	}
+	e2 := snapshot.Models[2].Error
+	if e2 == nil || e2.Code != "GPU_ARCH_UNSUPPORTED" {
+		t.Fatalf("row2 error = %+v", e2)
+	}
+
+	var event libraryEvent
+	if err := json.Unmarshal([]byte(`{"event":"error","code":"GPU_ARCH_UNSUPPORTED","detail":"GPU compute capability 6.1 < 7.5"}`), &event); err != nil {
+		t.Fatal(err)
+	}
+	refusal := event.refusal()
+	if refusal == nil || refusal.Code != "GPU_ARCH_UNSUPPORTED" || refusal.Detail != "GPU compute capability 6.1 < 7.5" {
+		t.Fatalf("event refusal = %+v", refusal)
+	}
+}

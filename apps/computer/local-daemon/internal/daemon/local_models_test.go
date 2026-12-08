@@ -993,3 +993,115 @@ func TestLocalModelsCommandRoutesUpgradeEngineAndGatesRefusals(t *testing.T) {
 		t.Fatalf("expected MODEL_BUSY downgraded to JOB_RUNNING without feature, got %+v", refusal)
 	}
 }
+
+func TestPublishLocalModelsAndCommandGateGpuArchFeature(t *testing.T) {
+	snapshot := wire.LocalModelsSnapshot{
+		Available:  true,
+		ObservedAt: "2026-12-08T00:00:00Z",
+		Host: &wire.LocalModelHost{
+			Platform: "windows", Arch: "x86_64", OsLabel: "Windows 11", EngineLabel: "CUDA",
+			RamTotalBytes: 32 << 30, DiskFreeBytes: 200 << 30,
+			Gpus: []wire.LocalModelGpu{{
+				Name:              "NVIDIA GeForce GTX 1080 Ti",
+				TotalBytes:        11 << 30,
+				ComputeCapability: "6.1",
+			}},
+		},
+		Models: []wire.LocalModel{
+			{
+				ID: "qwen3-poly:IQ3_S", Name: "Qwen3 PolyStrata", Quant: "IQ3_S",
+				Fit: "none", State: "absent",
+				Availability: wire.LocalModelAvailability{
+					Downloadable: false,
+					Reason: &wire.LocalModelAvailabilityReason{
+						Code:                      "GPU_ARCH_UNSUPPORTED",
+						DetectedComputeCapability: "6.1",
+						RequiredComputeCapability: "7.5",
+						GpuVendor:                 "nvidia",
+					},
+				},
+			},
+			{
+				ID: "qwen3-failed:Q4", Name: "Qwen3 Failed", Quant: "Q4",
+				Fit: "gpu", Pool: "gpu:0", State: "failed",
+				Error: &wire.LocalModelError{Code: "GPU_ARCH_UNSUPPORTED", Detail: "sm_61 < sm_75"},
+			},
+		},
+	}
+
+	publish := func(feature bool) wire.LocalModelsSnapshot {
+		t.Helper()
+		stream := &browserEventStream{}
+		d := &Daemon{computerID: "computer", protocolVersion: protocol.Version, localModelsStream: stream}
+		d.localModelsDiagnostics.Store(true)
+		d.localModelsGpuArch.Store(feature)
+		d.PublishLocalModels(snapshot)
+		var frame wire.RunnerLocalModels
+		if err := json.Unmarshal(stream.events[0].Payload, &frame); err != nil {
+			t.Fatal(err)
+		}
+		return frame.LocalModels
+	}
+
+	legacy := publish(false)
+	if legacy.Host == nil || len(legacy.Host.Gpus) != 1 || legacy.Host.Gpus[0].ComputeCapability != "" {
+		t.Fatalf("legacy host gpu retained compute_capability: %+v", legacy.Host)
+	}
+	r0 := legacy.Models[0].Availability.Reason
+	if r0 == nil || r0.Code != "UNAVAILABLE" || r0.DetectedComputeCapability != "" || r0.RequiredComputeCapability != "" {
+		t.Fatalf("legacy availability reason = %+v, want UNAVAILABLE with empty compute capability", r0)
+	}
+	if legacy.Models[1].Error == nil || legacy.Models[1].Error.Code != "PLATFORM_UNSUPPORTED" {
+		t.Fatalf("legacy model error = %+v, want PLATFORM_UNSUPPORTED", legacy.Models[1].Error)
+	}
+	if snapshot.Host.Gpus[0].ComputeCapability != "6.1" ||
+		snapshot.Models[0].Availability.Reason.Code != "GPU_ARCH_UNSUPPORTED" ||
+		snapshot.Models[1].Error.Code != "GPU_ARCH_UNSUPPORTED" {
+		t.Fatalf("downgrade mutated caller snapshot: %+v", snapshot)
+	}
+
+	current := publish(true)
+	if current.Host == nil || current.Host.Gpus[0].ComputeCapability != "6.1" {
+		t.Fatalf("current host gpu lost compute_capability: %+v", current.Host)
+	}
+	cr0 := current.Models[0].Availability.Reason
+	if cr0 == nil || cr0.Code != "GPU_ARCH_UNSUPPORTED" || cr0.DetectedComputeCapability != "6.1" || cr0.RequiredComputeCapability != "7.5" {
+		t.Fatalf("current availability reason = %+v", cr0)
+	}
+	if current.Models[1].Error == nil || current.Models[1].Error.Code != "GPU_ARCH_UNSUPPORTED" {
+		t.Fatalf("current model error = %+v", current.Models[1].Error)
+	}
+
+	library := &fakeLocalModels{refusal: &wire.LocalModelActionRefusal{Code: "GPU_ARCH_UNSUPPORTED", Detail: "sm_61 < sm_75"}}
+	d := &Daemon{computerID: "computer", localModels: library, owners: []ComputerOwner{{TenantID: "tenant", OwnerActorID: "owner"}}}
+	d.localModelsDiagnostics.Store(true)
+	expires := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
+	send := func(feature bool) string {
+		t.Helper()
+		d.localModelsGpuArch.Store(feature)
+		payload, _ := json.Marshal(map[string]any{
+			"type": "execute", "kind": "local_models", "protocol_version": "2", "command_id": "cmd-gpu-arch",
+			"runner_id": "computer", "tenant_id": "tenant", "owner_actor_id": "owner", "connection_epoch": 1,
+			"expires_at": expires, "action": "download", "model_id": "qwen3-poly:IQ3_S",
+		})
+		stream := &browserEventStream{}
+		d.localModelsStream = stream
+		if err := d.handleLocalModelsCommand(t.Context(), stream, protocol.Command{
+			Type: protocol.CommandCapabilityLocalModels, ProtocolVersion: "2", CommandID: "cmd-gpu-arch",
+			RunnerID: "computer", ConnectionEpoch: 1, Payload: payload,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var frame map[string]any
+		if err := json.Unmarshal(stream.events[0].Payload, &frame); err != nil {
+			t.Fatal(err)
+		}
+		return frame["refusal"].(map[string]any)["code"].(string)
+	}
+	if got := send(false); got != "PLATFORM_UNSUPPORTED" {
+		t.Fatalf("legacy refusal code = %q, want PLATFORM_UNSUPPORTED", got)
+	}
+	if got := send(true); got != "GPU_ARCH_UNSUPPORTED" {
+		t.Fatalf("current refusal code = %q, want GPU_ARCH_UNSUPPORTED", got)
+	}
+}

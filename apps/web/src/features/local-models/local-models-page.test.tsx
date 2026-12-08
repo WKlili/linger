@@ -3611,6 +3611,90 @@ describe("Model source", () => {
     expect(await screen.findByRole("button", { name: "Switch" })).toBeVisible();
   });
 
+  it("shows a calm GPU architecture blocker with Switch to BYOK (and no driver CTA) on Kepler hosts, and renders SM capability in Hardware details", async () => {
+    const keplerView = labView({
+      computer: {
+        computer_id: "comp-kepler",
+        display_name: "Old Workstation",
+        host: {
+          arch: "x86_64",
+          disk_free_bytes: gb(200),
+          engine_label: "CUDA",
+          gpus: [
+            {
+              compute_capability: "3.5",
+              free_bytes: gb(2.5),
+              index: 0,
+              name: "NVIDIA GeForce GTX 780 Ti",
+              total_bytes: gb(3),
+            },
+          ],
+          os_label: "Windows 10",
+          platform: "windows",
+          ram_total_bytes: gb(16),
+        },
+        status: "online",
+      },
+      models: [
+        modelView(
+          localModel({
+            availability: {
+              downloadable: false,
+              reason: {
+                code: "GPU_ARCH_UNSUPPORTED",
+                detected_compute_capability: "3.5",
+                required_compute_capability: "5.0",
+              },
+            },
+            fit: "none",
+            id: "qwen3-4b:Q4_K_M",
+            name: "Qwen3 4B",
+            pool: undefined,
+          }),
+        ),
+      ],
+      pools: [],
+    });
+    const fixture = setup([keplerView]);
+    withSource(fixture, { ...byokStatus, mode: "local", runtime: "pi" });
+    await renderPage(fixture);
+
+    const banner = await screen.findByRole("complementary", {
+      name: "Local model requirements",
+    });
+    expect(banner).toHaveTextContent(
+      "GPU architecture isn't supported for local models",
+    );
+    expect(banner).toHaveTextContent("SM 3.5");
+    expect(banner).toHaveTextContent("GTX 900 / Maxwell series, SM 5.0+");
+    expect(
+      within(banner).getByRole("button", { name: "Switch to BYOK" }),
+    ).toBeVisible();
+    expect(
+      within(banner).queryByRole("button", { name: /Update driver/i }),
+    ).toBeNull();
+    expect(
+      within(banner).queryByRole("button", { name: /Recheck memory/i }),
+    ).toBeNull();
+    // The row reads as any model this computer can never download, dimmed
+    // with a neutral info icon whose tooltip names the compute capability.
+    openBlocked();
+    expect(statuses()).toEqual(["Qwen3 4B"]);
+    expect(infoOf("Qwen3 4B")).toEqual({
+      text: "This model requires an NVIDIA GTX 900 / Maxwell series GPU (SM 5.0+) or newer. Your GPU supports SM 3.5.",
+      tone: "danger",
+    });
+    expect(card("Qwen3 4B").querySelector("[data-issue]")).not.toHaveClass(
+      "text-app-danger",
+    );
+
+    // Open Hardware details dialog to confirm SM compute capability renders beside GPU VRAM.
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(
+      await screen.findByText(/NVIDIA GeForce GTX 780 Ti · 3 GB · SM 3\.5/),
+    ).toBeVisible();
+  });
+
   it("shows driver update and missing runtime banners with Recheck memory and RAM detail copy", async () => {
     const driverView = labView({
       models: [

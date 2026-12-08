@@ -2199,6 +2199,7 @@ func (e LocalModelArchitecture) Valid() bool {
 const (
 	LocalModelAvailabilityDiskInsufficient         LocalModelAvailabilityReasonCode = "DISK_INSUFFICIENT"
 	LocalModelAvailabilityDriverUpdateRequired     LocalModelAvailabilityReasonCode = "DRIVER_UPDATE_REQUIRED"
+	LocalModelAvailabilityGpuArchUnsupported       LocalModelAvailabilityReasonCode = "GPU_ARCH_UNSUPPORTED"
 	LocalModelAvailabilityGpuUnsupported           LocalModelAvailabilityReasonCode = "GPU_UNSUPPORTED"
 	LocalModelAvailabilityMemoryInsufficient       LocalModelAvailabilityReasonCode = "MEMORY_INSUFFICIENT"
 	LocalModelAvailabilityPlatformUnsupported      LocalModelAvailabilityReasonCode = "PLATFORM_UNSUPPORTED"
@@ -2212,6 +2213,8 @@ func (e LocalModelAvailabilityReasonCode) Valid() bool {
 	case LocalModelAvailabilityDiskInsufficient:
 		return true
 	case LocalModelAvailabilityDriverUpdateRequired:
+		return true
+	case LocalModelAvailabilityGpuArchUnsupported:
 		return true
 	case LocalModelAvailabilityGpuUnsupported:
 		return true
@@ -2444,6 +2447,7 @@ const (
 	DRIVERUPDATEREQUIRED      LocalModelErrorCode = "DRIVER_UPDATE_REQUIRED"
 	ENGINESTARTFAILED         LocalModelErrorCode = "ENGINE_START_FAILED"
 	GATEWAYREGISTRATIONFAILED LocalModelErrorCode = "GATEWAY_REGISTRATION_FAILED"
+	GPUARCHUNSUPPORTED        LocalModelErrorCode = "GPU_ARCH_UNSUPPORTED"
 	GPUUNSUPPORTED            LocalModelErrorCode = "GPU_UNSUPPORTED"
 	HEALTHCHECKFAILED         LocalModelErrorCode = "HEALTH_CHECK_FAILED"
 	INVALIDSTATE              LocalModelErrorCode = "INVALID_STATE"
@@ -2475,6 +2479,8 @@ func (e LocalModelErrorCode) Valid() bool {
 	case ENGINESTARTFAILED:
 		return true
 	case GATEWAYREGISTRATIONFAILED:
+		return true
+	case GPUARCHUNSUPPORTED:
 		return true
 	case GPUUNSUPPORTED:
 		return true
@@ -2946,6 +2952,7 @@ const (
 	LocalModelsErrorCodeLOCALMODELACTIONUNCONFIRMED        LocalModelsErrorCode = "LOCAL_MODEL_ACTION_UNCONFIRMED"
 	LocalModelsErrorCodeLOCALMODELDISKINSUFFICIENT         LocalModelsErrorCode = "LOCAL_MODEL_DISK_INSUFFICIENT"
 	LocalModelsErrorCodeLOCALMODELDRIVERUPDATEREQUIRED     LocalModelsErrorCode = "LOCAL_MODEL_DRIVER_UPDATE_REQUIRED"
+	LocalModelsErrorCodeLOCALMODELGPUARCHUNSUPPORTED       LocalModelsErrorCode = "LOCAL_MODEL_GPU_ARCH_UNSUPPORTED"
 	LocalModelsErrorCodeLOCALMODELGPUUNSUPPORTED           LocalModelsErrorCode = "LOCAL_MODEL_GPU_UNSUPPORTED"
 	LocalModelsErrorCodeLOCALMODELINVALIDSTATE             LocalModelsErrorCode = "LOCAL_MODEL_INVALID_STATE"
 	LocalModelsErrorCodeLOCALMODELJOBRUNNING               LocalModelsErrorCode = "LOCAL_MODEL_JOB_RUNNING"
@@ -2977,6 +2984,8 @@ func (e LocalModelsErrorCode) Valid() bool {
 	case LocalModelsErrorCodeLOCALMODELDISKINSUFFICIENT:
 		return true
 	case LocalModelsErrorCodeLOCALMODELDRIVERUPDATEREQUIRED:
+		return true
+	case LocalModelsErrorCodeLOCALMODELGPUARCHUNSUPPORTED:
 		return true
 	case LocalModelsErrorCodeLOCALMODELGPUUNSUPPORTED:
 		return true
@@ -8844,6 +8853,9 @@ type LocalModelAvailability struct {
 type LocalModelAvailabilityReason struct {
 	Code LocalModelAvailabilityReasonCode `json:"code"`
 
+	// DetectedComputeCapability With GPU_ARCH_UNSUPPORTED: highest NVIDIA CUDA compute capability detected on this Computer (for example 6.1 or 5.2). Sent only when runner.welcome service_features names local_models_gpu_arch.
+	DetectedComputeCapability *string `json:"detected_compute_capability,omitempty"`
+
 	// DetectedCuda With DRIVER_UPDATE_REQUIRED: CUDA version reported by the installed driver.
 	DetectedCuda *string `json:"detected_cuda,omitempty"`
 
@@ -8863,6 +8875,9 @@ type LocalModelAvailabilityReason struct {
 	// MissingLibraries With RUNTIME_DEPENDENCY_MISSING: missing shared libraries such as libgomp.so.1.
 	MissingLibraries *[]string `json:"missing_libraries,omitempty"`
 	NeedBytes        *int64    `json:"need_bytes,omitempty"`
+
+	// RequiredComputeCapability With GPU_ARCH_UNSUPPORTED: minimum NVIDIA CUDA compute capability required by the model's inference engine (for example 7.5 or 5.0). Sent only when runner.welcome service_features names local_models_gpu_arch.
+	RequiredComputeCapability *string `json:"required_compute_capability,omitempty"`
 
 	// RequiredCuda With DRIVER_UPDATE_REQUIRED: minimum CUDA version required by the pinned engine.
 	RequiredCuda *string `json:"required_cuda,omitempty"`
@@ -8986,11 +9001,13 @@ type LocalModelFit string
 
 // LocalModelGpu defines model for LocalModelGpu.
 type LocalModelGpu struct {
-	FreeBytes  int64   `json:"free_bytes"`
-	Index      int     `json:"index"`
-	Name       string  `json:"name"`
-	TotalBytes int64   `json:"total_bytes"`
-	Uuid       *string `json:"uuid,omitempty"`
+	// ComputeCapability NVIDIA CUDA compute capability (for example 6.1 or 8.9) when detected. Sent only when runner.welcome service_features names local_models_gpu_arch.
+	ComputeCapability *string `json:"compute_capability,omitempty"`
+	FreeBytes         int64   `json:"free_bytes"`
+	Index             int     `json:"index"`
+	Name              string  `json:"name"`
+	TotalBytes        int64   `json:"total_bytes"`
+	Uuid              *string `json:"uuid,omitempty"`
 }
 
 // LocalModelHost Hardware and software of the Computer as localmodels reports it.

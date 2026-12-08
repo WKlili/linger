@@ -127,6 +127,14 @@ info:
     action upgrade_engine (with optional defer_until_idle or force_terminate)
     is sent only to Computer 0.76.0 and later; an older Computer rejects the
     unknown action and fields and closes the connection.
+    NVIDIA GPU compute-capability gating (LocalModelGpu.compute_capability,
+    LocalModelAvailabilityReason detected_compute_capability and
+    required_compute_capability, and GPU_ARCH_UNSUPPORTED across availability
+    reasons, model errors, and action refusals) travels only after a
+    runner.welcome whose service_features names local_models_gpu_arch
+    (otherwise fields are stripped and GPU_ARCH_UNSUPPORTED degrades to
+    UNAVAILABLE in availability reasons and PLATFORM_UNSUPPORTED in errors and
+    refusals).
     Pre-run.started status.changed events with stage loading_local_model travel
     only after a runner.welcome whose service_features names
     local_model_loading_status. A queued retrying_model or compacting_context

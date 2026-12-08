@@ -1333,6 +1333,14 @@ components:
             - none
             - unknown
           description: On gpu-unsupported, the detected non-supported GPU vendor class.
+        detectedComputeCapability:
+          type: string
+          pattern: '^\d+\.\d+$'
+          description: On gpu-architecture-unsupported, the highest NVIDIA CUDA compute capability detected on this Computer (for example 6.1 or 3.5).
+        requiredComputeCapability:
+          type: string
+          pattern: '^\d+\.\d+$'
+          description: On gpu-architecture-unsupported, the minimum NVIDIA CUDA compute capability required for local models (for example 5.0 or 7.5).
     SetupLocalModelsEstimate:
       type: object
       additionalProperties: false
@@ -1466,6 +1474,10 @@ components:
                     type: number
                   busy:
                     type: boolean
+                  computeCapability:
+                    type: string
+                    pattern: '^\d+\.\d+$'
+                    description: NVIDIA CUDA compute capability (for example 6.1 or 8.9) when detected.
         choices:
           type: array
           items:

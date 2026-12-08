@@ -102,11 +102,12 @@ func legacyLocalAgentTargetIndex(models []httpapi.LocalModel) int {
 }
 
 var (
-	localModelIDPattern            = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
-	localModelPoolIDPattern        = regexp.MustCompile(`^(gpu:(0|[1-9][0-9]{0,2})|system|unified)$`)
-	localModelSourceURLPattern     = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
-	localModelGroupIDPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,119}$`)
-	localModelBlockedReasonPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	localModelIDPattern                = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
+	localModelPoolIDPattern            = regexp.MustCompile(`^(gpu:(0|[1-9][0-9]{0,2})|system|unified)$`)
+	localModelSourceURLPattern         = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
+	localModelGroupIDPattern           = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,119}$`)
+	localModelBlockedReasonPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	localModelComputeCapabilityPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
 )
 
 // localModelRefusalCodes maps the Computer's refusals a Human can act on to
@@ -122,6 +123,7 @@ var localModelRefusalCodes = map[string]httpapi.LocalModelsErrorCode{
 	"DISK_INSUFFICIENT":          httpapi.LocalModelsErrorCodeLOCALMODELDISKINSUFFICIENT,
 	"PLATFORM_UNSUPPORTED":       httpapi.LocalModelsErrorCodeLOCALMODELPLATFORMUNSUPPORTED,
 	"GPU_UNSUPPORTED":            httpapi.LocalModelsErrorCodeLOCALMODELGPUUNSUPPORTED,
+	"GPU_ARCH_UNSUPPORTED":       httpapi.LocalModelsErrorCodeLOCALMODELGPUARCHUNSUPPORTED,
 	"DRIVER_UPDATE_REQUIRED":     httpapi.LocalModelsErrorCodeLOCALMODELDRIVERUPDATEREQUIRED,
 	"RUNTIME_DEPENDENCY_MISSING": httpapi.LocalModelsErrorCodeLOCALMODELRUNTIMEDEPENDENCYMISSING,
 	"ENGINE_UPGRADE_UNSUPPORTED": httpapi.LocalModelsErrorCodeENGINEUPGRADEUNSUPPORTED,
@@ -140,6 +142,7 @@ var localModelsErrorMessages = map[httpapi.LocalModelsErrorCode]string{
 	httpapi.LocalModelsErrorCodeLOCALMODELDISKINSUFFICIENT:         "The Computer does not have enough disk space for this model",
 	httpapi.LocalModelsErrorCodeLOCALMODELPLATFORMUNSUPPORTED:      "The model does not run on this Computer",
 	httpapi.LocalModelsErrorCodeLOCALMODELGPUUNSUPPORTED:           "This Computer's GPU is not supported for local models",
+	httpapi.LocalModelsErrorCodeLOCALMODELGPUARCHUNSUPPORTED:       "This Computer's NVIDIA GPU architecture does not meet this model engine's compute capability requirement",
 	httpapi.LocalModelsErrorCodeLOCALMODELDRIVERUPDATEREQUIRED:     "Update the NVIDIA driver on this Computer to run local models",
 	httpapi.LocalModelsErrorCodeLOCALMODELRUNTIMEDEPENDENCYMISSING: "This Computer is missing required system runtime libraries for local models",
 	httpapi.LocalModelsErrorCodeENGINEUPGRADEUNSUPPORTED:           "This Computer does not support in-place inference engine upgrades yet",
@@ -583,12 +586,17 @@ func (a *App) recordAgentRuntimeLocalModels(c *gin.Context) {
 // enums so a newer Computer Daemon or localmodels catalog never fails snapshot
 // ingestion with HTTP 400 while preserving structural and security checks.
 func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) {
-	if snapshot.Host != nil && snapshot.Host.ModelsDir != nil {
-		trimmed := clipLocalModelString(strings.TrimSpace(*snapshot.Host.ModelsDir), 4096)
-		if trimmed == "" {
-			snapshot.Host.ModelsDir = nil
-		} else {
-			snapshot.Host.ModelsDir = &trimmed
+	if snapshot.Host != nil {
+		if snapshot.Host.ModelsDir != nil {
+			trimmed := clipLocalModelString(strings.TrimSpace(*snapshot.Host.ModelsDir), 4096)
+			if trimmed == "" {
+				snapshot.Host.ModelsDir = nil
+			} else {
+				snapshot.Host.ModelsDir = &trimmed
+			}
+		}
+		for i := range snapshot.Host.Gpus {
+			snapshot.Host.Gpus[i].ComputeCapability = sanitizeLocalModelComputeCapability(snapshot.Host.Gpus[i].ComputeCapability)
 		}
 	}
 	if snapshot.Debug != nil && (!snapshot.Debug.Mode.Valid() || !snapshot.Debug.Source.Valid()) {
@@ -692,6 +700,8 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 				if reason.GpuVendor != nil && !reason.GpuVendor.Valid() {
 					reason.GpuVendor = nil
 				}
+				reason.DetectedComputeCapability = sanitizeLocalModelComputeCapability(reason.DetectedComputeCapability)
+				reason.RequiredComputeCapability = sanitizeLocalModelComputeCapability(reason.RequiredComputeCapability)
 			}
 		}
 		if model.Error != nil {
@@ -903,6 +913,17 @@ func sanitizeLocalModelEngineUpdate(raw *teamhubinternal.LocalModelEngineUpdate)
 		out.Error = &errCopy
 	}
 	return out
+}
+
+func sanitizeLocalModelComputeCapability(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*value)
+	if len(trimmed) == 0 || len(trimmed) > 16 || !localModelComputeCapabilityPattern.MatchString(trimmed) {
+		return nil
+	}
+	return &trimmed
 }
 
 func clipLocalModelString(text string, limit int) string {

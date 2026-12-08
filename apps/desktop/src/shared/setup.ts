@@ -7,6 +7,7 @@ import {
   NVIDIA_DRIVER_GUIDE_URL,
   type DesktopDriverInstallState,
   type DesktopNvidiaAppKind,
+  type NvidiaGpuFamilyKey,
 } from "@linger/service-kit/nvidia-driver";
 import type {
   SetupModelBaselineComparison,
@@ -17,6 +18,8 @@ import type {
   SetupModelQuantFidelity,
   SetupModelQuantMethod,
   SetupModelRecommendationReason,
+  SetupModelUnavailableCode,
+  SetupModelUnavailableReason,
 } from "@linger/local-installation/setup-models";
 import type {
   SetupChoice,
@@ -251,6 +254,9 @@ export interface SetupReason {
   readonly driverVersion?: string;
   // On gpu-unsupported: the detected non-supported GPU vendor class.
   readonly gpuVendor?: SetupGpuVendor;
+  // On gpu-architecture-unsupported: detected and minimum NVIDIA compute capability.
+  readonly detectedComputeCapability?: string;
+  readonly requiredComputeCapability?: string;
 }
 
 // The model sources step 2 of setup offers before anything is installed.
@@ -293,6 +299,7 @@ export interface SetupBackgroundModel {
 }
 
 export type {
+  NvidiaGpuFamilyKey,
   SetupModelBaselineComparison,
   SetupModelEngine,
   SetupModelEngineDisplayName,
@@ -301,6 +308,8 @@ export type {
   SetupModelQuantFidelity,
   SetupModelQuantMethod,
   SetupModelRecommendationReason,
+  SetupModelUnavailableCode,
+  SetupModelUnavailableReason,
 };
 
 // One model the picker offers, from the localmodels kit's own data: the
@@ -345,6 +354,7 @@ export interface SetupModelOption {
   // never fit this computer rather than not fitting the memory free now.
   readonly needsMemoryBytes?: number;
   readonly tooLarge?: true;
+  readonly unavailableReason?: SetupModelUnavailableReason;
   readonly recommended?: true;
   readonly role?: "smartest" | "fastest";
 }
@@ -644,6 +654,9 @@ export interface LingerSetupApi {
   readonly nvidiaDriverDownloadUrl: SetupExternalUrl;
   readonly nvidiaDriverGuideUrl: SetupExternalUrl;
   minDriverForCuda(requiredCuda: string | undefined): string | undefined;
+  gpuFamilyKeyForComputeCapability(
+    requiredComputeCapability: string | undefined,
+  ): NvidiaGpuFamilyKey | undefined;
   getState(): Promise<SetupState>;
   onState(callback: (state: SetupState) => void): () => void;
   run(command: SetupCommand): Promise<SetupState>;

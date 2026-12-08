@@ -740,6 +740,10 @@ export interface components {
        * @enum {string}
        */
       gpuVendor?: "amd" | "intel" | "none" | "unknown";
+      /** @description On gpu-architecture-unsupported, the highest NVIDIA CUDA compute capability detected on this Computer (for example 6.1 or 3.5). */
+      detectedComputeCapability?: string;
+      /** @description On gpu-architecture-unsupported, the minimum NVIDIA CUDA compute capability required for local models (for example 5.0 or 7.5). */
+      requiredComputeCapability?: string;
     };
     SetupLocalModelsEstimate: {
       downloadBytes: number | null;
@@ -777,6 +781,8 @@ export interface components {
           totalMemoryBytes: number;
           freeMemoryBytes: number;
           busy: boolean;
+          /** @description NVIDIA CUDA compute capability (for example 6.1 or 8.9) when detected. */
+          computeCapability?: string;
         }[];
       };
       choices: components["schemas"]["SetupChoice"][];

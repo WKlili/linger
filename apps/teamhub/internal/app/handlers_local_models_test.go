@@ -1168,4 +1168,71 @@ func TestActOnLocalComputerModelUpgradeEngineFlow(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("daemon_refusal_GPU_ARCH_UNSUPPORTED_maps_to_LOCAL_MODEL_GPU_ARCH_UNSUPPORTED", func(t *testing.T) {
+		mgr := &fakeLocalComputerManager{refusal: &roomagent.LocalModelActionRefusal{Code: "GPU_ARCH_UNSUPPORTED"}}
+		app := &App{
+			logger:                  slog.Default(),
+			localModelRuntimeReader: &fakeLocalModelRuntimeReader{computer: computer, record: record},
+			localModelAgents:        &fakeLocalModelAgentController{},
+			localComputers:          mgr,
+		}
+		rec := call(app, "actor_owner", "idle:Q4", `{"action":"upgrade_engine"}`)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"LOCAL_MODEL_GPU_ARCH_UNSUPPORTED"`) {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+func TestSanitizeLocalModelsSnapshotPreservesAndCleansGpuComputeCapability(t *testing.T) {
+	var snapshot teamhubinternal.LocalModelsSnapshot
+	if err := json.Unmarshal([]byte(storedLocalModelsSnapshotJSON), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	validCC := "6.1"
+	badCC := "sm_61"
+	reqCC := "7.5"
+	snapshot.Host = &teamhubinternal.LocalModelHost{
+		Platform: "windows", Arch: "x86_64", OsLabel: "Windows 11", EngineLabel: "CUDA",
+		RamTotalBytes: 32 << 30, DiskFreeBytes: 200 << 30,
+		Gpus: []teamhubinternal.LocalModelGpu{
+			{Name: "NVIDIA GeForce GTX 1080 Ti", TotalBytes: 11 << 30, ComputeCapability: &validCC},
+			{Name: "NVIDIA GeForce Invalid", TotalBytes: 8 << 30, ComputeCapability: &badCC},
+		},
+	}
+	snapshot.Models[3].Availability.Reason = &teamhubinternal.LocalModelAvailabilityReason{
+		Code:                      teamhubinternal.LocalModelAvailabilityGpuArchUnsupported,
+		DetectedComputeCapability: &validCC,
+		RequiredComputeCapability: &reqCC,
+	}
+	snapshot.Models[4].Availability = teamhubinternal.LocalModelAvailability{
+		Downloadable: false,
+		Reason: &teamhubinternal.LocalModelAvailabilityReason{
+			Code:                      teamhubinternal.LocalModelAvailabilityGpuArchUnsupported,
+			DetectedComputeCapability: &badCC,
+			RequiredComputeCapability: &reqCC,
+		},
+	}
+
+	sanitizeLocalModelsSnapshot(&snapshot)
+	if !validLocalModelsSnapshot(snapshot) {
+		t.Fatal("sanitized snapshot with GPU_ARCH_UNSUPPORTED was rejected")
+	}
+	if snapshot.Host.Gpus[0].ComputeCapability == nil || *snapshot.Host.Gpus[0].ComputeCapability != "6.1" {
+		t.Fatalf("gpu[0] compute capability = %+v, want 6.1", snapshot.Host.Gpus[0].ComputeCapability)
+	}
+	if snapshot.Host.Gpus[1].ComputeCapability != nil {
+		t.Fatalf("gpu[1] invalid compute capability should be cleared, got %q", *snapshot.Host.Gpus[1].ComputeCapability)
+	}
+	r3 := snapshot.Models[3].Availability.Reason
+	if r3 == nil || r3.Code != teamhubinternal.LocalModelAvailabilityGpuArchUnsupported ||
+		r3.DetectedComputeCapability == nil || *r3.DetectedComputeCapability != "6.1" ||
+		r3.RequiredComputeCapability == nil || *r3.RequiredComputeCapability != "7.5" {
+		t.Fatalf("model 3 reason = %+v", r3)
+	}
+	r4 := snapshot.Models[4].Availability.Reason
+	if r4 == nil || r4.DetectedComputeCapability != nil ||
+		r4.RequiredComputeCapability == nil || *r4.RequiredComputeCapability != "7.5" {
+		t.Fatalf("model 4 reason = %+v", r4)
+	}
 }

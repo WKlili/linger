@@ -873,3 +873,12 @@ func TestEngineUpgradeStagingProgressMonotonicAcrossMultiArchiveStageStart(t *te
 		t.Fatalf("expected staging progress >= 600, sawStaging=%v highWater=%d", sawStaging, highWater)
 	}
 }
+
+func TestBlockedReasonRefusalMapsGpuArchUnsupported(t *testing.T) {
+	if got := blockedReasonRefusal("gpu_arch_unsupported"); got == nil || got.Code != "GPU_ARCH_UNSUPPORTED" {
+		t.Fatalf("blockedReasonRefusal(gpu_arch_unsupported) = %+v, want GPU_ARCH_UNSUPPORTED", got)
+	}
+	if got := blockedReasonRefusal("cuda_driver_update_required"); got == nil || got.Code != "DRIVER_UPDATE_REQUIRED" {
+		t.Fatalf("blockedReasonRefusal(cuda_driver_update_required) = %+v, want DRIVER_UPDATE_REQUIRED", got)
+	}
+}

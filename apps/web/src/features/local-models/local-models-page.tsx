@@ -1456,6 +1456,11 @@ function Library({
     view.available && view.debug ? debugBannerCopy(view.debug, t) : undefined;
   const blockerCopy =
     view.available && blocker ? hostBlockerCopy(blocker, t) : undefined;
+  // A GPU this Computer can never run models on is a limit, not a fault to
+  // fix: its banner reads calm and points at BYOK instead of a repair action.
+  const blockerCalm =
+    blocker?.code === "GPU_UNSUPPORTED" ||
+    blocker?.code === "GPU_ARCH_UNSUPPORTED";
 
   function act(input: LocalModelActionInput) {
     setDialog(null);
@@ -1880,7 +1885,7 @@ function Library({
               aria-label={t(m.hostBlockerRegion)}
               className={cn(
                 "mt-5 flex flex-col items-start justify-between gap-3 rounded-2xl px-4 py-3.5 sm:flex-row sm:items-center",
-                blocker.code === "GPU_UNSUPPORTED"
+                blockerCalm
                   ? "bg-muted/50"
                   : "bg-[var(--app-status-warning-surface)]/75",
               )}
@@ -1889,24 +1894,16 @@ function Library({
                 <Icon
                   className={cn(
                     "mt-0.5 shrink-0",
-                    blocker.code === "GPU_UNSUPPORTED"
-                      ? "text-muted-foreground"
-                      : "text-app-warning",
+                    blockerCalm ? "text-muted-foreground" : "text-app-warning",
                   )}
-                  icon={
-                    blocker.code === "GPU_UNSUPPORTED"
-                      ? InformationCircleIcon
-                      : Alert02Icon
-                  }
+                  icon={blockerCalm ? InformationCircleIcon : Alert02Icon}
                   size={16}
                 />
                 <div className="min-w-0 flex-1">
                   <p
                     className={cn(
                       "text-sm font-medium",
-                      blocker.code === "GPU_UNSUPPORTED"
-                        ? "text-foreground"
-                        : "text-app-warning",
+                      blockerCalm ? "text-foreground" : "text-app-warning",
                     )}
                   >
                     {blockerCopy.title}
@@ -1916,7 +1913,7 @@ function Library({
                   </p>
                 </div>
               </div>
-              {blocker.code === "GPU_UNSUPPORTED" ? (
+              {blockerCalm ? (
                 onSwitchToByok && !readOnly ? (
                   <Button
                     className="shrink-0"

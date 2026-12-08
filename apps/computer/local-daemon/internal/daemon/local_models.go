@@ -147,6 +147,12 @@ const serviceFeatureLocalModelsForwardCompat = "local_models_forward_compat"
 // and ENGINE_UPGRADE_UNSUPPORTED / MODEL_BUSY refusal codes.
 const serviceFeatureLocalModelsEngineUpgrade = "local_models_engine_upgrade"
 
+// serviceFeatureLocalModelsGpuArch in runner.welcome's service_features says
+// the Agent Service accepts GPU_ARCH_UNSUPPORTED codes and NVIDIA compute
+// capability fields on LocalModelGpu and LocalModelAvailabilityReason. Older
+// services close the connection on unknown properties or enum values.
+const serviceFeatureLocalModelsGpuArch = "local_models_gpu_arch"
+
 const legacyLocalModelsSnapshotMaxItems = 256
 
 // serviceFeatureLocalModelLoadingStatus in runner.welcome's service_features
@@ -615,6 +621,9 @@ func (d *Daemon) PublishLocalModels(snapshot wire.LocalModelsSnapshot) {
 	if stream == nil {
 		return
 	}
+	if !d.localModelsGpuArch.Load() {
+		snapshot = downgradeLocalModelsGpuArch(snapshot)
+	}
 	if !d.localModelsDiagnostics.Load() {
 		snapshot = downgradeLocalModelsSnapshot(snapshot)
 	}
@@ -733,6 +742,9 @@ func (d *Daemon) handleLocalModelsCommand(ctx context.Context, stream transport.
 		}
 		if !d.localModelsEngineUpgrade.Load() {
 			wireRefusal = downgradeLocalModelActionRefusalEngineUpgrade(wireRefusal)
+		}
+		if !d.localModelsGpuArch.Load() {
+			wireRefusal = downgradeLocalModelActionRefusalGpuArch(wireRefusal)
 		}
 		route = protocol.EventCapabilityLocalModelsRefused
 		frame = wire.CapabilityLocalModelsRefused{
@@ -1072,6 +1084,61 @@ func stripLocalModelsEngineUpdate(snapshot wire.LocalModelsSnapshot) wire.LocalM
 	return snapshot
 }
 
+// downgradeLocalModelsGpuArch strips NVIDIA compute capability fields and
+// downgrades GPU_ARCH_UNSUPPORTED to UNAVAILABLE / PLATFORM_UNSUPPORTED when
+// talking to an Agent Service that did not announce
+// serviceFeatureLocalModelsGpuArch.
+func downgradeLocalModelsGpuArch(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
+	if snapshot.Host != nil && len(snapshot.Host.Gpus) > 0 {
+		host := *snapshot.Host
+		gpus := make([]wire.LocalModelGpu, len(host.Gpus))
+		for i, gpu := range host.Gpus {
+			gpu.ComputeCapability = ""
+			gpus[i] = gpu
+		}
+		host.Gpus = gpus
+		snapshot.Host = &host
+	}
+	if len(snapshot.Models) == 0 {
+		return snapshot
+	}
+	models := make([]wire.LocalModel, len(snapshot.Models))
+	for i, model := range snapshot.Models {
+		if reason := model.Availability.Reason; reason != nil {
+			if reason.Code == "GPU_ARCH_UNSUPPORTED" {
+				model.Availability.Reason = &wire.LocalModelAvailabilityReason{Code: "UNAVAILABLE"}
+			} else if reason.DetectedComputeCapability != "" || reason.RequiredComputeCapability != "" {
+				copied := *reason
+				copied.DetectedComputeCapability = ""
+				copied.RequiredComputeCapability = ""
+				model.Availability.Reason = &copied
+			}
+		}
+		if model.Error != nil && model.Error.Code == "GPU_ARCH_UNSUPPORTED" {
+			copied := *model.Error
+			copied.Code = "PLATFORM_UNSUPPORTED"
+			model.Error = &copied
+		}
+		if model.EngineUpdate != nil && model.EngineUpdate.Error != nil && model.EngineUpdate.Error.Code == "GPU_ARCH_UNSUPPORTED" {
+			copiedUpdate := *model.EngineUpdate
+			copiedErr := *copiedUpdate.Error
+			copiedErr.Code = "PLATFORM_UNSUPPORTED"
+			copiedUpdate.Error = &copiedErr
+			model.EngineUpdate = &copiedUpdate
+		}
+		models[i] = model
+	}
+	snapshot.Models = models
+	return snapshot
+}
+
+func downgradeLocalModelActionRefusalGpuArch(refusal wire.LocalModelActionRefusal) wire.LocalModelActionRefusal {
+	if refusal.Code == "GPU_ARCH_UNSUPPORTED" {
+		refusal.Code = "PLATFORM_UNSUPPORTED"
+	}
+	return refusal
+}
+
 func downgradeLocalModelActionRefusalEngineUpgrade(refusal wire.LocalModelActionRefusal) wire.LocalModelActionRefusal {
 	switch refusal.Code {
 	case localmodels.CodeEngineUpgradeUnsupported:
@@ -1092,7 +1159,7 @@ func stripLocalModelActionRefusalAdmissionV2(refusal wire.LocalModelActionRefusa
 
 func downgradeLocalModelActionRefusal(refusal wire.LocalModelActionRefusal) wire.LocalModelActionRefusal {
 	switch refusal.Code {
-	case "GPU_UNSUPPORTED", "DRIVER_UPDATE_REQUIRED", "RUNTIME_DEPENDENCY_MISSING":
+	case "GPU_UNSUPPORTED", "GPU_ARCH_UNSUPPORTED", "DRIVER_UPDATE_REQUIRED", "RUNTIME_DEPENDENCY_MISSING":
 		refusal.Code = "PLATFORM_UNSUPPORTED"
 	case "UNKNOWN_ERROR":
 		refusal.Code = "ENGINE_START_FAILED"
@@ -1102,7 +1169,7 @@ func downgradeLocalModelActionRefusal(refusal wire.LocalModelActionRefusal) wire
 
 func downgradeLocalModelErrorCode(code string) string {
 	switch code {
-	case "GPU_UNSUPPORTED", "DRIVER_UPDATE_REQUIRED", "RUNTIME_DEPENDENCY_MISSING":
+	case "GPU_UNSUPPORTED", "GPU_ARCH_UNSUPPORTED", "DRIVER_UPDATE_REQUIRED", "RUNTIME_DEPENDENCY_MISSING":
 		return "PLATFORM_UNSUPPORTED"
 	case "UNKNOWN_ERROR":
 		return "ENGINE_START_FAILED"

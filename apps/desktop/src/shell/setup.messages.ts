@@ -94,11 +94,28 @@ export const setupMessages = defineMessages("setup", {
   pickerTitleComputer: "Models for this computer",
   needsComputer: "Needs {size} GB of memory",
   needsFreeMemory: "Needs more free memory now",
+  needsGpuArchFamily: "Needs {family} (SM {required}+)",
+  needsGpuArchSm: "Needs SM {required}+",
+  needsGpuArch: "GPU architecture unsupported",
+  needsDriverUpdate: "Driver update needed",
+  needsGpuUnsupported: "GPU not supported",
+  needsDiskSpace: "Needs more disk space",
+  needsRuntimeLibrary: "Missing runtime library",
+  needsPlatformUnsupported: "Not for this computer",
+  gpuFamilyMaxwell: "GTX 900 / Maxwell series",
+  gpuFamilyPascal: "GTX 10 / Pascal series",
+  gpuFamilyVolta: "Volta / RTX 20 series",
+  gpuFamilyTuring: "RTX 20 series",
+  gpuFamilyAmpere: "RTX 30 series",
+  gpuFamilyAda: "RTX 40 series",
+  gpuFamilyBlackwell: "RTX 50 series",
   bestFit: "Best fit",
   fastest: "Fastest",
   checkingModel: "Checking it fits this computer…",
   modelNoMemory: "Needs {needed} of free memory.",
   modelNoDisk: "Needs {needed} of disk space; {free} is free.",
+  modelGpuArchUnsupported:
+    "This model's engine requires a newer NVIDIA GPU architecture. Pick a compatible model instead.",
   modelCantPlan: "This model can't be set up here. Pick another.",
   modelPortsInUse:
     "Some local ports that local models need are in use. Close the programs using them, then pick this model again.",
@@ -188,6 +205,16 @@ export const setupMessages = defineMessages("setup", {
     "Intel GPUs aren't supported for managed local models yet (NVIDIA GPU or Apple Silicon required). Use a model API key (including an existing local server) or Subscription instead.",
   reasonGpuUnsupported:
     "No supported GPU was detected for managed local models (NVIDIA GPU or Apple Silicon required). Use a model API key (including an existing local server) or Subscription instead.",
+  reasonGpuArchUnsupportedDetectedRequiredFamily:
+    "Your NVIDIA GPU (SM {detected}) is older than the minimum required for managed local models ({family}, SM {required}+). Updating drivers won't enable this GPU. Use a model API key (including an existing local server) or Subscription instead.",
+  reasonGpuArchUnsupportedDetectedRequired:
+    "Your NVIDIA GPU (SM {detected}) is older than the minimum required for managed local models (SM {required}+). Updating drivers won't enable this GPU. Use a model API key (including an existing local server) or Subscription instead.",
+  reasonGpuArchUnsupportedRequiredFamily:
+    "Managed local models require an NVIDIA {family} GPU (SM {required}+) or newer. Updating drivers won't enable older GPUs. Use a model API key (including an existing local server) or Subscription instead.",
+  reasonGpuArchUnsupportedRequired:
+    "Managed local models require an NVIDIA GPU with compute capability SM {required}+ or newer. Updating drivers won't enable older GPUs. Use a model API key (including an existing local server) or Subscription instead.",
+  reasonGpuArchUnsupported:
+    "Your NVIDIA GPU architecture isn't supported for managed local models. Updating drivers won't enable this GPU. Use a model API key (including an existing local server) or Subscription instead.",
   reasonPlanHeld: "Another app is using the memory it needs. Quit it.",
   reasonPlanUnavailable: "No local model fits this computer.",
   reasonHeld: "Not enough free memory. Close other apps.",

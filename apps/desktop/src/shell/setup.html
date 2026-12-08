@@ -5469,9 +5469,57 @@
         option.decodeTokS != null
           ? "~" + Math.round(option.decodeTokS) + " tok/s"
           : "–";
-      // What a model too large for this computer needs: memory as a
-      // computer is sold with it, of which a model may use three quarters.
+      const GPU_FAMILY_MESSAGE_KEYS = {
+        maxwell: "gpuFamilyMaxwell",
+        pascal: "gpuFamilyPascal",
+        volta: "gpuFamilyVolta",
+        turing: "gpuFamilyTuring",
+        ampere: "gpuFamilyAmpere",
+        ada: "gpuFamilyAda",
+        blackwell: "gpuFamilyBlackwell",
+      };
+      const gpuFamilyText = (requiredCC) => {
+        const key =
+          window.lingerSetup.gpuFamilyKeyForComputeCapability?.(requiredCC);
+        return key && GPU_FAMILY_MESSAGE_KEYS[key]
+          ? t(GPU_FAMILY_MESSAGE_KEYS[key])
+          : "";
+      };
+      // What a model that cannot run on this computer needs: non-memory
+      // availability reasons first, else memory as a computer is sold with it
+      // (of which a model may use three quarters).
       const needsText = (option, total) => {
+        const unavailable = option.unavailableReason;
+        if (unavailable && unavailable.code !== "MEMORY_INSUFFICIENT") {
+          switch (unavailable.code) {
+            case "GPU_ARCH_UNSUPPORTED": {
+              const required = unavailable.requiredComputeCapability;
+              const family = gpuFamilyText(required);
+              if (family && required) {
+                return t("needsGpuArchFamily", {
+                  family,
+                  required: String(required),
+                });
+              }
+              if (required) {
+                return t("needsGpuArchSm", { required: String(required) });
+              }
+              return t("needsGpuArch");
+            }
+            case "DRIVER_UPDATE_REQUIRED":
+              return t("needsDriverUpdate");
+            case "GPU_UNSUPPORTED":
+              return t("needsGpuUnsupported");
+            case "DISK_INSUFFICIENT":
+              return t("needsDiskSpace");
+            case "RUNTIME_DEPENDENCY_MISSING":
+              return t("needsRuntimeLibrary");
+            case "PLATFORM_UNSUPPORTED":
+              return t("needsPlatformUnsupported");
+            default:
+              return t("localNotAvailable");
+          }
+        }
         if (!option.tooLarge) return t("needsFreeMemory");
         const wanted = (option.needsMemoryBytes ?? option.memoryBytes) / 0.75;
         const size =
@@ -7811,6 +7859,36 @@
               : reason.gpuVendor === "intel"
                 ? t("reasonGpuUnsupportedIntel")
                 : t("reasonGpuUnsupported");
+          case "gpu-architecture-unsupported": {
+            const detected = reason.detectedComputeCapability;
+            const required = reason.requiredComputeCapability;
+            const family = gpuFamilyText(required);
+            if (detected && required && family) {
+              return t("reasonGpuArchUnsupportedDetectedRequiredFamily", {
+                detected: String(detected),
+                required: String(required),
+                family,
+              });
+            }
+            if (detected && required) {
+              return t("reasonGpuArchUnsupportedDetectedRequired", {
+                detected: String(detected),
+                required: String(required),
+              });
+            }
+            if (required && family) {
+              return t("reasonGpuArchUnsupportedRequiredFamily", {
+                required: String(required),
+                family,
+              });
+            }
+            if (required) {
+              return t("reasonGpuArchUnsupportedRequired", {
+                required: String(required),
+              });
+            }
+            return t("reasonGpuArchUnsupported");
+          }
           // Blocked now, it names another inference app holding a Mac's
           // memory.
           case "plan-unavailable": {
@@ -7898,11 +7976,13 @@
                 needed: size(priced.diskBytes ?? 0),
                 free: size(priced.diskFreeBytes ?? 0),
               })
-            : priced.code === "PORTS_IN_USE"
-              ? t("modelPortsInUse")
-              : priced.code === "PORT_PROBE_FAILED"
-                ? t("modelPortCheckFailed")
-                : t("modelCantPlan");
+            : priced.code === "GPU_ARCH_UNSUPPORTED"
+              ? t("modelGpuArchUnsupported")
+              : priced.code === "PORTS_IN_USE"
+                ? t("modelPortsInUse")
+                : priced.code === "PORT_PROBE_FAILED"
+                  ? t("modelPortCheckFailed")
+                  : t("modelCantPlan");
       // localmodels 0.1.0.dev105+ already appends " · <engine>" to a
       // non-llama.cpp name. Drop it when this page also draws the engine chip
       // or names the engine beside the model.
@@ -8061,13 +8141,16 @@
               : option && !effectiveFits
                 ? [
                     "err",
-                    (option.needsMemoryBytes ?? option.memoryBytes)
-                      ? t("modelNoMemory", {
-                          needed: size(
-                            option.needsMemoryBytes ?? option.memoryBytes,
-                          ),
-                        })
-                      : t("needsFreeMemory"),
+                    option.unavailableReason &&
+                    option.unavailableReason.code !== "MEMORY_INSUFFICIENT"
+                      ? needsText(option, models.totalMemoryBytes)
+                      : (option.needsMemoryBytes ?? option.memoryBytes)
+                        ? t("modelNoMemory", {
+                            needed: size(
+                              option.needsMemoryBytes ?? option.memoryBytes,
+                            ),
+                          })
+                        : t("needsFreeMemory"),
                   ]
                 : ["err", ""];
         why.dataset.tone = whyLine[0];

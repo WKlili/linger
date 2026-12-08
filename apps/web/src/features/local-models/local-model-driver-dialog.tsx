@@ -10,6 +10,7 @@ import {
   classifyWindowsNvidiaGpu,
   linuxNvidiaDriverCommand,
   minNvidiaDriverForCuda,
+  selectPreferredWindowsDriverGpu,
   type DesktopDriverInstallState,
   type LinuxNvidiaDistro,
 } from "@linger/service-kit/nvidia-driver";
@@ -61,6 +62,22 @@ function installFailureMessage(code: string) {
   }
 }
 
+function selectDriverDialogGpuName(
+  host: LocalModelsView["computer"]["host"] | undefined,
+  model: LocalModel | undefined,
+): string | undefined {
+  const gpus = host?.gpus;
+  if (!gpus?.length) return undefined;
+  if (model?.pool?.startsWith("gpu:")) {
+    const idx = Number.parseInt(model.pool.slice(4), 10);
+    const matched = Number.isInteger(idx)
+      ? gpus.find((gpu) => gpu.index === idx)
+      : undefined;
+    if (matched) return matched.name;
+  }
+  return selectPreferredWindowsDriverGpu(gpus)?.name;
+}
+
 function isDirectInstallBusy(state: DesktopDriverInstallState): boolean {
   return (
     state.phase === "downloading" ||
@@ -98,7 +115,7 @@ export function UpdateDriverDialog({
   const t = useT();
   const host = view.computer.host;
   const platform = host?.platform ?? "windows";
-  const gpuName = host?.gpus[0]?.name;
+  const gpuName = selectDriverDialogGpuName(host, model);
   const requiredDriver = minNvidiaDriverForCuda(reason.required_cuda);
   const desktopBridge = useDesktopDriverUpdate(isLocalDesktop);
   const nvidiaApp = desktopBridge?.capabilities?.nvidiaApp ?? "none";

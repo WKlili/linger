@@ -4,6 +4,7 @@ import {
   MAX_LOCAL_MODEL_ID_LENGTH,
   isLocalModelId,
 } from "@linger/service-kit/local-model-id";
+import { normalizeComputeCapability } from "@linger/service-kit/nvidia-driver";
 import {
   parseSetupInspect,
   runDaemonSetup,
@@ -65,6 +66,23 @@ export type SetupModelRecommendationReason =
   | "long_context"
   | "best_quality_for_hardware"
   | "prefix_cache";
+
+export type SetupModelUnavailableCode =
+  | "MEMORY_INSUFFICIENT"
+  | "DISK_INSUFFICIENT"
+  | "PLATFORM_UNSUPPORTED"
+  | "GPU_UNSUPPORTED"
+  | "GPU_ARCH_UNSUPPORTED"
+  | "DRIVER_UPDATE_REQUIRED"
+  | "RUNTIME_DEPENDENCY_MISSING"
+  | "UNAVAILABLE";
+
+export interface SetupModelUnavailableReason {
+  readonly code: SetupModelUnavailableCode;
+  readonly detectedComputeCapability?: string;
+  readonly requiredComputeCapability?: string;
+  readonly requiredCuda?: string;
+}
 
 export interface SetupModelBaselineComparison {
   readonly referenceQuant: string;
@@ -138,8 +156,10 @@ export interface SetupModelOption {
   fits: boolean;
   /** For a model that does not fit: the memory it needs. */
   needsMemoryBytes?: number;
-  /** Whether it can never fit this computer, rather than not fitting now. */
+  /** Whether it can never fit this computer's memory, rather than not fitting now. */
   tooLarge?: boolean;
+  /** Why a model cannot be downloaded/run here, when availability reports a structured reason. */
+  unavailableReason?: SetupModelUnavailableReason;
   recommended?: boolean;
   role?: "smartest" | "fastest";
 }
@@ -220,6 +240,57 @@ export const SETUP_RECOMMENDATION_REASONS: ReadonlySet<SetupModelRecommendationR
     "best_quality_for_hardware",
     "prefix_cache",
   ]);
+export const SETUP_MODEL_UNAVAILABLE_CODES: ReadonlySet<SetupModelUnavailableCode> =
+  new Set([
+    "MEMORY_INSUFFICIENT",
+    "DISK_INSUFFICIENT",
+    "PLATFORM_UNSUPPORTED",
+    "GPU_UNSUPPORTED",
+    "GPU_ARCH_UNSUPPORTED",
+    "DRIVER_UPDATE_REQUIRED",
+    "RUNTIME_DEPENDENCY_MISSING",
+    "UNAVAILABLE",
+  ]);
+
+const CUDA_VERSION_PATTERN = /^\d+(?:\.\d+){0,2}$/;
+
+function buildUnavailableReason(
+  rawCode: unknown,
+  detectedCC: unknown,
+  requiredCC: unknown,
+  requiredCuda: unknown,
+): SetupModelUnavailableReason | undefined {
+  const codeText = text(rawCode, 64);
+  if (!codeText) return undefined;
+  const code = SETUP_MODEL_UNAVAILABLE_CODES.has(
+    codeText as SetupModelUnavailableCode,
+  )
+    ? (codeText as SetupModelUnavailableCode)
+    : "UNAVAILABLE";
+  const detected = normalizeComputeCapability(detectedCC);
+  const required = normalizeComputeCapability(requiredCC);
+  const cuda = text(requiredCuda, 32);
+  return {
+    code,
+    ...(detected ? { detectedComputeCapability: detected } : {}),
+    ...(required ? { requiredComputeCapability: required } : {}),
+    ...(cuda && CUDA_VERSION_PATTERN.test(cuda) ? { requiredCuda: cuda } : {}),
+  };
+}
+
+/** Validates a camelCase `SetupModelUnavailableReason` across desktop IPC. */
+export function sanitizeSetupModelUnavailableReason(
+  value: unknown,
+): SetupModelUnavailableReason | undefined {
+  const row = record(value);
+  if (!row) return undefined;
+  return buildUnavailableReason(
+    row.code,
+    row.detectedComputeCapability,
+    row.requiredComputeCapability,
+    row.requiredCuda,
+  );
+}
 
 export function parseSetupModelEnum<T extends string>(
   value: unknown,
@@ -382,14 +453,37 @@ export function setupModelsFromDocuments(
     const availability = record(model.availability);
     const reason = record(availability?.reason);
     const loaded = model.state === "loaded";
-    const tooLarge =
-      !loaded && (model.fit === "none" || availability?.downloadable === false);
-    const fits = loaded || (!tooLarge && model.fits_now !== false);
-    const needs = byteCount(reason?.need_bytes)
-      ? reason.need_bytes
-      : byteCount(model.minimum_memory_bytes)
-        ? model.minimum_memory_bytes
+    const unavailableReason =
+      !loaded && availability?.downloadable === false
+        ? buildUnavailableReason(
+            reason?.code,
+            reason?.detected_compute_capability,
+            reason?.required_compute_capability,
+            reason?.required_cuda,
+          )
         : undefined;
+    const nonMemoryUnavailable =
+      unavailableReason !== undefined &&
+      unavailableReason.code !== "MEMORY_INSUFFICIENT";
+    const tooLarge =
+      !loaded &&
+      !nonMemoryUnavailable &&
+      (model.fit === "none" ||
+        unavailableReason?.code === "MEMORY_INSUFFICIENT" ||
+        (availability?.downloadable === false &&
+          unavailableReason === undefined));
+    const fits =
+      loaded ||
+      (!tooLarge &&
+        availability?.downloadable !== false &&
+        model.fits_now !== false);
+    const needs = !nonMemoryUnavailable
+      ? byteCount(reason?.need_bytes)
+        ? reason.need_bytes
+        : byteCount(model.minimum_memory_bytes)
+          ? model.minimum_memory_bytes
+          : undefined
+      : undefined;
     const memoryBytes = byteCount(model.memory_bytes)
       ? model.memory_bytes
       : (needs ?? 0);
@@ -499,6 +593,7 @@ export function setupModelsFromDocuments(
       fits,
       ...(!fits && needs !== undefined ? { needsMemoryBytes: needs } : {}),
       ...(tooLarge ? { tooLarge: true } : {}),
+      ...(unavailableReason ? { unavailableReason } : {}),
       ...(model.recommended === true ? { recommended: true } : {}),
       ...(role ? { role } : {}),
     });

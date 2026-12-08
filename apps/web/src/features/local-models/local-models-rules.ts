@@ -1,4 +1,8 @@
 import { isInkling2MiniModelId } from "@linger/service-kit/featured-models";
+import {
+  compareComputeCapability,
+  normalizeComputeCapability,
+} from "@linger/service-kit/nvidia-driver";
 
 import type { Translate } from "@/i18n/language";
 
@@ -39,10 +43,10 @@ export interface ModelEntry extends LocalModelView {
 
 /** Whether the Computer reports a memory/VRAM fit shortfall on this model. */
 export function hasMemoryFitShortfall(model: LocalModel): boolean {
-  return (
-    model.fit === "none" ||
-    model.availability.reason?.code === "MEMORY_INSUFFICIENT"
-  );
+  const code = model.availability.reason?.code;
+  if (code === "MEMORY_INSUFFICIENT") return true;
+  if (code !== undefined) return false;
+  return model.fit === "none";
 }
 
 /**
@@ -73,6 +77,7 @@ export type BlockedReason = "disk" | "too_large" | "unsupported";
 // The Computer cannot run these whatever their size, and says why.
 const unsupportedReasons: ReadonlySet<string> = new Set([
   "PLATFORM_UNSUPPORTED",
+  "GPU_ARCH_UNSUPPORTED",
   "GPU_UNSUPPORTED",
   "DRIVER_UPDATE_REQUIRED",
   "RUNTIME_DEPENDENCY_MISSING",
@@ -246,6 +251,10 @@ function compareGroupVariants(
     ) {
       return compareSuitabilityRank(a.model, b.model);
     }
+    const hardwareDiff =
+      Number(isHardwareUnsupportedReason(a.model)) -
+      Number(isHardwareUnsupportedReason(b.model));
+    if (hardwareDiff !== 0) return hardwareDiff;
     const shortfallDiff =
       memoryShortfallBytes(a.model) - memoryShortfallBytes(b.model);
     if (shortfallDiff !== 0) return shortfallDiff;
@@ -282,6 +291,15 @@ function isActionableUnavailableReason(model: LocalModel): boolean {
   const code = model.availability.reason?.code;
   return (
     code === "DRIVER_UPDATE_REQUIRED" || code === "RUNTIME_DEPENDENCY_MISSING"
+  );
+}
+
+function isHardwareUnsupportedReason(model: LocalModel): boolean {
+  const code = model.availability.reason?.code;
+  return (
+    code === "GPU_ARCH_UNSUPPORTED" ||
+    code === "GPU_UNSUPPORTED" ||
+    code === "PLATFORM_UNSUPPORTED"
   );
 }
 
@@ -679,19 +697,22 @@ export type HostBlockerReason = NonNullable<
   code:
     | "DRIVER_UPDATE_REQUIRED"
     | "RUNTIME_DEPENDENCY_MISSING"
+    | "GPU_ARCH_UNSUPPORTED"
     | "GPU_UNSUPPORTED";
 };
 
 const hostBlockerPriority = [
   "DRIVER_UPDATE_REQUIRED",
   "RUNTIME_DEPENDENCY_MISSING",
+  "GPU_ARCH_UNSUPPORTED",
   "GPU_UNSUPPORTED",
 ] as const;
 
 /**
  * Host-wide blocker explaining why no local model can be downloaded on this
- * Computer right now (outdated NVIDIA driver, missing runtime library, or
- * unsupported GPU). Null once any model is downloadable or active.
+ * Computer right now (outdated NVIDIA driver, missing runtime library,
+ * unsupported GPU architecture, or unsupported GPU). Null once any model is
+ * downloadable or active.
  */
 export function hostBlocker(view: LocalModelsView): HostBlockerReason | null {
   if (!view.available || !view.models.length) return null;
@@ -706,6 +727,52 @@ export function hostBlocker(view: LocalModelsView): HostBlockerReason | null {
   });
   if (hasDownloadableOrActive) return null;
   for (const code of hostBlockerPriority) {
+    if (code === "GPU_ARCH_UNSUPPORTED") {
+      // Only raise a host-wide architecture blocker when every catalog model
+      // is unavailable for architecture/platform reasons; otherwise an older
+      // GPU such as GTX 1080 Ti with standby, download-only, or memory-blocked
+      // llama.cpp builds would falsely claim the whole host fails SM 7.5+.
+      let sawGpuArch = false;
+      let detected: string | undefined;
+      let minRequired: string | undefined;
+      let allArchOrPlatformBlocked = true;
+      for (const { model } of view.models) {
+        const status = modelStatus(model);
+        const reason = model.availability.reason;
+        if (
+          status !== "unavailable" ||
+          (reason?.code !== "GPU_ARCH_UNSUPPORTED" &&
+            reason?.code !== "PLATFORM_UNSUPPORTED")
+        ) {
+          allArchOrPlatformBlocked = false;
+          break;
+        }
+        if (reason.code !== "GPU_ARCH_UNSUPPORTED") continue;
+        sawGpuArch = true;
+        const rowDetected = normalizeComputeCapability(
+          reason.detected_compute_capability,
+        );
+        const rowRequired = normalizeComputeCapability(
+          reason.required_compute_capability,
+        );
+        if (!detected && rowDetected) {
+          detected = rowDetected;
+        }
+        if (
+          rowRequired &&
+          (!minRequired ||
+            compareComputeCapability(rowRequired, minRequired) < 0)
+        ) {
+          minRequired = rowRequired;
+        }
+      }
+      if (!allArchOrPlatformBlocked || !sawGpuArch) continue;
+      return {
+        code: "GPU_ARCH_UNSUPPORTED",
+        ...(detected ? { detected_compute_capability: detected } : {}),
+        ...(minRequired ? { required_compute_capability: minRequired } : {}),
+      };
+    }
     const match = view.models.find(
       ({ model }) => model.availability.reason?.code === code,
     )?.model.availability.reason;

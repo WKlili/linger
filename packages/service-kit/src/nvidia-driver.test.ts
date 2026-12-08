@@ -5,10 +5,14 @@ import {
   NVIDIA_DRIVER_GUIDE_URL,
   NVIDIA_SMI_VERIFY_COMMAND,
   classifyWindowsNvidiaGpu,
+  compareComputeCapability,
   compareDriverVersions,
   isAllowedNvidiaDownloadUrl,
   linuxNvidiaDriverCommand,
   minNvidiaDriverForCuda,
+  normalizeComputeCapability,
+  nvidiaGpuFamilyKeyForComputeCapability,
+  selectPreferredWindowsDriverGpu,
 } from "./nvidia-driver.js";
 
 describe("nvidia-driver helpers", () => {
@@ -108,5 +112,49 @@ describe("nvidia-driver helpers", () => {
     expect(compareDriverVersions("580.00", "580")).toBe(0);
     expect(compareDriverVersions("572.83", "580")).toBeLessThan(0);
     expect(compareDriverVersions("580.12", "580.2")).toBeGreaterThan(0);
+  });
+
+  it("prefers direct-install GeForce RTX GPUs over legacy cards when selecting a Windows driver target", () => {
+    expect(
+      selectPreferredWindowsDriverGpu([
+        { index: 0, name: "NVIDIA GeForce GTX 1060" },
+        { index: 1, name: "NVIDIA GeForce RTX 4090" },
+      ]),
+    ).toEqual({ index: 1, name: "NVIDIA GeForce RTX 4090" });
+    expect(
+      selectPreferredWindowsDriverGpu([
+        { index: 0, name: "NVIDIA GeForce GTX 1060" },
+        { index: 1, name: "NVIDIA RTX 6000 Ada Generation" },
+      ]),
+    ).toEqual({ index: 0, name: "NVIDIA GeForce GTX 1060" });
+    expect(selectPreferredWindowsDriverGpu([])).toBeUndefined();
+    expect(selectPreferredWindowsDriverGpu(undefined)).toBeUndefined();
+  });
+
+  it("normalizes and compares CUDA compute capability strings", () => {
+    expect(normalizeComputeCapability("6.1")).toBe("6.1");
+    expect(normalizeComputeCapability(" 12.0 ")).toBe("12.0");
+    expect(normalizeComputeCapability("sm_75")).toBeUndefined();
+    expect(normalizeComputeCapability("7")).toBeUndefined();
+    expect(normalizeComputeCapability("7.5.1")).toBeUndefined();
+    expect(normalizeComputeCapability("1234567890.1234567")).toBeUndefined();
+    expect(normalizeComputeCapability(undefined)).toBeUndefined();
+
+    expect(compareComputeCapability("5.0", "7.5")).toBeLessThan(0);
+    expect(compareComputeCapability("7.5", "7.5")).toBe(0);
+    expect(compareComputeCapability("7.5", "7.0")).toBeGreaterThan(0);
+    expect(compareComputeCapability("12.0", "8.9")).toBeGreaterThan(0);
+  });
+
+  it("maps known compute capabilities to NVIDIA GPU family keys", () => {
+    expect(nvidiaGpuFamilyKeyForComputeCapability("5.0")).toBe("maxwell");
+    expect(nvidiaGpuFamilyKeyForComputeCapability("6.1")).toBe("pascal");
+    expect(nvidiaGpuFamilyKeyForComputeCapability("7.0")).toBe("volta");
+    expect(nvidiaGpuFamilyKeyForComputeCapability("7.5")).toBe("turing");
+    expect(nvidiaGpuFamilyKeyForComputeCapability("8.0")).toBe("ampere");
+    expect(nvidiaGpuFamilyKeyForComputeCapability("8.9")).toBe("ada");
+    expect(nvidiaGpuFamilyKeyForComputeCapability("12.0")).toBe("blackwell");
+    expect(nvidiaGpuFamilyKeyForComputeCapability("13.0")).toBeUndefined();
+    expect(nvidiaGpuFamilyKeyForComputeCapability(undefined)).toBeUndefined();
   });
 });

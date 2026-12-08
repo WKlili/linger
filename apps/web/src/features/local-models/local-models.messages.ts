@@ -261,6 +261,8 @@ export const localModelsMessages = defineMessages("localModels", {
   refusalPlatformUnsupported: "This model doesn't run on this computer.",
   refusalGpuUnsupported:
     "This computer doesn't have a supported GPU for local models.",
+  refusalGpuArchUnsupported:
+    "This computer's NVIDIA GPU architecture isn't supported by this model's engine.",
   refusalDriverUpdateRequired:
     "Update the NVIDIA driver on this computer before downloading or starting local models.",
   refusalRuntimeDependencyMissing:
@@ -287,6 +289,8 @@ export const localModelsMessages = defineMessages("localModels", {
     "It started, but Agents couldn't be given access to it.",
   errorGpuUnsupported:
     "This computer doesn't have a supported GPU for local models.",
+  errorGpuArchUnsupported:
+    "This computer's NVIDIA GPU architecture isn't supported by this model's engine.",
   errorHealthCheckFailed: "The model started but didn't answer.",
   errorInvalidState: "The model was busy with another step.",
   errorJobRunning: "Another step was still running.",
@@ -356,6 +360,33 @@ export const localModelsMessages = defineMessages("localModels", {
     "Intel GPUs aren't supported for local models yet. Local models require an NVIDIA GPU or Apple Silicon Mac; use BYOK on this computer instead.",
   unavailableGpuNone:
     "No supported GPU was detected on this computer. Local models require an NVIDIA GPU or Apple Silicon Mac; use BYOK instead.",
+  gpuFamilyMaxwell: "GTX 900 / Maxwell series",
+  gpuFamilyPascal: "GTX 10 / Pascal series",
+  gpuFamilyVolta: "Volta / RTX 20 series",
+  gpuFamilyTuring: "RTX 20 series",
+  gpuFamilyAmpere: "RTX 30 series",
+  gpuFamilyAda: "RTX 40 series",
+  gpuFamilyBlackwell: "RTX 50 series",
+  unavailableGpuArchEngineDetectedRequiredFamily:
+    "{engine} requires an NVIDIA {family} GPU (SM {required}+) or newer. Your GPU supports SM {detected}.",
+  unavailableGpuArchEngineDetectedRequired:
+    "{engine} requires an NVIDIA GPU with compute capability SM {required}+ or newer. Your GPU supports SM {detected}.",
+  unavailableGpuArchEngineRequiredFamily:
+    "{engine} requires an NVIDIA {family} GPU (SM {required}+) or newer.",
+  unavailableGpuArchEngineRequired:
+    "{engine} requires an NVIDIA GPU with compute capability SM {required}+ or newer.",
+  unavailableGpuArchEngineGeneric:
+    "{engine} isn't supported on this computer's NVIDIA GPU architecture.",
+  unavailableGpuArchDetectedRequiredFamily:
+    "This model requires an NVIDIA {family} GPU (SM {required}+) or newer. Your GPU supports SM {detected}.",
+  unavailableGpuArchDetectedRequired:
+    "This model requires an NVIDIA GPU with compute capability SM {required}+ or newer. Your GPU supports SM {detected}.",
+  unavailableGpuArchRequiredFamily:
+    "This model requires an NVIDIA {family} GPU (SM {required}+) or newer.",
+  unavailableGpuArchRequired:
+    "This model requires an NVIDIA GPU with compute capability SM {required}+ or newer.",
+  unavailableGpuArchGeneric:
+    "This computer's NVIDIA GPU architecture isn't supported for this model.",
   unavailableDriverUpdateVersions:
     "Update your NVIDIA driver: the current driver supports CUDA {detected}, but local models require CUDA {required} or newer.",
   unavailableDriverUpdateVersionsDriver:
@@ -462,6 +493,17 @@ export const localModelsMessages = defineMessages("localModels", {
   hostBlockerGpuIntelBody:
     "This computer has an Intel GPU, which isn't supported for local models yet.",
   hostBlockerGpuNoneBody: "No supported GPU was found on this computer.",
+  hostBlockerGpuArchTitle: "GPU architecture isn't supported for local models",
+  hostBlockerGpuArchDetectedRequiredFamilyBody:
+    "Your NVIDIA GPU (SM {detected}) is older than the minimum required for local models ({family}, SM {required}+). Updating drivers won't enable this GPU.",
+  hostBlockerGpuArchDetectedRequiredBody:
+    "Your NVIDIA GPU (SM {detected}) is older than the minimum required for local models (SM {required}+). Updating drivers won't enable this GPU.",
+  hostBlockerGpuArchRequiredFamilyBody:
+    "Local models require an NVIDIA {family} GPU (SM {required}+) or newer. Updating drivers won't enable older GPUs.",
+  hostBlockerGpuArchRequiredBody:
+    "Local models require an NVIDIA GPU with compute capability SM {required}+ or newer. Updating drivers won't enable older GPUs.",
+  hostBlockerGpuArchGenericBody:
+    "This computer's NVIDIA GPU architecture is too old for managed local models. Updating drivers won't enable this GPU.",
   switchToByok: "Switch to BYOK",
   hostBlockerDriverTitle: "Update the NVIDIA driver to use local models",
   hostBlockerDriverBody:
@@ -635,6 +677,10 @@ export const localModelsMessages = defineMessages("localModels", {
     "The newer engine requires an updated NVIDIA graphics driver on this computer.",
   engineUpgradeBlockedPlatform:
     "This engine update isn't supported on this computer's platform.",
+  engineUpgradeBlockedGpuArch:
+    "Engine {version} requires a newer NVIDIA GPU architecture than this computer has.",
+  engineUpgradeBlockedGpuArchGeneric:
+    "The newer engine requires a newer NVIDIA GPU architecture than this computer has.",
   engineUpgradeBlockedGlibc:
     "This computer's system C library (glibc) is too old for the new engine.",
   engineUpgradeBlockedHostLibrary:
