@@ -119,16 +119,18 @@ export function localPiModelTooltip(model: LocalModel, t: Translate): string {
 
 export interface ResolvedAgentModelDisplay {
   readonly engineBadge?: LocalModelEngineBadge;
+  readonly isCustom?: boolean;
   readonly label?: string;
   readonly localModel?: LocalModel;
   readonly tooltip?: string;
 }
 
 /**
- * Resolves the human-readable model label, optional local engine badge, and
- * full runtime hover tooltip for an Agent's current runtime. Prefers clean
- * `display_name` when present so narrow triggers do not clip mid-quant while
- * keeping quantization, engine, context window, and load state in the tooltip.
+ * Resolves the human-readable model label, optional local engine badge,
+ * custom-origin flag, and full runtime hover tooltip for an Agent's current
+ * runtime. Prefers clean `display_name` when present so narrow triggers do not
+ * clip mid-quant while keeping quantization, engine, and context window in the
+ * tooltip.
  */
 export function useResolvedAgentModelDisplay(
   client: TeamHubClient,
@@ -198,7 +200,13 @@ export function useResolvedAgentModelDisplay(
       ? stripEngineSuffix(rawLabel, localModel ?? engineBadge.engine)
       : rawLabel;
   const tooltip = localModel ? localPiModelTooltip(localModel, t) : undefined;
-  return { engineBadge, label, localModel, tooltip };
+  return {
+    engineBadge,
+    isCustom: localModel?.origin === "custom",
+    label,
+    localModel,
+    tooltip,
+  };
 }
 
 /**

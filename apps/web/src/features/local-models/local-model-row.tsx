@@ -16,6 +16,7 @@ import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import { customModelsMessages as cm } from "./custom-models.messages";
 import {
   type AssignableLocalModelAgent,
   usedByAgentNames,
@@ -283,6 +284,12 @@ export function ModelRow({
         ? "downloading"
         : entry.status;
   const stopped = status === "failed" && downloadStopped(model);
+  const customTesting =
+    model.origin === "custom" && model.verification?.status === "running";
+  const customVerificationFailed =
+    status === "idle" &&
+    model.origin === "custom" &&
+    model.verification?.status === "failed";
   const standbyNoRoom = status === "idle" && isStandbyNoRoomModel(model);
   const availabilityKind =
     status === "available"
@@ -299,28 +306,38 @@ export function ModelRow({
       .length > 0;
   // A stopped model the Agents use resumes; one no Agent uses, or one short
   // of memory (which may never have run), starts, as its info icon says.
-  const resumable = status === "idle" && agentsUse && !standbyNoRoom;
+  const resumable =
+    status === "idle" &&
+    agentsUse &&
+    !standbyNoRoom &&
+    !customVerificationFailed;
   const tag = ending
     ? {
         dot: statusTags[status].dot,
         label: stopped && requested === "cancel" ? m.endingDiscard : ending,
         working: true,
       }
-    : stopped
-      ? { ...statusTags.failed, label: m.statusDownloadFailed }
-      : standbyNoRoom
-        ? { dot: "bg-app-warning", label: m.statusNotEnoughMemory }
-        : status === "unavailable"
-          ? { label: blockedLabels[blockedReason(model)] }
-          : status === "idle"
-            ? {
-                dot: "bg-muted-foreground/60",
-                // Only a model the Agents use starts again on its own.
-                label: agentsUse ? m.statusStoppedAutoStart : m.statusStopped,
-              }
-            : status === "available"
-              ? undefined
-              : statusTags[status];
+    : customTesting
+      ? { dot: "bg-app-info", label: cm.statusTesting, working: true }
+      : stopped
+        ? { ...statusTags.failed, label: m.statusDownloadFailed }
+        : customVerificationFailed
+          ? { dot: "bg-app-danger", label: cm.statusTestFailed }
+          : standbyNoRoom
+            ? { dot: "bg-app-warning", label: m.statusNotEnoughMemory }
+            : status === "unavailable"
+              ? { label: blockedLabels[blockedReason(model)] }
+              : status === "idle"
+                ? {
+                    dot: "bg-muted-foreground/60",
+                    // Only a model the Agents use starts again on its own.
+                    label: agentsUse
+                      ? m.statusStoppedAutoStart
+                      : m.statusStopped,
+                  }
+                : status === "available"
+                  ? undefined
+                  : statusTags[status];
   const progress = downloadPercent(steadyModel);
   // One Recommended pill: the catalog's pick before download, and the best
   // fit for this computer once it is installed. The status line says the rest.
@@ -331,6 +348,7 @@ export function ModelRow({
   const featured =
     isInkling2MiniModelId(model.id) || model.group_id === "inkling-2-mini";
   const showFeaturedPill = featured && !inSpotlight;
+  const showCustomPill = model.origin === "custom";
   const displayName = modelBaseName(model);
   // Short of disk space is temporary, so only models this computer can never
   // run are dimmed.
@@ -340,54 +358,63 @@ export function ModelRow({
   const damagedFiles =
     status === "failed" &&
     (model.error?.code === "CHECKSUM_MISMATCH" ||
+      model.error?.code === "CORRUPT_WEIGHTS" ||
       model.error?.code === "MODEL_FILES_MISSING" ||
       model.error?.code === "INVALID_STATE");
 
   // The button's word, what it does, the action it asks for, and its name
   // with the model for assistive technology.
-  const action = (
-    {
-      available: [
-        m.actionDownload,
-        handlers.onDownload,
-        "download",
-        m.downloadModel,
-      ],
-      downloading: [
-        commonMessages.cancel,
-        handlers.onCancel,
-        "cancel",
-        m.cancelModel,
-      ],
-      failed: stopped
-        ? ([
-            commonMessages.retry,
+  const action = customTesting
+    ? null
+    : (
+        {
+          available: [
+            m.actionDownload,
             handlers.onDownload,
             "download",
-            m.resumeDownloadModel,
-          ] as const)
-        : damagedFiles
-          ? ([
-              commonMessages.remove,
-              handlers.onRemove,
-              "remove",
-              m.removeModel,
-            ] as const)
-          : ([
-              commonMessages.retry,
-              handlers.onLoad,
-              "load",
-              m.retryModel,
-            ] as const),
-      idle: resumable
-        ? ([m.actionResume, handlers.onLoad, "load", m.resumeModel] as const)
-        : ([m.actionLoad, handlers.onLoad, "load", m.loadModel] as const),
-      loaded: [m.actionUnload, handlers.onUnload, "unload", m.unloadModel],
-      loading: null,
-      unavailable: null,
-    } as const
-  )[status];
+            m.downloadModel,
+          ],
+          downloading: [
+            commonMessages.cancel,
+            handlers.onCancel,
+            "cancel",
+            m.cancelModel,
+          ],
+          failed: stopped
+            ? ([
+                commonMessages.retry,
+                handlers.onDownload,
+                "download",
+                m.resumeDownloadModel,
+              ] as const)
+            : damagedFiles
+              ? ([
+                  commonMessages.remove,
+                  handlers.onRemove,
+                  "remove",
+                  m.removeModel,
+                ] as const)
+              : ([
+                  commonMessages.retry,
+                  handlers.onLoad,
+                  "load",
+                  m.retryModel,
+                ] as const),
+          idle: resumable
+            ? ([
+                m.actionResume,
+                handlers.onLoad,
+                "load",
+                m.resumeModel,
+              ] as const)
+            : ([m.actionLoad, handlers.onLoad, "load", m.loadModel] as const),
+          loaded: [m.actionUnload, handlers.onUnload, "unload", m.unloadModel],
+          loading: null,
+          unavailable: null,
+        } as const
+      )[status];
   const showsSwitchButton =
+    !customTesting &&
     !selectedForAgents &&
     (status === "loaded" || status === "idle") &&
     Boolean(handlers.onUseForAgents);
@@ -397,9 +424,10 @@ export function ModelRow({
   // A stopped download has no record to remove; discarding it deletes the
   // kept partial instead.
   const removable =
-    status === "loaded" ||
-    status === "idle" ||
-    (status === "failed" && !stopped);
+    !customTesting &&
+    (status === "loaded" ||
+      status === "idle" ||
+      (status === "failed" && !stopped));
 
   return (
     <article
@@ -459,6 +487,14 @@ export function ModelRow({
                     <Icon icon={InformationCircleIcon} size={13} />
                   </span>
                 </Hint>
+              ) : null}
+              {showCustomPill ? (
+                <span
+                  className="inline-flex h-5 shrink-0 items-center rounded-full bg-muted/80 px-2 text-xs font-medium text-foreground/80"
+                  data-custom-model-pill=""
+                >
+                  {t(cm.customModelBadge)}
+                </span>
               ) : null}
               {recommended ? (
                 <span

@@ -108,6 +108,7 @@ export function localModelActionMutationKey(
 
 export interface LocalModelActionInput {
   action: LocalModelAction;
+  contextTokens?: number;
   deferUntilIdle?: boolean;
   force?: boolean;
   forceTerminate?: boolean;
@@ -122,6 +123,7 @@ export function actOnLocalComputerModel(
   computerId: string,
   {
     action,
+    contextTokens,
     deferUntilIdle,
     force,
     forceTerminate,
@@ -135,6 +137,7 @@ export function actOnLocalComputerModel(
     ...(force ? { force: true } : {}),
     ...(deferUntilIdle ? { defer_until_idle: true } : {}),
     ...(forceTerminate ? { force_terminate: true } : {}),
+    ...(contextTokens !== undefined ? { context_tokens: contextTokens } : {}),
   };
   return teamHubData(
     client.api.POST(localModelActionPath, {

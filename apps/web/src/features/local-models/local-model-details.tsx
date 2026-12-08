@@ -18,6 +18,7 @@ import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import { customModelsMessages as cm } from "./custom-models.messages";
 import { engineNameCopy } from "./local-model-engine";
 import { LocalModelEngineUpgradeSection } from "./local-model-engine-upgrade";
 import {
@@ -314,6 +315,22 @@ export function modelIssue(
   const { model, status } = entry;
   if (model.error)
     return { text: modelErrorCopy(model.error, t), tone: "danger" };
+  if (
+    model.origin === "custom" &&
+    model.verification?.status === "failed" &&
+    model.verification.failure
+  ) {
+    const failure = model.verification.failure;
+    const text =
+      failure.kind === "oom"
+        ? t(cm.smokeOomHeadline, { ctx: failure.context_tokens })
+        : failure.kind === "unsupported_arch"
+          ? t(cm.smokeUnsupportedArchHeadline)
+          : failure.kind === "corrupt"
+            ? t(cm.smokeCorruptHeadline)
+            : t(cm.smokeUnknownHeadline);
+    return { text, tone: "danger" };
+  }
   // Too large wins over whatever else the Computer reported, as on the row;
   // a memory reason already words the sizes.
   if (

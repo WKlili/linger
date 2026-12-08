@@ -3,6 +3,7 @@ import {
   ArrowRight01Icon,
   InformationCircleIcon,
   RefreshIcon,
+  SparklesIcon,
 } from "@hugeicons/core-free-icons";
 import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
 import {
@@ -13,7 +14,9 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import {
+  lazy,
   type ReactNode,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -27,6 +30,7 @@ import { FormFeedback } from "@/components/ui/form-feedback";
 import { AutoHeight } from "@/components/ui/auto-height";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
+import { SegmentedTabs } from "@/components/ui/segmented-tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { relativeTime } from "@/features/local-computer/computer-relative-time";
 import { useDesktopComputer } from "@/features/local-computer/desktop-computer";
@@ -105,6 +109,8 @@ import {
   memoryInsufficientRefusalCopy,
   modelSourceReadErrorCopy,
 } from "./local-models-copy";
+import { customModelsMessages as cm } from "./custom-models.messages";
+import { installedCustomModels } from "./custom-model-rules";
 import { localModelsMessages as m } from "./local-models.messages";
 import {
   actOnLocalComputerModel,
@@ -123,7 +129,9 @@ import {
   blockedReason,
   buildModelGroups,
   downloadStopped,
+  hasMemoryFitShortfall,
   hostBlocker,
+  isModelOnComputer,
   joinList,
   loadCheck,
   modelEntries,
@@ -149,7 +157,13 @@ import {
   type ModelSourceView,
 } from "./model-source-queries";
 
+const CustomModelHubTab = lazy(async () => ({
+  default: (await import("./custom-model-hub-tab")).CustomModelHubTab,
+}));
+
 const offlinePollIntervalMs = 5_000;
+
+type LocalCatalogSubTab = "curated" | "custom";
 
 function isModelSourceOffline(
   data: ModelSourceView | undefined,
@@ -204,6 +218,24 @@ export function ModelsPage() {
   );
   const desktop = useDesktopComputer();
   const [searchParams, setSearchParams] = useSearchParams();
+  const localSubTab: LocalCatalogSubTab =
+    searchParams.get("tab") === "custom" ? "custom" : "curated";
+  const setUrlTab = useCallback(
+    (nextTab: "custom" | null) => {
+      setSearchParams(
+        (current) => {
+          const currentTab = current.get("tab");
+          if ((currentTab ?? null) === nextTab) return current;
+          const next = new URLSearchParams(current);
+          if (nextTab) next.set("tab", nextTab);
+          else next.delete("tab");
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
   const computers = inventory.items;
   const linkedId = searchParams.get("computer");
   const linkedOwned = linkedId
@@ -245,53 +277,59 @@ export function ModelsPage() {
     );
   }
 
+  if (sharedId) {
+    return (
+      <ComputerModels
+        computerId={sharedId}
+        defaultComputerName={defaultComputer?.display_name}
+        key={sharedId}
+        localSubTab={localSubTab}
+        onOpenDefaultComputer={
+          defaultComputer
+            ? () => select(defaultComputer.computer_id)
+            : undefined
+        }
+        onSelectComputer={select}
+        onSetUrlTab={setUrlTab}
+        ownedComputers={computers}
+        tenantId={tenantId}
+      />
+    );
+  }
+
+  if (computer) {
+    return (
+      <ComputerModels
+        computer={computer}
+        computerId={computer.computer_id}
+        displayName={computer.display_name}
+        isLocalDesktop={Boolean(
+          desktop?.status?.computerId &&
+          desktop.status.computerId === computer.computer_id,
+        )}
+        key={computer.computer_id}
+        localSubTab={localSubTab}
+        onSelectComputer={select}
+        onSetUrlTab={setUrlTab}
+        ownedComputers={computers}
+        tenantId={tenantId}
+      />
+    );
+  }
+
   return (
-    // Keeps its content's height so the Settings viewport scrolls it instead
-    // of squeezing the cards inside.
     <SettingsPage>
-      {sharedId ? (
-        <ComputerModels
-          computerId={sharedId}
-          defaultComputerName={defaultComputer?.display_name}
-          key={sharedId}
-          onOpenDefaultComputer={
-            defaultComputer
-              ? () => select(defaultComputer.computer_id)
-              : undefined
-          }
-          onSelectComputer={select}
-          ownedComputers={computers}
-          tenantId={tenantId}
+      <SettingsPageHeader title={t(m.title)} />
+      <EmptyState title={t(m.noComputersTitle)}>
+        <RichMessage
+          message={m.noComputersBody}
+          tags={{
+            link: (text) => (
+              <ComputersLink tenantId={tenantId}>{text}</ComputersLink>
+            ),
+          }}
         />
-      ) : computer ? (
-        <ComputerModels
-          computer={computer}
-          computerId={computer.computer_id}
-          displayName={computer.display_name}
-          isLocalDesktop={Boolean(
-            desktop?.status?.computerId &&
-            desktop.status.computerId === computer.computer_id,
-          )}
-          key={computer.computer_id}
-          onSelectComputer={select}
-          ownedComputers={computers}
-          tenantId={tenantId}
-        />
-      ) : (
-        <>
-          <SettingsPageHeader title={t(m.title)} />
-          <EmptyState title={t(m.noComputersTitle)}>
-            <RichMessage
-              message={m.noComputersBody}
-              tags={{
-                link: (text) => (
-                  <ComputersLink tenantId={tenantId}>{text}</ComputersLink>
-                ),
-              }}
-            />
-          </EmptyState>
-        </>
-      )}
+      </EmptyState>
     </SettingsPage>
   );
 }
@@ -413,8 +451,10 @@ function ComputerModels({
   defaultComputerName,
   displayName,
   isLocalDesktop = false,
+  localSubTab,
   onOpenDefaultComputer,
   onSelectComputer,
+  onSetUrlTab,
   ownedComputers,
   tenantId,
 }: {
@@ -424,8 +464,10 @@ function ComputerModels({
   /** Absent for a Computer outside the viewer's own inventory. */
   displayName?: string;
   isLocalDesktop?: boolean;
+  localSubTab: LocalCatalogSubTab;
   onOpenDefaultComputer?: () => void;
   onSelectComputer: (computerId: string) => void;
+  onSetUrlTab: (next: "custom" | null) => void;
   ownedComputers: readonly InventoryComputer[];
   tenantId: string;
 }) {
@@ -515,9 +557,23 @@ function ComputerModels({
   const status = source.data?.status;
   const [tab, setTab] = useState<ModelsPageTab | null>(null);
   // A Computer on a subscription opens on Local model, which offers the way
-  // off it; the Subscription tab is not offered.
+  // off it; the Subscription tab is not offered. Deep-linking `?tab=custom`
+  // keeps Local model open so the Custom Hub tab renders directly.
   const shownTab: ModelsPageTab =
-    tab ?? (status?.mode === "byok" ? "byok" : "local");
+    tab ??
+    (localSubTab === "custom"
+      ? "local"
+      : status?.mode === "byok"
+        ? "byok"
+        : "local");
+  const isCustomTabActive =
+    shownTab === "local" &&
+    localSubTab === "custom" &&
+    Boolean(view?.available);
+  const customModelsCount = useMemo(
+    () => (view?.available ? installedCustomModels(view).length : 0),
+    [view],
+  );
   const piPrewarmedRef = useRef(false);
   const triggerPiPrewarm = useCallback(
     (reason: "byok" | "local") => {
@@ -690,6 +746,9 @@ function ComputerModels({
 
   function changeTab(next: ModelsPageTab) {
     setTab(next);
+    if (next !== "local") {
+      onSetUrlTab(null);
+    }
     setRefreshError(null);
     switcher.clearFeedback();
     if (next === "local") {
@@ -704,7 +763,7 @@ function ComputerModels({
     !status && hasOwnedSource && !offline && source.isPending;
 
   return (
-    <>
+    <SettingsPage className={isCustomTabActive ? "max-w-[1200px]" : undefined}>
       {byokNavigationBlocker.state === "blocked" ? (
         <ModalDialog
           description={t(m.byokDiscardUnsavedDescription)}
@@ -871,38 +930,118 @@ function ComputerModels({
               />
             </>
           ) : view ? (
-            <>
+            <div className="flex min-w-0 flex-col gap-6 *:mt-0">
               <LocalModelsKitUpdateBanner
                 computerId={computerId}
                 offline={offline}
                 tenantId={tenantId}
               />
-              <Library
-                blocker={blocker}
-                computer={computer}
-                dialog={dialog}
-                isLocalDesktop={isLocalDesktop}
-                offline={offline}
-                onLocalModelIntent={() => triggerPiPrewarm("local")}
-                onRefresh={recheckMemory}
-                onSwitchToByok={status ? () => changeTab("byok") : undefined}
-                onUseForAgents={(modelId) => {
-                  triggerPiPrewarm("local");
-                  switcher.request({ local_model_id: modelId, mode: "local" });
-                }}
-                rechecking={refresh.isPending}
-                setDialog={setDialog}
-                status={status}
-                switching={switching}
-                switchingModelId={
-                  switcher.pending?.mode === "local"
-                    ? switcher.pending.local_model_id
-                    : undefined
-                }
-                tenantId={tenantId}
-                view={view}
-              />
-            </>
+              {view.available ? (
+                <SegmentedTabs
+                  items={[
+                    { id: "curated", label: t(cm.tabCurated) },
+                    {
+                      id: "custom",
+                      label: (
+                        <>
+                          <Icon icon={SparklesIcon} size={13} />
+                          <span>{t(cm.tabCustom)}</span>
+                          {customModelsCount > 0 ? (
+                            <span className="tabular-nums text-muted-foreground">
+                              {customModelsCount}
+                            </span>
+                          ) : null}
+                        </>
+                      ),
+                    },
+                  ]}
+                  label={t(cm.catalogModeRegion)}
+                  onChange={(next) =>
+                    onSetUrlTab(next === "custom" ? "custom" : null)
+                  }
+                  value={localSubTab}
+                />
+              ) : null}
+              {isCustomTabActive ? (
+                <>
+                  {offline ? (
+                    <Notice>
+                      <OfflineMessage
+                        lastSeenAt={view.computer.last_seen_at}
+                        messages={
+                          view.viewer_is_owner
+                            ? [m.offlineLibrary, m.offlineLibraryLastSeen]
+                            : [m.offlineReadOnly, m.offlineReadOnlyLastSeen]
+                        }
+                        name={view.computer.display_name}
+                        tenantId={tenantId}
+                      />
+                    </Notice>
+                  ) : null}
+                  <Suspense
+                    fallback={
+                      <ModelsLoadingSkeleton label={t(m.loadingModels)} />
+                    }
+                  >
+                    <CustomModelHubTab
+                      offline={offline}
+                      onUseForAgents={(modelId) => {
+                        triggerPiPrewarm("local");
+                        switcher.request({
+                          local_model_id: modelId,
+                          mode: "local",
+                        });
+                      }}
+                      status={status}
+                      switching={switching}
+                      switchingModelId={
+                        switcher.pending?.mode === "local"
+                          ? switcher.pending.local_model_id
+                          : undefined
+                      }
+                      tenantId={tenantId}
+                      view={view}
+                    />
+                  </Suspense>
+                </>
+              ) : (
+                <Library
+                  blocker={blocker}
+                  computer={computer}
+                  dialog={dialog}
+                  isLocalDesktop={isLocalDesktop}
+                  offline={offline}
+                  onLocalModelIntent={() => triggerPiPrewarm("local")}
+                  onRefresh={recheckMemory}
+                  onSwitchToByok={status ? () => changeTab("byok") : undefined}
+                  onUseForAgents={(modelId) => {
+                    triggerPiPrewarm("local");
+                    switcher.request({
+                      local_model_id: modelId,
+                      mode: "local",
+                    });
+                  }}
+                  rechecking={refresh.isPending}
+                  setDialog={setDialog}
+                  status={status}
+                  switching={switching}
+                  switchingModelId={
+                    switcher.pending?.mode === "local"
+                      ? switcher.pending.local_model_id
+                      : undefined
+                  }
+                  tenantId={tenantId}
+                  view={view}
+                />
+              )}
+              {dialog?.kind === "advanced" ? (
+                <AdvancedDialog
+                  onClose={() => setDialog(null)}
+                  tenantId={tenantId}
+                  view={view}
+                />
+              ) : null}
+            </div>
           ) : query.isError ? (
             <EmptyState
               action={
@@ -936,7 +1075,7 @@ function ComputerModels({
           )}
         </div>
       </SettingsPageBody>
-    </>
+    </SettingsPage>
   );
 }
 
@@ -1107,7 +1246,14 @@ function Library({
     ],
   );
   const entries = useMemo(
-    () => (view.available ? modelEntries(view) : []),
+    () =>
+      view.available
+        ? modelEntries(view).filter(
+            (entry) =>
+              entry.model.origin !== "custom" ||
+              isModelOnComputer(entry.model, entry.status),
+          )
+        : [],
     [view],
   );
   const sections = useMemo(() => buildModelGroups(entries), [entries]);
@@ -1430,6 +1576,10 @@ function Library({
     !readOnly &&
     !requests.has(entry.model.id) &&
     !downloadStopped(entry.model) &&
+    !(
+      entry.model.origin === "custom" &&
+      entry.model.verification?.status === "running"
+    ) &&
     actionStatuses[action].includes(entry.status);
   const dialogEntry =
     dialog && "modelId" in dialog && dialog.modelId
@@ -1476,7 +1626,12 @@ function Library({
   function load(entry: ModelEntry) {
     if (loadCheck(view, entry.model))
       setDialog({ kind: "makeRoom", modelId: entry.model.id });
-    else act({ action: "load", modelId: entry.model.id });
+    else
+      act({
+        action: "load",
+        ...(entry.model.custom?.accepted_risk ? { force: true } : {}),
+        modelId: entry.model.id,
+      });
   }
 
   function switchForAgents(entry: ModelEntry) {
@@ -1580,8 +1735,12 @@ function Library({
     !offline &&
     !readOnly &&
     Boolean(status) &&
+    (entry.model.origin !== "custom" ||
+      entry.status === "loaded" ||
+      entry.model.verification?.status === "verified") &&
+    entry.model.verification?.status !== "running" &&
     (entry.status === "loaded" ||
-      (entry.status === "idle" && entry.model.fit !== "none")) &&
+      (entry.status === "idle" && !hasMemoryFitShortfall(entry.model))) &&
     !isModelSelected(entry);
 
   const renderModelGroup = (group: ModelCardGroup, inSpotlight = false) => {
@@ -2029,13 +2188,6 @@ function Library({
         </>
       )}
 
-      {dialog?.kind === "advanced" ? (
-        <AdvancedDialog
-          onClose={() => setDialog(null)}
-          tenantId={tenantId}
-          view={view}
-        />
-      ) : null}
       {dialog?.kind === "updateDriver" ? (
         <UpdateDriverDialog
           isLocalDesktop={isLocalDesktop}
@@ -2071,6 +2223,9 @@ function Library({
             );
             act({
               action: "load",
+              ...(dialogEntry.model.custom?.accepted_risk
+                ? { force: true }
+                : {}),
               modelId: dialogEntry.model.id,
               unloadFirst,
             });

@@ -321,6 +321,112 @@ describe("Direct Agent runtime settings", () => {
     expect(polyOption).toBeVisible();
   });
 
+  it("shows the localized Custom badge on the trigger and Runtime settings without quant or state pills", async () => {
+    const base = localAgent();
+    const customPiModel = "localmodels-library/custom-qwen-7b";
+    const piAgent: TeamHubTenantAgent = {
+      ...base,
+      runtime: {
+        model: customPiModel,
+        placement: {
+          computer_id: "computer-1",
+          runtime_type: "pi",
+          type: "local",
+          workspace_grant_id: "grant-1",
+        },
+      },
+    };
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [
+        {
+          computer_id: "computer-1",
+          display_name: "Computer",
+          runtimes: [
+            {
+              models: [
+                {
+                  id: customPiModel,
+                  label: "Qwen2.5-7B-Instruct-GGUF",
+                },
+              ],
+              status: "ready",
+              type: "pi",
+            },
+          ],
+          status: "online",
+          workspace_grants: [
+            {
+              grant_id: "grant-1",
+              label: "Workspace",
+              mode: "workspace-write",
+            },
+          ],
+        },
+      ],
+    }));
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      () =>
+        labView({
+          models: [
+            ...labView().models,
+            modelView(
+              localModel({
+                id: "custom.hf.bartowski--qwen2.5-7b-instruct-gguf:Q4_K_M",
+                name: "Qwen2.5-7B-Instruct-GGUF",
+                origin: "custom",
+                pi_model: customPiModel,
+                quant: "Q4_K_M",
+                state: "loaded",
+                verification: { status: "verified" },
+              }),
+            ),
+          ],
+        }),
+    );
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false } },
+            })
+          }
+        >
+          <DirectAgentModelSwitch
+            client={runtime.client}
+            currentActorId="actor-jenny"
+            registration={piAgent}
+            tenantId="tenant-northstar"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    const trigger = await screen.findByRole("button", {
+      name: /Qwen2\.5-7B-Instruct-GGUF/i,
+    });
+    expect(await within(trigger).findByText("Custom")).toBeVisible();
+
+    fireEvent.click(trigger);
+    await screen.findByRole("dialog", { name: "Runtime settings" });
+    const modelCombo = screen.getByRole("combobox", { name: "Agent model" });
+    await waitFor(() => expect(modelCombo).toHaveTextContent("Custom"));
+    expect(modelCombo).not.toHaveTextContent("Q4_K_M");
+    expect(modelCombo).not.toHaveTextContent(/Running|Standby/i);
+
+    fireEvent.click(modelCombo);
+    const customOption = await screen.findByRole("option", {
+      name: /Qwen2\.5-7B-Instruct-GGUF/i,
+    });
+    expect(within(customOption).getByText("Custom")).toBeVisible();
+    expect(customOption).not.toHaveTextContent("Q4_K_M");
+    expect(customOption).not.toHaveTextContent(/Running|Standby/i);
+  });
+
   it.each(["pi-default", "localmodels/localmodels-agent"])(
     "resolves engine suffix for %s selector via the matched Pi catalog model",
     async (selectorModel) => {

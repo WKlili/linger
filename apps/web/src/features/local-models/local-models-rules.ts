@@ -39,10 +39,21 @@ export interface ModelEntry extends LocalModelView {
 
 /** Whether the Computer reports a memory/VRAM fit shortfall on this model. */
 export function hasMemoryFitShortfall(model: LocalModel): boolean {
-  return (
-    model.fit === "none" ||
-    model.availability.reason?.code === "MEMORY_INSUFFICIENT"
-  );
+  const reason = model.availability.reason;
+  // Curated 64K-floor pricing in localmodels rejects custom models whose native
+  // context is below 64K with MEMORY_INSUFFICIENT even when the host has more
+  // memory than needed; elastic loading starts them cleanly at native context.
+  if (
+    model.origin === "custom" &&
+    reason?.code === "MEMORY_INSUFFICIENT" &&
+    reason.need_bytes !== undefined &&
+    reason.have_bytes !== undefined &&
+    reason.need_bytes > 0 &&
+    reason.need_bytes <= reason.have_bytes
+  ) {
+    return false;
+  }
+  return model.fit === "none" || reason?.code === "MEMORY_INSUFFICIENT";
 }
 
 /**
@@ -108,7 +119,10 @@ export function downloadStopped(model: LocalModel): boolean {
     model.state === "failed" &&
     (model.error?.code === "DOWNLOAD_FAILED" ||
       model.error?.code === "NETWORK_UNAVAILABLE" ||
-      model.error?.code === "DISK_INSUFFICIENT")
+      model.error?.code === "DISK_INSUFFICIENT" ||
+      model.error?.code === "HUB_AUTH_REQUIRED" ||
+      model.error?.code === "HUB_FORBIDDEN" ||
+      model.error?.code === "HUB_UNREACHABLE")
   );
 }
 
@@ -348,6 +362,7 @@ const FEATURED_INKLING_GROUP_KEY = "featured:inkling-2-mini";
  * validated `source_url` or full `id` for older Computers.
  */
 export function modelGroupKey(model: LocalModel): string {
+  if (model.origin === "custom") return `custom:${model.id.toLowerCase()}`;
   if (isInkling2MiniModelId(model.id) || model.group_id === "inkling-2-mini") {
     return FEATURED_INKLING_GROUP_KEY;
   }
@@ -981,7 +996,15 @@ export function safeModelSourceUrl(url: string | undefined) {
 export function localSwitchTargets(view: LocalModelsView): LocalModel[] {
   return view.models
     .map((item) => item.model)
-    .filter((model) => model.state === "loaded" || model.state === "idle")
+    .filter((model) => {
+      if (model.state !== "loaded" && model.state !== "idle") return false;
+      if (model.origin === "custom") {
+        return (
+          model.state === "loaded" || model.verification?.status === "verified"
+        );
+      }
+      return true;
+    })
     .sort((left, right) => {
       if (left.state !== right.state) {
         return left.state === "loaded" ? -1 : 1;

@@ -4,6 +4,7 @@ import { normalizeLocalPiModel } from "@linger/service-kit/local-pi-model";
 
 import { Icon } from "@/components/ui/icon";
 import { Select } from "@/components/ui/select";
+import { customModelsMessages } from "@/features/local-models/custom-models.messages";
 import {
   engineNameCopy,
   isAcceleratedEngine,
@@ -212,6 +213,7 @@ function useRuntimeModelChoiceParts({
       accelerated,
       displayName,
       engine,
+      isCustom: localModel.origin === "custom",
       isDefault: formatted.isDefault,
       localModel,
       quantAttr: undefined,
@@ -226,6 +228,7 @@ function useRuntimeModelChoiceParts({
     accelerated: false,
     displayName: formatted.name,
     engine: undefined,
+    isCustom: false,
     isDefault: formatted.isDefault,
     localModel: undefined,
     quantAttr: formatted.quant,
@@ -239,6 +242,7 @@ function useRuntimeModelChoiceParts({
 function RuntimeModelBadges({
   accelerated,
   engine,
+  isCustom,
   isDefault,
   localModel,
   quantAttr,
@@ -246,7 +250,7 @@ function RuntimeModelBadges({
   showEngine,
 }: ReturnType<typeof useRuntimeModelChoiceParts>) {
   const t = useT();
-  const hasAny = isDefault || quantLabel || (showEngine && engine);
+  const hasAny = isDefault || isCustom || quantLabel || (showEngine && engine);
   if (!hasAny) return null;
   return (
     <span className="flex shrink-0 items-center gap-1.5">
@@ -257,6 +261,15 @@ function RuntimeModelBadges({
           data-model-pill=""
         >
           {t(agentRuntimeMessages.defaultModelBadge)}
+        </span>
+      ) : null}
+      {isCustom ? (
+        <span
+          className="inline-flex h-[19px] shrink-0 items-center rounded-full bg-muted px-[7px] text-[11px] font-[470] leading-none text-muted-foreground"
+          data-model-custom=""
+          data-model-pill=""
+        >
+          {t(customModelsMessages.customModelBadge)}
         </span>
       ) : null}
       {quantLabel ? (

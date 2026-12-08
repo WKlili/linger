@@ -1772,4 +1772,50 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       installedSections.market.map((g) => g.defaultEntry.model.id),
     ).toEqual(["gemma3-4b:Q4_K_M"]);
   });
+
+  it("ignores non-shortfall MEMORY_INSUFFICIENT reported for sub-64K custom models while keeping true shortfalls", () => {
+    const customFitsWithAmpleVram = localModel({
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(94.6),
+          memory_kind: "vram",
+          need_bytes: gb(1.5),
+        },
+      },
+      context_tokens: 32_768,
+      fit: "none",
+      id: "custom.hf.qwen--qwen2.5-0.5b-instruct-gguf:q4_k_m",
+      memory_bytes: gb(1.4),
+      name: "Qwen2.5-0.5B-Instruct-GGUF (q4_k_m)",
+      origin: "custom",
+      pool: "gpu:0",
+      state: "idle",
+    });
+    const customTrueShortfall = localModel({
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(16),
+          memory_kind: "vram",
+          need_bytes: gb(48),
+        },
+      },
+      fit: "none",
+      id: "custom.hf.example--huge-70b-gguf:q4_k_m",
+      memory_bytes: gb(48),
+      name: "Huge-70B-GGUF (q4_k_m)",
+      origin: "custom",
+      pool: "gpu:0",
+      state: "idle",
+    });
+
+    expect(hasMemoryFitShortfall(customFitsWithAmpleVram)).toBe(false);
+    expect(isStandbyNoRoomModel(customFitsWithAmpleVram)).toBe(false);
+
+    expect(hasMemoryFitShortfall(customTrueShortfall)).toBe(true);
+    expect(isStandbyNoRoomModel(customTrueShortfall)).toBe(true);
+  });
 });

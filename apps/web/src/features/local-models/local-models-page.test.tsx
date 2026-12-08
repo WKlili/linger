@@ -443,6 +443,187 @@ describe("LocalModelsPage", () => {
     expect(dialog).toHaveTextContent("412 GB");
   });
 
+  it("opens Details immediately from the header while on the Custom sub-tab", async () => {
+    const fixture = setup();
+    fixture.runtime.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/custom/search",
+      () =>
+        Response.json({
+          arch: "x64",
+          format: "compatible",
+          hub: "all",
+          platform: "linux",
+          query: "",
+          results: [],
+          supported_formats: ["gguf"],
+          warnings: [],
+        }),
+    );
+    await renderPage(fixture);
+    await findModels();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Custom/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: /Custom/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    const dialog = screen.getByRole("dialog", { name: "lab-118 details" });
+    expect(dialog).toBeVisible();
+    expect(dialog).toHaveTextContent("412 GB");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(
+      screen.queryByRole("dialog", { name: "lab-118 details" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /^Library$/i }));
+    expect(
+      screen.queryByRole("dialog", { name: "lab-118 details" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows installed custom models in My Models with a quiet Custom pill and gates Use on verification", async () => {
+    const untestedCustom = modelView(
+      localModel({
+        custom: {
+          format: "gguf",
+          hub: "huggingface",
+          repo_id: "bartowski/Qwen2.5-7B-Instruct-GGUF",
+          shard_count: 1,
+          standby_on_restart: true,
+          variant_id: "Q4_K_M",
+        },
+        download_bytes: gb(4.7),
+        id: "custom.hf.bartowski--qwen2.5-7b-instruct-gguf:Q4_K_M",
+        memory_bytes: gb(5),
+        name: "Qwen2.5-7B-Instruct-GGUF",
+        origin: "custom",
+        quant: "Q4_K_M",
+        state: "idle",
+        verification: { status: "untested" },
+      }),
+    );
+    const verifiedCustom = modelView(
+      localModel({
+        custom: {
+          accepted_risk: true,
+          format: "gguf",
+          hub: "modelscope",
+          repo_id: "Qwen/Qwen2.5-3B-Instruct-GGUF",
+          shard_count: 1,
+          standby_on_restart: true,
+          variant_id: "Q4_K_M",
+        },
+        download_bytes: gb(2.1),
+        id: "custom.ms.qwen--qwen2.5-3b-instruct-gguf:Q4_K_M",
+        memory_bytes: gb(2.5),
+        name: "Qwen2.5-3B-Instruct-GGUF",
+        origin: "custom",
+        quant: "Q4_K_M",
+        state: "idle",
+        verification: { context_tokens: 4096, status: "verified" },
+      }),
+    );
+    const stoppedCustom = modelView(
+      localModel({
+        custom: {
+          format: "gguf",
+          hub: "huggingface",
+          repo_id: "bartowski/SmolLM2-135M-GGUF",
+          shard_count: 1,
+          standby_on_restart: true,
+          variant_id: "Q4_K_M",
+        },
+        download: {
+          done_bytes: gb(0.05),
+          step: "download",
+          total_bytes: gb(0.1),
+        },
+        error: { code: "NETWORK_UNAVAILABLE" },
+        id: "custom.hf.bartowski--smollm2-135m-gguf:Q4_K_M",
+        name: "SmolLM2-135M-GGUF",
+        origin: "custom",
+        quant: "Q4_K_M",
+        state: "failed",
+      }),
+    );
+    const fixture = setup([
+      labView({
+        models: [
+          ...labView().models,
+          untestedCustom,
+          verifiedCustom,
+          stoppedCustom,
+        ],
+      }),
+    ]);
+    fixture.runtime.server.on("GET", modelSourcePath, ({ params }) =>
+      Response.json({
+        computer_id: params.computerId,
+        online: true,
+        status: {
+          byok: { configured: false, key_saved: false },
+          mode: "local",
+          runtime: "pi",
+        },
+        viewer_is_owner: true,
+      }),
+    );
+    await renderPage(fixture);
+    await findModels();
+
+    const myModelsHeading = screen.getByRole("heading", {
+      level: 2,
+      name: "My Models",
+    });
+    const myModelsSection = myModelsHeading.closest("section")!;
+    expect(
+      within(myModelsSection).getByText("Qwen2.5-7B-Instruct-GGUF"),
+    ).toBeVisible();
+    expect(
+      within(myModelsSection).getByText("Qwen2.5-3B-Instruct-GGUF"),
+    ).toBeVisible();
+    // Stopped custom downloads stay in Custom Hub rather than Model Market.
+    expect(screen.queryByText("SmolLM2-135M-GGUF")).not.toBeInTheDocument();
+
+    const untestedRow = within(myModelsSection)
+      .getByRole("button", { name: "Qwen2.5-7B-Instruct-GGUF" })
+      .closest("article")!;
+    expect(within(untestedRow).getByText("Custom")).toBeVisible();
+    expect(untestedRow).not.toHaveTextContent("Q4_K_M");
+    expect(
+      within(untestedRow).queryByRole("button", { name: /^Use /i }),
+    ).not.toBeInTheDocument();
+
+    const verifiedRow = within(myModelsSection)
+      .getByRole("button", { name: "Qwen2.5-3B-Instruct-GGUF" })
+      .closest("article")!;
+    expect(within(verifiedRow).getByText("Custom")).toBeVisible();
+    expect(
+      await within(verifiedRow).findByRole("button", {
+        name: "Use Qwen2.5-3B-Instruct-GGUF",
+      }),
+    ).toBeVisible();
+
+    fireEvent.click(
+      within(verifiedRow).getByRole("button", {
+        name: "Start Qwen2.5-3B-Instruct-GGUF",
+      }),
+    );
+    await waitFor(() =>
+      expect(fixture.actions).toContainEqual({
+        body: { action: "load", force: true },
+        computerId: "computer-lab",
+        modelId: verifiedCustom.model.id,
+      }),
+    );
+  });
+
   it("shows memory other apps use in a pool's bar", async () => {
     const shared = gpuPool(0, 24, [{ gb: 4, id: "small", name: "Small" }]);
     // Another process holds 15 GB of the card next to the model.
@@ -4918,7 +5099,8 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       selected: true,
     });
     // Voice models live on Settings › Voice, and service API keys live on Settings › Services.
-    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    const sourceTablist = screen.getByRole("tablist", { name: "Model source" });
+    expect(within(sourceTablist).getAllByRole("tab")).toHaveLength(2);
     expect(screen.queryByRole("tab", { name: /Voice/u })).toBeNull();
     expect(screen.queryByRole("tab", { name: /API keys/u })).toBeNull();
     expect(
