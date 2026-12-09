@@ -193,7 +193,7 @@ cmd_fetch_native() {
   fi
   pins="$(node -e '
     const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-    for (const s of [...d.nativeSources, ...(d.voiceTools ?? [])])
+    for (const s of [...d.nativeSources, ...(d.voiceTools ?? []), ...(d.searchTools ?? [])])
       if (s.file) console.log(require("path").basename(s.file), s.sha256, s.bytes);
   ' "$desktop/distribution/$target.json")"
   mkdir -p "$dir"

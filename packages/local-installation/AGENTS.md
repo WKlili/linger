@@ -119,7 +119,15 @@ node-services voice workers tunnel Soniox, xAI and OpenAI through it. Native rec
 the proxy (and any non-default `noProxy`) in their settings, so a changed or
 removed proxy or bypass list restarts them on the next start; without a proxy
 their settings are unchanged. The installer's own commands, LiveKit, the local
-models and the web server never get it.
+models and the web server never get it. Whenever the distribution includes
+search tools (`searchTools` / `LINGER_NATIVE_SEARCH_TOOLS_JSON` for this host
+target), Native reserves a loopback port in `rustxng.env` (tracked in
+cross-instance port reservation and `reclaimEarlierProcesses`), prepares the
+verified RustXNG binary and `settings.toml`, starts `rustxng` with forwarded
+proxy settings (`childProcessProxyEnv` + inherited `HTTP_PROXY`/`HTTPS_PROXY`/
+`NO_PROXY`), and passes `RUSTXNG_URL` to TeamHub; when search tools are absent
+or fail to prepare, Native explicitly clears `RUSTXNG_URL` so TeamHub never
+dials an unstarted loopback port.
 
 Adopting a legacy environment keeps nonempty values already set in `user.env`.
 Adoption and saved key updates recognize plain, exported and whitespace-formatted

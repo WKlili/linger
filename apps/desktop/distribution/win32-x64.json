@@ -57,5 +57,14 @@
       "livekitVersion": "1.13.6",
       "ffmpegVersion": "8.1.2"
     }
+  ],
+  "searchTools": [
+    {
+      "target": "win32-x64",
+      "file": "native/search-tools-rustxng-0.40.1-win32-x64-edef97da4c4484d01b26ebee1bf372e7f4412d75e2ac259be82d51e6c962ea7f.tar.gz",
+      "sha256": "edef97da4c4484d01b26ebee1bf372e7f4412d75e2ac259be82d51e6c962ea7f",
+      "bytes": 15768133,
+      "rustxngVersion": "0.40.1"
+    }
   ]
 }

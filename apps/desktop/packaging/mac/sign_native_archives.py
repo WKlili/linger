@@ -66,7 +66,11 @@ def main():
     with open(args.distribution) as source:
         distribution = json.load(source)
     pending = []
-    for source in [*distribution["nativeSources"], *distribution.get("voiceTools", [])]:
+    for source in [
+        *distribution["nativeSources"],
+        *distribution.get("voiceTools", []),
+        *distribution.get("searchTools", []),
+    ]:
         if "file" not in source:
             continue
         path = os.path.join(args.dir, os.path.basename(source["file"]))

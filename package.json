@@ -8,7 +8,7 @@
     "node": ">=26.5.0 <27"
   },
   "scripts": {
-    "dev": "pnpm dev:prepare && concurrently --kill-others-on-fail --names web,teamhub,node-services,livekit \"pnpm dev:web\" \"pnpm dev:teamhub:watch\" \"pnpm dev:node-services\" \"pnpm dev:livekit\"",
+    "dev": "pnpm dev:prepare && concurrently --kill-others-on-fail --names web,teamhub,node-services,livekit,rustxng \"pnpm dev:web\" \"pnpm dev:teamhub:watch\" \"pnpm dev:node-services\" \"pnpm dev:livekit\" \"pnpm dev:rustxng\"",
     "dev:windows": "node --import tsx scripts/dev-windows.ts",
     "computer:release:windows": "node scripts/prepare-local-computer-release.mjs --targets win32-x64 --output .linger-runtime/computer-release",
     "dev:prepare": "node scripts/with-local-env.mjs -- sh -c 'make -C apps/teamhub dev-migrate && node scripts/prepare-local-owner.mjs'",
@@ -17,9 +17,10 @@
     "dev:teamhub": "make -C apps/teamhub dev",
     "dev:check": "curl --fail --silent --show-error http://localhost:3000/healthz && curl --fail --silent --show-error http://localhost:8080/healthz && curl --fail --silent --show-error http://localhost:4319/healthz && curl --fail --silent --show-error http://localhost:4319/readyz && curl --fail --silent --show-error http://localhost:4321/healthz && curl --fail --silent --show-error http://localhost:4321/readyz",
     "dev:livekit": "node scripts/with-local-env.mjs -- node --import tsx scripts/dev-livekit.ts",
+    "dev:rustxng": "node scripts/with-local-env.mjs -- node --import tsx scripts/dev-rustxng.ts",
     "dev:node-services": "node scripts/with-local-env.mjs -- pnpm --filter @linger/node-services start",
     "env:inventory:check": "node --import tsx scripts/check-env-inventory.ts",
-    "stack:up": "node scripts/with-local-env.mjs --optional -- sh -c 'for service in teamhub-migrate teamhub node-services web; do docker compose build \"$service\" || exit; done; docker compose stop node-services && docker compose up --detach --wait'",
+    "stack:up": "node scripts/with-local-env.mjs --optional -- sh -c 'for service in rustxng teamhub-migrate teamhub node-services web; do docker compose build \"$service\" || exit; done; docker compose stop node-services && docker compose up --detach --wait'",
     "stack:logs": "node scripts/with-local-env.mjs --optional -- docker compose logs --follow",
     "stack:down": "node scripts/with-local-env.mjs --optional -- docker compose down",
     "infra:up": "docker compose up -d postgres",

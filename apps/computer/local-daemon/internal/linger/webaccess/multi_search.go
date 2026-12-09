@@ -184,6 +184,251 @@ func normalizeResultURLForDedup(rawURL string) (string, bool) {
 // count + Reciprocal Rank Fusion while leaving unresolved opaque redirect URLs
 // intact without false deduplication.
 func mergeEngineResults(outcomes []EngineSearchOutcome, limit int) ([]SearchResult, []string) {
+	return mergeEngineResultsWithCap(outcomes, limit, false)
+}
+
+func resultHostForDiversity(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimPrefix(strings.ToLower(parsed.Hostname()), "www.")
+}
+
+func effectiveMultiSearchDeadline(req SearchRequest) time.Duration {
+	deadline := defaultMultiSearchDeadline
+	if req.DeadlineMS > 0 {
+		d := time.Duration(req.DeadlineMS) * time.Millisecond
+		if d < minMultiSearchDeadline {
+			d = minMultiSearchDeadline
+		}
+		if d > maxMultiSearchDeadline {
+			d = maxMultiSearchDeadline
+		}
+		deadline = d
+	}
+	return deadline
+}
+
+// SearchMulti executes the HTTP-first fast-path search funnel (built-in local
+// HTTP free sources first; headless browser engines only when HTTP sources are
+// absent or fail the quality gate), merging and deduplicating results within
+// the caller's deadline.
+func SearchMulti(
+	ctx context.Context,
+	headless *HeadlessPool,
+	free *FreeSearchRunner,
+	req SearchRequest,
+) (SearchResponse, error) {
+	return searchMultiWithBreaker(ctx, headless, free, nil, req)
+}
+
+func searchMultiWithBreaker(
+	ctx context.Context,
+	headless *HeadlessPool,
+	free *FreeSearchRunner,
+	breakers *engineBreakerRegistry,
+	req SearchRequest,
+) (SearchResponse, error) {
+	req = normalizeSearchRequest(req)
+	if req.Query == "" {
+		return SearchResponse{}, errors.New("query is required")
+	}
+	browserEngines := filterUniqueAllowed(req.Sources, SupportedSearchEngines, maxEnginesPerSearch)
+	freeSources := filterUniqueAllowed(req.FreeSources, SupportedFreeSearchSources, len(SupportedFreeSearchSources))
+	if len(browserEngines) == 0 && len(freeSources) == 0 {
+		browserEngines = []string{"google", "bing", "baidu"}
+		freeSources = []string{"duckduckgo", "you"}
+	}
+
+	deadline := effectiveMultiSearchDeadline(req)
+	searchCtx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+
+	outcomes := make([]EngineSearchOutcome, 0, len(freeSources)+len(browserEngines))
+
+	// Phase 1: HTTP-first fast path (zero Headless Chrome slots). If free HTTP
+	// sources satisfy the quality gate on their own, return immediately without
+	// launching Chromium.
+	if free != nil && len(freeSources) > 0 {
+		httpBudget := min(deadline/2, httpFirstMaxWait)
+		if len(browserEngines) == 0 {
+			httpBudget = deadline
+		}
+		httpCtx, httpCancel := context.WithTimeout(searchCtx, httpBudget)
+		httpOutcomes := runFreeSourcesConcurrently(httpCtx, free, breakers, freeSources, req)
+		httpCancel()
+		outcomes = append(outcomes, httpOutcomes...)
+
+		httpMerged, httpEngines := mergeEngineResultsWithCap(outcomes, req.Limit, len(req.Sites) > 0)
+		if len(browserEngines) == 0 || passesLocalHTTPQualityGate(httpMerged, req) {
+			return buildMultiSearchResponse(req, outcomes, httpMerged, httpEngines, headless, browserEngines, freeSources)
+		}
+	}
+
+	// Phase 2: Headless browser fallback (runs only when HTTP-first was not
+	// requested or did not satisfy the quality gate).
+	if headless != nil && len(browserEngines) > 0 {
+		browserOutcomes := runBrowserEnginesConcurrently(searchCtx, cancel, headless, breakers, browserEngines, req)
+		outcomes = append(outcomes, browserOutcomes...)
+	}
+
+	merged, enginesUsed := mergeEngineResultsWithCap(outcomes, req.Limit, len(req.Sites) > 0)
+	return buildMultiSearchResponse(req, outcomes, merged, enginesUsed, headless, browserEngines, freeSources)
+}
+
+func runFreeSourcesConcurrently(
+	ctx context.Context,
+	free *FreeSearchRunner,
+	breakers *engineBreakerRegistry,
+	freeSources []string,
+	req SearchRequest,
+) []EngineSearchOutcome {
+	ch := make(chan EngineSearchOutcome, len(freeSources))
+	var wg sync.WaitGroup
+	for _, src := range freeSources {
+		allowed, isProbe, skippedSig := breakers.allow(src)
+		if !allowed {
+			ch <- EngineSearchOutcome{Engine: src, Signal: skippedSig, Error: "circuit_open"}
+			continue
+		}
+		wg.Add(1)
+		go func(source string, probe bool) {
+			defer wg.Done()
+			recorded := false
+			defer func() {
+				if probe && !recorded {
+					breakers.releaseProbe(source)
+				}
+			}()
+			out := free.Search(ctx, source, req)
+			if !(out.Signal == SignalError && errors.Is(ctx.Err(), context.Canceled)) {
+				breakers.record(source, out, probe)
+				recorded = true
+			}
+			ch <- out
+		}(src, isProbe)
+	}
+	go func() {
+		wg.Wait()
+		close(ch)
+	}()
+	out := make([]EngineSearchOutcome, 0, len(freeSources))
+	for item := range ch {
+		out = append(out, item)
+	}
+	return out
+}
+
+func runBrowserEnginesConcurrently(
+	searchCtx context.Context,
+	cancel context.CancelFunc,
+	headless *HeadlessPool,
+	breakers *engineBreakerRegistry,
+	browserEngines []string,
+	req SearchRequest,
+) []EngineSearchOutcome {
+	if !headless.BrowserAvailable() {
+		out := make([]EngineSearchOutcome, 0, len(browserEngines))
+		for _, eng := range browserEngines {
+			out = append(out, EngineSearchOutcome{Engine: eng, Signal: SignalError, Error: ErrBrowserUnavailable.Error()})
+		}
+		return out
+	}
+
+	outcomeCh := make(chan EngineSearchOutcome, len(browserEngines))
+	workerSem := make(chan struct{}, maxConcurrentSearchPages)
+	var wg sync.WaitGroup
+	expected := 0
+	for _, engine := range browserEngines {
+		allowed, isProbe, skippedSig := breakers.allow(engine)
+		if !allowed {
+			outcomeCh <- EngineSearchOutcome{Engine: engine, Signal: skippedSig, Error: "circuit_open"}
+			expected++
+			continue
+		}
+		expected++
+		wg.Add(1)
+		go func(eng string, probe bool) {
+			defer wg.Done()
+			recorded := false
+			defer func() {
+				if probe && !recorded {
+					breakers.releaseProbe(eng)
+				}
+			}()
+			select {
+			case workerSem <- struct{}{}:
+				defer func() { <-workerSem }()
+			case <-searchCtx.Done():
+				outcomeCh <- EngineSearchOutcome{Engine: eng, Signal: SignalError, Error: searchCtx.Err().Error()}
+				return
+			}
+			engineCtx, engCancel := context.WithTimeout(searchCtx, defaultPerEngineTimeout)
+			defer engCancel()
+			resp, err := headless.searchSingleEngine(engineCtx, eng, req)
+			var out EngineSearchOutcome
+			if err != nil {
+				out = EngineSearchOutcome{Engine: eng, Signal: SignalError, Error: err.Error()}
+			} else {
+				out = EngineSearchOutcome{
+					Engine:  eng,
+					Signal:  resp.Signal,
+					Count:   len(resp.Results),
+					Results: resp.Results,
+				}
+			}
+			// Grace-window or caller cancellations do not indicate an upstream
+			// engine failure; avoid tripping healthy slower engines into cooldown.
+			if !(err != nil && errors.Is(searchCtx.Err(), context.Canceled)) {
+				breakers.record(eng, out, probe)
+				recorded = true
+			}
+			outcomeCh <- out
+		}(engine, isProbe)
+	}
+
+	go func() {
+		wg.Wait()
+		close(outcomeCh)
+	}()
+
+	outcomes := make([]EngineSearchOutcome, 0, expected)
+	var graceTimer *time.Timer
+	var graceCh <-chan time.Time
+	defer func() {
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+	}()
+
+collectLoop:
+	for len(outcomes) < expected {
+		select {
+		case out, ok := <-outcomeCh:
+			if !ok {
+				break collectLoop
+			}
+			outcomes = append(outcomes, out)
+			if len(out.Results) > 0 && graceTimer == nil && len(outcomes) < expected {
+				grace := multiSearchGraceWindow
+				if headless.opts.MultiSearchGraceWindow > 0 {
+					grace = headless.opts.MultiSearchGraceWindow
+				}
+				graceTimer = time.NewTimer(grace)
+				graceCh = graceTimer.C
+			}
+		case <-graceCh:
+			cancel()
+			break collectLoop
+		case <-searchCtx.Done():
+			break collectLoop
+		}
+	}
+	return outcomes
+}
+
+func mergeEngineResultsWithCap(outcomes []EngineSearchOutcome, limit int, bypassDomainCap bool) ([]SearchResult, []string) {
 	if limit <= 0 {
 		limit = defaultSearchLimit
 	}
@@ -197,7 +442,6 @@ func mergeEngineResults(outcomes []EngineSearchOutcome, limit int) ([]SearchResu
 	ordered := make([]*mergedEntry, 0, limit*2)
 	enginesUsed := make([]string, 0, len(outcomes))
 	seq := 0
-
 	for _, outcome := range outcomes {
 		if len(outcome.Results) == 0 {
 			continue
@@ -208,13 +452,12 @@ func mergeEngineResults(outcomes []EngineSearchOutcome, limit int) ([]SearchResu
 			rrf := 1.0 / float64(60+rank+1)
 			key, dedupable := normalizeResultURLForDedup(item.URL)
 			if item.Unresolved || !dedupable {
-				entry := &mergedEntry{
+				ordered = append(ordered, &mergedEntry{
 					result:     item,
 					engines:    map[string]struct{}{outcome.Engine: {}},
 					rrfScore:   rrf,
 					firstOrder: seq,
-				}
-				ordered = append(ordered, entry)
+				})
 				continue
 			}
 			existing, ok := byKey[key]
@@ -239,7 +482,6 @@ func mergeEngineResults(outcomes []EngineSearchOutcome, limit int) ([]SearchResu
 			}
 		}
 	}
-
 	sort.SliceStable(ordered, func(i, j int) bool {
 		ci, cj := len(ordered[i].engines), len(ordered[j].engines)
 		if ci != cj {
@@ -250,145 +492,41 @@ func mergeEngineResults(outcomes []EngineSearchOutcome, limit int) ([]SearchResu
 		}
 		return ordered[i].firstOrder < ordered[j].firstOrder
 	})
-
 	results := make([]SearchResult, 0, min(len(ordered), limit))
+	overflow := make([]*mergedEntry, 0, len(ordered))
+	domainCount := make(map[string]int, limit)
 	for _, entry := range ordered {
-		results = append(results, entry.result)
 		if len(results) >= limit {
 			break
 		}
+		host := resultHostForDiversity(entry.result.URL)
+		if !bypassDomainCap && host != "" && domainCount[host] >= localMaxPerDomain {
+			overflow = append(overflow, entry)
+			continue
+		}
+		if host != "" {
+			domainCount[host]++
+		}
+		results = append(results, entry.result)
+	}
+	for _, entry := range overflow {
+		if len(results) >= limit {
+			break
+		}
+		results = append(results, entry.result)
 	}
 	return results, enginesUsed
 }
 
-// SearchMulti concurrently runs selected anonymous headless browser engines
-// (capped at max 3 concurrent browser pages on HeadlessPool.searchSem, up to
-// 7 engines) together with built-in local HTTP free sources (DuckDuckGo,
-// You.com), merging and deduplicating results within the caller's deadline.
-func SearchMulti(
-	ctx context.Context,
-	headless *HeadlessPool,
-	free *FreeSearchRunner,
+func buildMultiSearchResponse(
 	req SearchRequest,
+	outcomes []EngineSearchOutcome,
+	merged []SearchResult,
+	enginesUsed []string,
+	headless *HeadlessPool,
+	browserEngines []string,
+	freeSources []string,
 ) (SearchResponse, error) {
-	req = normalizeSearchRequest(req)
-	if req.Query == "" {
-		return SearchResponse{}, errors.New("query is required")
-	}
-	browserEngines := filterUniqueAllowed(req.Sources, SupportedSearchEngines, maxEnginesPerSearch)
-	freeSources := filterUniqueAllowed(req.FreeSources, SupportedFreeSearchSources, len(SupportedFreeSearchSources))
-	if len(browserEngines) == 0 && len(freeSources) == 0 {
-		browserEngines = []string{"google", "bing", "baidu"}
-		freeSources = []string{"duckduckgo", "you"}
-	}
-
-	deadline := defaultMultiSearchDeadline
-	if req.DeadlineMS > 0 {
-		d := time.Duration(req.DeadlineMS) * time.Millisecond
-		if d < minMultiSearchDeadline {
-			d = minMultiSearchDeadline
-		}
-		if d > maxMultiSearchDeadline {
-			d = maxMultiSearchDeadline
-		}
-		deadline = d
-	}
-	searchCtx, cancel := context.WithTimeout(ctx, deadline)
-	defer cancel()
-
-	totalJobs := len(browserEngines) + len(freeSources)
-	outcomeCh := make(chan EngineSearchOutcome, totalJobs)
-
-	var wg sync.WaitGroup
-	// Launch local HTTP free sources immediately (zero browser slots).
-	if free != nil {
-		for _, source := range freeSources {
-			wg.Add(1)
-			go func(src string) {
-				defer wg.Done()
-				outcomeCh <- free.Search(searchCtx, src, req)
-			}(source)
-		}
-	}
-
-	// Launch browser engines against HeadlessPool.searchSem (max 3 concurrent
-	// pages across all callers). Per-engine timeouts start inside
-	// searchSingleEngine only AFTER acquiring searchSem and ensuring the
-	// browser is started, so queued engines and cold Chromium startups do not
-	// starve engine load budgets.
-	if headless != nil && len(browserEngines) > 0 {
-		if !headless.BrowserAvailable() {
-			for _, eng := range browserEngines {
-				outcomeCh <- EngineSearchOutcome{Engine: eng, Signal: SignalError, Error: ErrBrowserUnavailable.Error()}
-			}
-		} else {
-			for _, engine := range browserEngines {
-				wg.Add(1)
-				go func(eng string) {
-					defer wg.Done()
-					resp, err := headless.searchSingleEngine(searchCtx, eng, req)
-					if err != nil {
-						outcomeCh <- EngineSearchOutcome{Engine: eng, Signal: SignalError, Error: err.Error()}
-						return
-					}
-					outcomeCh <- EngineSearchOutcome{
-						Engine:  eng,
-						Signal:  resp.Signal,
-						Count:   len(resp.Results),
-						Results: resp.Results,
-					}
-				}(engine)
-			}
-		}
-	}
-
-	go func() {
-		wg.Wait()
-		close(outcomeCh)
-	}()
-
-	outcomes := make([]EngineSearchOutcome, 0, totalJobs)
-	var graceTimer *time.Timer
-	var graceCh <-chan time.Time
-	defer func() {
-		if graceTimer != nil {
-			graceTimer.Stop()
-		}
-	}()
-
-	expected := len(freeSources) + len(browserEngines)
-	if free == nil {
-		expected -= len(freeSources)
-	}
-	if headless == nil {
-		expected -= len(browserEngines)
-	}
-
-collectLoop:
-	for len(outcomes) < expected {
-		select {
-		case out, ok := <-outcomeCh:
-			if !ok {
-				break collectLoop
-			}
-			outcomes = append(outcomes, out)
-			if len(out.Results) > 0 && graceTimer == nil && len(outcomes) < expected {
-				grace := multiSearchGraceWindow
-				if headless != nil && headless.opts.MultiSearchGraceWindow > 0 {
-					grace = headless.opts.MultiSearchGraceWindow
-				}
-				graceTimer = time.NewTimer(grace)
-				graceCh = graceTimer.C
-			}
-		case <-graceCh:
-			cancel()
-			break collectLoop
-		case <-searchCtx.Done():
-			break collectLoop
-		}
-	}
-
-	merged, enginesUsed := mergeEngineResults(outcomes, req.Limit)
 	primaryEngine := ""
 	if len(enginesUsed) > 0 {
 		primaryEngine = enginesUsed[0]

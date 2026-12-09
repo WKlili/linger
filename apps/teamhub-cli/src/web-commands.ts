@@ -926,6 +926,7 @@ const webSearch: CommandDefinition = {
     type: "object",
     properties: {
       results: { type: "array", items: searchResultSchema },
+      backend: { type: "string" },
       engines_used: { type: "array", items: { type: "string" } },
       channel: { type: "string" },
     },
@@ -976,7 +977,16 @@ const webSearch: CommandDefinition = {
           body: body as never,
         }),
       )) as Json;
-      return { results: Array.isArray(result.results) ? result.results : [] };
+      const enginesUsed = Array.isArray(result.engines_used)
+        ? result.engines_used.filter((s): s is string => typeof s === "string")
+        : [];
+      return {
+        results: Array.isArray(result.results) ? result.results : [],
+        ...(typeof result.backend === "string" && result.backend
+          ? { backend: result.backend }
+          : {}),
+        ...(enginesUsed.length > 0 ? { engines_used: enginesUsed } : {}),
+      };
     };
     try {
       return await callSearch(
@@ -1027,9 +1037,16 @@ const webSearch: CommandDefinition = {
         ].join("\n"),
       )
       .join("\n\n");
+    const backend =
+      typeof result.backend === "string" ? result.backend : undefined;
     const used = Array.isArray(result.engines_used)
       ? result.engines_used.filter((s): s is string => typeof s === "string")
       : [];
+    if (backend === "rustxng") {
+      return used.length > 0
+        ? `${formatted}\n\nSources: rustxng (${used.join(", ")})`
+        : `${formatted}\n\nSources: rustxng`;
+    }
     if (used.length === 0) return formatted;
     const browserUsed = used.filter((s) =>
       (localSearchEngines as readonly string[]).includes(s),

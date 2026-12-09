@@ -23,10 +23,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - `internal/app`: routing, authentication, request decoding, response encoding,
   and error mapping. `app.go` and `feature*.go` build the domain services.
 - Connector authorization defaults to the public Web callback. For a desktop
-  request, pass only a validated one-time loopback address to Composio. For a
-  paired phone session, omit loopback callbacks so Composio renders its own
-  completion page instead of redirecting the phone to `localhost`. TeamHub
-  verifies connection status independently under the signed-in Account.
+  request, pass only a validated one-time loopback address to Composio.
+  TeamHub verifies connection status independently under the signed-in Account.
 - Google Calendar imports group events by their start day. A recurring
   instance without a current start uses its original start, including the
   date of an all-day occurrence.
@@ -97,15 +95,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   its answer in between.
 - Slack imports with thread replies enabled expand history messages with
   replies when their thread ID is absent or matches their message ID.
-- Composio requests preserve context cancellation when waiting for headers or
-  reading a response body, so callers can distinguish stopped work from an
-  upstream transport or response failure.
 - `internal/<feature>`: business behavior, transactions and data access with
   package tests: `collaboration` (Human Rooms and Messages),
   `agentregistry` (Agents, starter Agents, Skill bindings, Another Me),
-  `voice` (voice features), `imchannel` (network IM channel bindings, sealed
-  credentials via `secretbox`, interactive pairing, and inbound/outbound Another
-  Me routing), and the older feature packages.
+  `voice` (voice features), and the older feature packages.
 - `internal/store/queries`: sqlc SQL sources; generated files live in `internal/store`.
 - `internal/skill`: parses Skill Packages, resolves effective Skill sets, and
   reconciles the repository-level built-in Skill catalog into TeamHub.
@@ -240,15 +233,6 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Document reads are live-latest and mutations retain CAS. CLI business
   operations use current Agent/resource authority, not Context/Run prerequisites.
 
-- `teamhub task create --skill <name>` selects effective Skills by name.
-  Delegation resolves the list under the Skill policy lock and freezes each
-  selected manifest's identity, description, and effort in the Task
-  generation's run spec. It also stores the highest selected effort there.
-  `thinking-effort` takes precedence over `effort` when both are set.
-  Uploads validate both fields and store canonical lowercase values with
-  `off` stored as `none`. An AlterEgo reads the frozen selection with its
-  Execution Context. Skill bindings still govern access to projected files.
-
 - An Agent writes only in its Context Room. To act in another Room, an
   AnotherMe in its direct chat uses Room handoff (`internal/agentroomhandoff`,
   `teamhub room handoff`): TeamHub posts a hidden `agent_runtime` message,
@@ -326,9 +310,6 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Runtime status coordination, and Local Computer state. Expose
   command-oriented generated APIs; never expose generic table CRUD to Agent
   Service.
-- The waiting-Run scan uses the same Document comment eligibility check as
-  claim. Keep eligible Runs discoverable even when the Context is already
-  active so a failed executor bind can recover without another revision.
 - Never import another app's source or log Runtime secrets.
 - Before opening or updating a long-lived branch with SQL migrations, fetch
   the current target branch, sync its migrations, and run
@@ -466,15 +447,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   extraction completes and resolves `ffmpeg`/`ffprobe` lazily, preferring
   `TEAMHUB_VOICE_TOOLS_BIN` over system `PATH` (falling back to `PATH` without
   caching until the bundled binaries appear).
-  `internal/voicekey` resolves the Soniox, xAI and OpenAI Live keys at each use, the
+  `internal/voicekey` resolves the Soniox and xAI keys at each use, the
   environment key over one saved in the product (`voice_provider_keys`, sealed
   with `TEAMHUB_SECRET_ENCRYPTION_KEY`), so a save applies without a restart
   on every replica. A save wakes the Node Services voice workers best effort.
-  OpenAI Live dispatches target `linger-openai-live-runtime` so a legacy Grok
-  worker cannot receive the call. Unknown explicit engines fail dispatch.
-  Only a save checks a key with its provider, never a use. OpenAI checks
-  model access without placing a call. Its 429 quota or budget codes map to
-  `VOICE_KEY_NO_BALANCE` and throttling maps to `VOICE_PROVIDER_RATE_LIMITED`. A Soniox key is
+  Only a save checks a key with its provider, never a use. A Soniox key is
   also probed on the realtime stream (the start request, no audio, five
   seconds at most), and Soniox's HTTP status gives a refusal its code
   (`VOICE_KEY_REJECTED`, `VOICE_KEY_NO_BALANCE`,
@@ -497,18 +474,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `POST /v0/agent-runtime/local-computers/local-tts` publishing `local-tts`
   invalidations). `voice_sessions.speech_config` persists the
   resolved `SpeechDispatchConfig` for a session so LiveKit dispatch metadata
-  stays identical across reconnects and reconciles. Its `tts` part is set when
-  the account's read-aloud engine is `local` and an online Computer
-  reports a downloaded TTS model (the selected one, when a model is selected),
-  enabling Cascaded Live (`cascaded_live_supported`) only for ready local TTS
-  while keeping sessions without an eligible online target free of reply tracks
-  or model warmups. After creating a Web Meeting session, TeamHub sends a
-  best-effort local speech `load` to the resolved Computer in parallel with
-  the publisher's LiveKit connection. A loading model or a recent loaded
-  snapshot suppresses the hint. This short-lived voice action must start
-  immediately and expires in five seconds, so it runs outside the job queue
-  and is never retried. Recording never waits for it. The normal track ASR
-  warm-up remains authoritative. Archive transcript
+  stays identical across reconnects and reconciles. Its `tts` part is set only
+  when the account's read-aloud engine is local and an online Computer reports
+  a downloaded TTS model (the selected one, when a model is selected), so a
+  session without one publishes no reply track and warms no model. Archive transcript
   recovery routes `provider: "local"` sessions back to local ASR (via Node
   Services `/internal/v1/voice/local-asr/transcribe` or `VOICE_LOCAL_ASR_URL`,
   serially on 25 s non-overlapping quiet-cut blocks without requiring a Soniox
@@ -516,11 +485,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Computer has a foreground local recording or connected dictation) while cloud
   sessions continue recovering through Soniox. `VoiceMediaPolicy` keeps
   `voice_media_supported` as the unified boolean while adding optional
-  `active_speech_provider`, `speech_provider`, `local_speech_enabled`,
-  `local_speech_available`, and `local_speech_ready`, and keeps `live_supported`
-  and `live_enabled` false whenever local speech is the selected or active
-  source so neither cloud Live provider receives local speech. Explicit cloud
-  engine choices require their own key. Legacy calls prefer Grok, then GPT-Live.
+  `active_speech_provider`, `local_speech_enabled`, `local_speech_available`,
+  and `local_speech_ready`.
   `LINGER_LOCAL_SPEECH` (`on`/`off`, on by default) gates local speech: off,
   speech resolution reads
   no Computer and ignores `VOICE_LOCAL_ASR_URL`, a saved `local` preference
@@ -532,55 +498,44 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - Web search: `internal/websearch` runs Agent searches and page reads through
   Tavily, Brave, Firecrawl and Exa with deployment-wide keys in
   `web_search_keys` (sealed with `TEAMHUB_SECRET_ENCRYPTION_KEY`, read at each
-  call) and settings (`default_backend`, `allow_provider_open` default false) in
-  `web_search_settings`. Per-Human local search preferences (`enabled`,
-  1–7 browser `sources`, `free_sources`, `result_limit`) live in
-  `web_local_search_preferences` and 24-hour search tip notice throttles live in
-  `web_search_notice_throttles` (migration `00929`); `GET /v0/web-search/backends`
-  and `PUT /v0/web-search/local-search` scope reads/writes to the caller's
-  Human actor (`tenant_id` rejected with `400` when unrecognized), and
-  `POST /api/agent/v1/web/local-search/config` reads preferences or mutates them
-  only during a live Human-initiated direct-chat Run (emitting a non-waking
-  `web_local_search_updated` Room notice). Retired backends (`duckduckgo`, `you`)
-  are removed from active lists and answer `400 invalid_input` with `details.next`;
-  persisted retired defaults are treated as unset and cleaned up by migration `00927`.
+  call) and settings (`default_backend`, `allow_provider_open` default true) in
+  `web_search_settings`. Retired backends (`duckduckgo`, `you`) are removed from
+  active lists and answer `400 invalid_input` with `details.next`; persisted
+  retired defaults are treated as unset and cleaned up by migration `00919`.
   TeamHub calls only the providers' fixed API hosts; the CLI reads `direct`
   pages itself. Without a named backend, search picks the chosen default when
   usable else the first usable key (`tavily` → `brave` → `firecrawl` → `exa`).
-  Default searches never return `409 search_key_requested`: no usable key makes
-  no external call, includes `details.local_search`, and either returns
-  `503 local_search_disabled` (when local search is disabled) or posts at most
-  one non-waking `setup_tip` card per Human every 24 hours (suppressed when the
-  caller passes `client_fallback_receipt: true` and instead posts a throttled
-  lightweight `web_search_tip` Room notice via `POST /api/agent/v1/web/search-notices`)
-  and returns `503 dependency_unavailable` with `details.next: ["browser_search"]`;
-  provider failures (quota exhaustion, rate limits, unsupported filters, or
-  unavailability) keep their provider status/code and details, omitting
-  `details.next` when local search is disabled.
+  Default searches never return `409 search_key_requested`: when no usable
+  provider key succeeds and the sponsor Human's `local_search.enabled` is true,
+  TeamHub first tries the managed RustXNG metasearch sidecar when `RUSTXNG_URL`
+  is configured (L1 SWR cache 3m/15m + detached `singleflight`, circuit breaker
+  opening for 30s after 3 consecutive failures with a single half-open probe,
+  Unicode script language routing, URL canonicalization + `plainText`/`webURL`
+  sanitization + weighted RRF + per-host diversity cap bypassed on `--site`,
+  honoring `local_search.limit` when `--limit` is omitted, and a quality gate).
+  When `RUSTXNG_URL` is unset or RustXNG misses the quality gate/fails, no
+  usable key posts at most one non-waking `setup_tip` card per Human every 24
+  hours (for legacy CLIs without `client_fallback_receipt`) and returns
+  `503 dependency_unavailable` with `details.next: ["browser_search"]`; quota
+  exhaustion posts a non-waking `quota_tip` card and returns
+  `402 search_quota_exhausted` with `details.next: ["browser_search"]`; rate
+  limits and unavailability post no card and return their failure code with
+  `details.next: ["browser_search"]`. When `local_search.enabled` is false,
+  TeamHub skips both RustXNG and `browser_search` and answers
+  `503 local_search_disabled`.
   Non-waking tip cards never overwrite pending blocking cards and never wake
   any Agent when dismissed, expired, or settled by a key save. Named
   `--backend` and `web connect` keep blocking `search_key` cards (`409
 search_key_requested`) with request replay on key save. `include_quota=false`
-  lists active backends, `allow_provider_open`, and `local_search` without
-  calling providers. AnotherMe onboarding skips the legacy
-  `profile_setup_web_search` card (`SetOnboardingWebSearchNeeded` returns false)
-  and advances directly from apps to `profile_setup_sources` since local browser
-  search works out of the box. Effective Agent resources (`GET /v0/agents/{agentId}/effective-resources`)
+  lists active backends and `allow_provider_open` without calling providers.
+  AnotherMe onboarding inserts a skippable `profile_setup_web_search` card
+  (Exa, Tavily) between apps and sources when keys can be saved and none is
+  saved yet. Effective Agent resources (`GET /v0/agents/{agentId}/effective-resources`)
   expose usable saved key backend IDs in `web_search_key_backends` and fold
   them into `effective_sha256`.
   Provider titles and snippets strip HTML with a tokenizer, preserving literal
   comparisons and quoted attribute boundaries. The formatter decodes entities
   once after tokenization and then applies the character limit.
-  Signed-in local browser reading is authorized per `(tenant, human, agent,
-registrable domain)` in `web_site_authorizations` (migration `00928`):
-  `POST /api/agent/v1/web/site-authorizations/check` verifies active grants
-  and, when `request_if_missing` is true, posts a blocking `web_site_auth`
-  decision card (30-minute TTL; `once` grants expire after 1 hour, `always`
-  grants persist until revoked via `GET/DELETE /v0/web-search/site-authorizations`).
-  `POST /api/agent/v1/web/site-receipts` records per-Run aggregated
-  `web_site_access` Room notices in `web_site_access_receipts`, emitting a
-  `message.notice.updated` Room Event in the same transaction when incrementing
-  an existing receipt message.
 - Local models: `local_computer_model_snapshots` keeps each Computer's latest
   model library snapshot and the last host any snapshot carried; removing the
   Computer deletes the row in the same transaction. Recording a snapshot
@@ -611,16 +566,6 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   (`check`, `apply`, `rollback`, `dismiss`) enforces owner-only access and
   online freshness (`internal/app/handlers_local_models_kit.go`), forwarding
   through `roomagent.LocalModelsKitManagement`.
-- Per-model in-place inference engine upgrades (`action: "upgrade_engine"` on
-  `POST .../local-models/{modelId}/actions` in
-  `internal/app/handlers_local_models.go`): for a loaded model, checks
-  `agentregistry.BusyComputerModelAgents` for active Pi Runs targeting that
-  model's `pi_model` and returns `409 AGENT_HAS_ACTIVE_RUNS` with busy Agent
-  names unless `defer_until_idle: true` (forwarding to the Daemon to wait for
-  idle) or `force_terminate: true` (terminating those Runs via
-  `TerminateComputerModelWork` before forwarding). `sanitizeLocalModelsSnapshot`
-  and `localModelsView` validate and scrub `engine_update` diagnostics and strip
-  non-owner error details/paths.
 - A Computer's model source lives on the Computer
   (`internal/app/handlers_model_source.go`); TeamHub never stores a BYOK key.
   On direct-Pi Computers (`ModelSourceStatus.direct_pi == true`), BYOK and
@@ -646,34 +591,17 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   refusals return generic `MODEL_SOURCE_FAILED` (HTTP 502), and timeouts,
   `MODEL_SOURCE_EXPIRED`, or client disconnects return `MODEL_SOURCE_UNCONFIRMED`
   (HTTP 504).
-- Browser takeover (`internal/app/handlers_browser_takeover.go`) requires
-  the Computer owner's paired phone on its current Noise connection. Check
-  the running context and Room in `ListBrowserTakeoverRuns` on every call.
-  The optional same-host Daemon socket only carries transient commands and
-  bounded responses. Never persist requests, frames, or leases in a command
-  ledger, log, or Room. The Mobile Gateway listens on the private socket
-  even when the job queue is disabled. A new request wakes the listener.
-  Recheck at delivery deadlines and after one minute of silence. `internal/mobilepush` rechecks each
-  phone's grant, decision preference and presence until it sends a
-  content-free verification alert or the request ends. A desktop left
-  open defers the alert for at most 30 seconds. Notification handles
-  never contain Run or takeover IDs. See `docs/mobile.md` for the protocol.
-- Mobile Gateway (`internal/mobilegateway`) runs whenever `LINGER_SECRET_SEED`
-  supplies a static key secret (without one, pairing and relay endpoints answer
-  `503 MOBILE_UNAVAILABLE`). It keeps one Relay control link per
+- Mobile Gateway (`internal/mobilegateway`) is gated by `TEAMHUB_MOBILE_ENABLED`
+  (default `false`). When off, TeamHub starts no LAN listener, Relay links, or
+  mobile push worker, reports `mobile_enabled: false` on `GET /v0/session`, and
+  answers `503 MOBILE_NOT_AVAILABLE` on `/v0/me/phone*` and `/v0/mobile/relays*`.
+  When enabled, it keeps one Relay control link per
   enabled node in `mobile_relay_nodes` (`internal/mobilerelay`): the official
   nodes TeamHub adds at start, a node `TEAMHUB_MOBILE_RELAY_URL` adds, and
-  custom nodes from `/v0/mobile/relays`, gated deployment-wide by the persisted
-  `mobile_relay_settings.enabled` master switch (`PATCH /v0/mobile/relays`).
-  After any list or master-switch change call `syncMobileRelays`, which hands
-  the enabled nodes (or an empty list when the master switch is off) to
-  `Gateway.SetRelays`; unchanged links stay up. `TEAMHUB_MOBILE_RELAY_URL` set
-  empty keeps no Relay link. docs/mobile.md and docs/adr/0005 describe the
-  protocol.
-- Session retention detaches expired or revoked device Sessions before deleting
-  unreferenced Sessions. It skips locked phones until a later sweep. Approval and
-  removal belong to the phone key. Only approved, non-removed phones can obtain
-  a replacement Session on resume.
+  custom nodes from `/v0/mobile/relays`. After any list change call
+  `syncMobileRelays`, which hands the enabled nodes to `Gateway.SetRelays`;
+  unchanged links stay up. `TEAMHUB_MOBILE_RELAY_URL` set empty keeps no
+  Relay link. docs/mobile.md and docs/adr/0005 describe the protocol.
 - Permission cards store the owner selected from the Computer's status before
   creation. Embedded Computer Use cards target Linger. Cards settle on grants
   for their stored subject. The request response returns the permission groups
@@ -753,9 +681,6 @@ newest_at]`, sampled newest first up to `600` bytes/message and `16 KiB`
   either already points at `baseRevisionID` or lags behind only via earlier
   `activity-sync-v1` revisions (never swallowing pending human edits or Profile
   generations).
-- Runtime presentation event reads include the Room ID of a bound output
-  Message. An Agent can publish into the Run's Room, its parent, or a Thread
-  in the same collaboration Room.
 - Same-Run duplicate visible message guard (`internal/messagecreation/duplicate.go`):
   for an Agent send whose `X-TeamHub-Run-Id` resolves to an active `running`
   Local Run in the target collaboration Room (`POST /api/agent/v1/messages/commit`,
@@ -771,32 +696,3 @@ newest_at]`, sampled newest first up to `600` bytes/message and `16 KiB`
   `details.existing_message_id`. Different Runs, different Rooms/Inboxes,
   distinct reply targets, distinct text, or attachment/document/fragment
   differences are not rejected.
-- Tenant Room activity (`GET /v0/tenants/{tenantId}/room-activity`,
-  `ListRunningRoomIDsForTenantAccount` and `ListFailedRoomIDsForTenantAccount`):
-  `running_room_ids` includes both active unreplied Meta Local Runs and visible
-  non-quiet `running` background Tasks (delegated Tasks via `origin` room links
-  and Voice Live Tasks via `home_room_id`, rolling Thread origins to their
-  parent Room, excluding `waiting_for_approval`, and excluding pending Tasks
-  whose Local Computer is offline unless an AlterEgo Local Run is already
-  `running`). Both `running_room_ids` and `failed_room_ids` enforce active
-  Human participation (`room_actor_participating`) and non-deleted Room/Thread
-  visibility.
-- Background Task live status (`GET /v0/rooms/{roomId}/background-tasks` in
-  `internal/collaboration/room_control.go` and `background_task_status.go`):
-  each visible (non-quiet) active Task is read with its primary active Local
-  Run (executing Run first, otherwise next claimable Run in chat-first arrival
-  order) and live presentation events inside one `RepeatableRead` `ReadOnly`
-  transaction (`ListRoomVisibleBackgroundTasks` +
-  `ListBackgroundTaskRunLiveEvents`). Each summary includes optional `status`
-  (`pending`, `queued`, `loading_local_model`, `yielded`,
-  `waiting_for_approval`, `waiting_background`, `running`), `active_run_id`,
-  `event_ordinal`, `queue_ahead`, `activity_phase`, and `activity_kind`; a
-  post-wait activity/plan/output watermark prevents completed steps from
-  resurrecting obsolete waiting states. `OfferRuntimePresentationEvents`
-  accepts `stage: "yielded"` on `status: "queued"`; `RequeueLocalRun` appends
-  an attempt-scoped `queued` status event and republishes status; and visible
-  Task Run status/activity/plan changes, `RequeueLocalRun`, and Task execution
-  status transitions publish lightweight `room-background-tasks`
-  (`InvalidateRoomBackgroundTasks`, registered in `human-events.yaml`) hints to
-  every origin/home Room (`ListTaskOriginRoomIDs`, excluding quiet Tasks)
-  without adding origin `room_events` rows or locks.

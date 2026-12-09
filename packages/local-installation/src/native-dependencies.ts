@@ -204,6 +204,55 @@ export async function readPublishedVoiceTools(
     validateNativeVoiceTools(source, path.dirname(path.resolve(file))),
   );
 }
+/**
+ * The RustXNG binary and curated settings.toml Native search runs beside the
+ * services, in one archive per target (scripts/prepare-native-search-tools.mjs).
+ */
+export interface NativeSearchTools {
+  target: NativeTarget;
+  url?: string;
+  mirrors?: string[];
+  file?: string;
+  sha256: string;
+  bytes: number;
+  rustxngVersion: string;
+}
+export function validateNativeSearchTools(
+  value: unknown,
+  directory?: string,
+): NativeSearchTools {
+  const extra = value as NativeSearchTools;
+  const source = validateArchive(value, directory, "search tools");
+  if (
+    !(nativeTargets as readonly string[]).includes(extra.target) ||
+    !/^\d+\.\d+\.\d+$/.test(extra.rustxngVersion ?? "")
+  )
+    throw new Error(
+      "Native search tools metadata requires a supported target and pinned RustXNG version.",
+    );
+  return {
+    ...source,
+    target: extra.target,
+    rustxngVersion: extra.rustxngVersion,
+  };
+}
+export async function readPublishedSearchTools(
+  file: string,
+): Promise<NativeSearchTools[] | undefined> {
+  let value;
+  try {
+    value = JSON.parse(await readFile(file, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw new Error("Invalid native distribution metadata.", { cause: error });
+  }
+  if (value?.searchTools === undefined) return;
+  if (!Array.isArray(value.searchTools))
+    throw new Error("Invalid native search tools metadata.");
+  return value.searchTools.map((source: unknown) =>
+    validateNativeSearchTools(source, path.dirname(path.resolve(file))),
+  );
+}
 export async function readNativeToolVersions(repo: string) {
   const pkg = JSON.parse(
     await readFile(path.join(repo, "package.json"), "utf8"),
@@ -1380,4 +1429,110 @@ export async function prepareNativeVoiceTools(options: {
     }),
   );
   return { bin, livekit: path.join(bin, `livekit-server${exe}`) };
+}
+
+function parseNativeSearchToolsForHost(): NativeSearchTools | undefined {
+  const target = `${process.platform}-${process.arch}`;
+  const raw = process.env.LINGER_NATIVE_SEARCH_TOOLS_JSON;
+  if (!raw) return undefined;
+  let sources: NativeSearchTools[];
+  try {
+    const decoded = JSON.parse(raw);
+    if (!Array.isArray(decoded)) throw new Error();
+    sources = decoded.map((source) => validateNativeSearchTools(source));
+  } catch {
+    throw new Error("Native search tools distribution metadata is invalid.");
+  }
+  return sources.find((source) => source.target === target);
+}
+
+/**
+ * Reports whether LINGER_NATIVE_SEARCH_TOOLS_JSON includes a valid entry for
+ * this host's `${platform}-${arch}` target.
+ */
+export function hasNativeSearchToolsForHost(): boolean {
+  try {
+    return parseNativeSearchToolsForHost() !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The verified RustXNG binary and settings.toml for this computer, from
+ * LINGER_NATIVE_SEARCH_TOOLS_JSON; undefined when the distribution ships none.
+ */
+export async function prepareNativeSearchTools(options: {
+  home: string;
+  signal: AbortSignal;
+  onEvent?: (event: InstallerEvent) => void;
+  fetcher?: typeof fetch;
+}): Promise<
+  { bin: string; rustxng: string; settingsPath: string } | undefined
+> {
+  const tools = parseNativeSearchToolsForHost();
+  if (!tools) return undefined;
+  const nativeRoot = path.join(path.resolve(options.home), "tools/native");
+  await privateDirectory(path.resolve(options.home));
+  await privateDirectory(path.join(path.resolve(options.home), "tools"));
+  await privateDirectory(nativeRoot);
+  const name = `RustXNG ${tools.rustxngVersion}`;
+  const startedAt = Date.now();
+  const directory = await acquireNativeArtifact(
+    path.join(nativeRoot, "components"),
+    {
+      ...(tools.file !== undefined
+        ? { file: tools.file }
+        : { url: tools.url!, mirrors: tools.mirrors }),
+      algorithm: "sha256",
+      digest: tools.sha256,
+      maxBytes: tools.bytes,
+      label: "search tools",
+    },
+    options.signal,
+    (completed, total) =>
+      options.onEvent?.({
+        kind: "stage",
+        stage: "release",
+        state: "running",
+        message:
+          completed === total
+            ? `Verifying and extracting private ${name}`
+            : tools.file !== undefined
+              ? `Copying bundled ${name}`
+              : `Downloading private ${name}`,
+        progress: {
+          completed,
+          total,
+          unit: "bytes",
+          subject: tools.file !== undefined ? "bundled" : "dependency",
+        },
+      }),
+    options.fetcher,
+    options.home,
+  );
+  options.onEvent?.({
+    kind: "log",
+    stage: "release",
+    message: `Prepared private ${name} in ${((Date.now() - startedAt) / 1000).toFixed(1)}s.\n`,
+  });
+  const bin = path.join(directory, "bin");
+  const exe = process.platform === "win32" ? ".exe" : "";
+  const rustxng = path.join(bin, `rustxng${exe}`);
+  const settingsPath = path.join(directory, "settings.toml");
+  const required = [rustxng, settingsPath];
+  const exists = await Promise.all(
+    required.map((file) =>
+      stat(file).then(
+        (info) => info.isFile(),
+        () => false,
+      ),
+    ),
+  );
+  if (!exists.every(Boolean)) {
+    throw new Error(
+      "Native search tools archive is missing rustxng or settings.toml.",
+    );
+  }
+  return { bin, rustxng, settingsPath };
 }

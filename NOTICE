@@ -114,6 +114,14 @@ third_party/licenses/.
    (imsg-macos.zip) when the iMessage channel is enabled; it is not bundled.
    License text: third_party/licenses/imsg-MIT.txt
 
+9. RustXNG metasearch sidecar
+   Used unmodified as a separate HTTP JSON metasearch service (Docker sidecar
+   or standalone native child process) under its own license:
+   - RustXNG v0.40.1 (AGPL-3.0-or-later):
+     https://gitlab.com/sahenjp/rustxng-mirror/-/tags/v0.40.1
+     Upstream LICENSE and NOTICE are shipped alongside the RustXNG binary and
+     container image.
+
 README demo materials
    Files: assets/linger-story.webp, assets/linger-story.mp4
    Metal 011 by ambientCG, released under CC0 1.0 Universal.

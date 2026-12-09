@@ -31,11 +31,13 @@ import {
 } from "./instance.js";
 import {
   prepareNativeDependencies,
+  prepareNativeSearchTools,
   prepareNativeVoiceTools,
   resolveNativeVoiceToolsPlan,
 } from "./native-dependencies.js";
 import { linuxNodeFdHygieneArgs } from "./native-process-fds.js";
 import { readLiveKitSettings, startNativeLiveKit } from "./native-livekit.js";
+import { readRustXNGSettings, startNativeRustXNG } from "./native-rustxng.js";
 import {
   checkNativeRuntime,
   resolveBundleRuntimeEnv,
@@ -136,6 +138,7 @@ export const nativeServices = [
   "node-services",
   "teamhub",
   "livekit",
+  "rustxng",
   "postgres",
 ] as const;
 
@@ -1458,6 +1461,9 @@ async function runNativeSource(
           ? undefined
           : options.launchVoiceToolsBackground;
       let voice: { bin: string; livekit: string } | undefined;
+      let searchTools:
+        | { bin: string; rustxng: string; settingsPath: string }
+        | undefined;
       let voiceDeferred = false;
       let voicePlanFailed = false;
       let voicePortUnavailable = false;
@@ -2000,6 +2006,23 @@ async function runNativeSource(
               "Voice stays off: this installation has no voice tools for this computer.\n",
           });
         }
+        if (configured.rustXNG) {
+          searchTools = await timed("Preparing the search tools", () =>
+            prepareNativeSearchTools({
+              home,
+              signal,
+              onEvent: emit,
+            }),
+          ).catch((error: unknown) => {
+            if (signal.aborted) throw error;
+            emit({
+              kind: "log",
+              stage,
+              message: `The search tools could not be prepared: ${error instanceof Error ? error.message : String(error)}\n`,
+            });
+            return undefined;
+          });
+        }
         // node-services downloads its voice model packages from the region's
         // registry first, and nothing it starts probes again. On a cold offline
         // install with no cached region, start the probe in the background so
@@ -2055,6 +2078,10 @@ async function runNativeSource(
                   .join(path.delimiter),
               }
             : { TEAMHUB_VOICE_MEDIA: "off", LINGER_LOCAL_SPEECH: "off" }),
+          // Clear any inherited or developer .env RUSTXNG_URL when Native did
+          // not prepare its own RustXNG binary so TeamHub never dials an
+          // unowned or unstarted loopback port.
+          ...(searchTools && configured.rustXNG ? {} : { RUSTXNG_URL: "" }),
         });
         let env = buildEnv();
         await timed("Protecting the instance data directories", () =>
@@ -2298,11 +2325,12 @@ async function runNativeSource(
             }
           : {};
         const nodeServicesSettings = JSON.stringify({ ...shared, ...proxied });
-        // TeamHub also restarts for a new identity key; the digest keeps the
-        // key itself out of the process record.
+        // TeamHub also restarts for a new identity key or search-tools state;
+        // the digest keeps the key itself out of the process record.
         const teamhubSettings = JSON.stringify({
           ...shared,
           ...proxied,
+          ...(searchTools ? { search: searchTools.rustxng } : {}),
           identity: createHash("sha256").update(identityKey).digest("hex"),
         });
         const storedBefore = await loadInstance({ name: current.name, home });
@@ -2374,6 +2402,25 @@ async function runNativeSource(
             (await inspectNativeProcess(current.root, "livekit")).running
           )
             await stopNativeProcess(current.root, "livekit");
+        };
+        const bindRustXNG = async () => {
+          const rustXNG =
+            searchTools && (await readRustXNGSettings(current.root));
+          if (searchTools && rustXNG) {
+            if (!(await inspectNativeProcess(current.root, "rustxng")).running)
+              started.push("rustxng");
+            await startNativeRustXNG({
+              root: current.root,
+              executable: searchTools.rustxng,
+              settingsPath: searchTools.settingsPath,
+              settings: rustXNG,
+              proxyEnvSource: env,
+              signal,
+            });
+          } else if (
+            (await inspectNativeProcess(current.root, "rustxng")).running
+          )
+            await stopNativeProcess(current.root, "rustxng");
         };
         const finalizeServiceRegion = async () => {
           if (regionResolved) return;
@@ -2825,6 +2872,7 @@ async function runNativeSource(
           // services can never take its port.
           const ends = await beginServices();
           await bindLiveKit();
+          await bindRustXNG();
           timer.enter("services");
           checks = await runParallelTail(
             () => prepareRuntimeSide("runtime"),
@@ -2893,6 +2941,7 @@ async function runNativeSource(
           await migrate("services");
           const ends = await beginServices();
           await bindLiveKit();
+          await bindRustXNG();
           // LiveKit has bound its port and migrations have succeeded; await any
           // eager background runtime recovery, then run foundation and gateway
           // preparation in parallel with service startup and account
@@ -3207,10 +3256,12 @@ async function reclaimEarlierProcesses(
 ) {
   const source = requireNative(instance);
   const liveKit = await readLiveKitSettings(instance.root);
+  const rustXNG = await readRustXNGSettings(instance.root);
   const ended = await reclaimNativeOrphans(instance.root, {
     ports: [
       ...Object.values(source.ports),
       ...(liveKit ? [liveKit.httpPort] : []),
+      ...(rustXNG ? [rustXNG.httpPort] : []),
     ],
     paths: [home, instance.root, source.repo],
   });

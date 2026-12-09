@@ -98,7 +98,9 @@ vi.mock("./apple-developer-tools.js", () => ({
   installAppleDeveloperTools: vi.fn(),
 }));
 vi.mock("./native-dependencies.js", () => ({
+  hasNativeSearchToolsForHost: vi.fn(() => false),
   prepareNativeDependencies: vi.fn(),
+  prepareNativeSearchTools: vi.fn(async () => undefined),
   prepareNativeVoiceTools: vi.fn(),
   resolveNativeVoiceToolsPlan: vi.fn(),
 }));
@@ -1724,7 +1726,14 @@ test("stops native business services even if owned gateway shutdown reports a fa
   ).rejects.toThrow("Gateway unavailable");
   expect(
     vi.mocked(stopNativeProcess).mock.calls.map((call) => call[1]),
-  ).toEqual(["web", "node-services", "teamhub", "livekit", "postgres"]);
+  ).toEqual([
+    "web",
+    "node-services",
+    "teamhub",
+    "livekit",
+    "rustxng",
+    "postgres",
+  ]);
 });
 
 test("a full disk ends startup at once instead of at the deadline", async () => {
@@ -5373,11 +5382,12 @@ test("logs per-step stop timings and a summary even on partial stop failure", as
     expect.stringMatching(/^Stopped native node-services in [\d.]+s\.$/),
     expect.stringMatching(/^Stopped native teamhub in [\d.]+s\.$/),
     expect.stringMatching(/^Stopped native livekit in [\d.]+s\.$/),
+    expect.stringMatching(/^Stopped native rustxng in [\d.]+s\.$/),
     expect.stringMatching(/^Stopped native postgres in [\d.]+s\.$/),
     expect.stringMatching(/^Stopped native orphans in [\d.]+s\.$/),
     expect.stringMatching(/^Stopped native model gateway in [\d.]+s\.$/),
     expect.stringMatching(
-      /^Native stop timings \(s\): computer [\d.]+, web [\d.]+, node-services [\d.]+, teamhub [\d.]+, livekit [\d.]+, postgres [\d.]+, orphans [\d.]+, gateway [\d.]+\.$/,
+      /^Native stop timings \(s\): computer [\d.]+, web [\d.]+, node-services [\d.]+, teamhub [\d.]+, livekit [\d.]+, rustxng [\d.]+, postgres [\d.]+, orphans [\d.]+, gateway [\d.]+\.$/,
     ),
   ]);
 

@@ -57,5 +57,14 @@
       "livekitVersion": "1.13.6",
       "ffmpegVersion": "8.1.2"
     }
+  ],
+  "searchTools": [
+    {
+      "target": "darwin-arm64",
+      "file": "native/search-tools-rustxng-0.40.1-darwin-arm64-9eb787002a7e9779052812976b9d7ae76d53907df07b840415e561998b35f268.tar.gz",
+      "sha256": "9eb787002a7e9779052812976b9d7ae76d53907df07b840415e561998b35f268",
+      "bytes": 13642583,
+      "rustxngVersion": "0.40.1"
+    }
   ]
 }

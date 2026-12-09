@@ -24,7 +24,11 @@ func (a *App) registerWebSearch(cfg config.Config, deps Deps) error {
 	if err != nil {
 		return err
 	}
-	a.webSearch = websearch.New(a.queries, box, deps.WebSearch, a.logger)
+	endpoints := deps.WebSearch
+	if endpoints.RustXNG == "" {
+		endpoints.RustXNG = cfg.WebSearch.RustXNGURL
+	}
+	a.webSearch = websearch.New(a.queries, box, endpoints, a.logger)
 	return nil
 }
 

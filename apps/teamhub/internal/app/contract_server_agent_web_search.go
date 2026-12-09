@@ -62,7 +62,8 @@ func (a *App) searchAgentWeb(c *gin.Context) {
 		request.Sites = *input.Sites
 	}
 	clientFallbackReceipt := input.ClientFallbackReceipt != nil && *input.ClientFallbackReceipt
-	a.runAgentWebRequest(c, token, auth, request, clientFallbackReceipt)
+	explicitLimit := input.Limit != nil
+	a.runAgentWebRequest(c, token, auth, request, clientFallbackReceipt, explicitLimit)
 }
 
 func (a *App) openAgentWebPage(c *gin.Context) {
@@ -71,7 +72,7 @@ func (a *App) openAgentWebPage(c *gin.Context) {
 	if !ok {
 		return
 	}
-	a.runAgentWebRequest(c, token, auth, websearch.Request{Command: websearch.CommandOpen, Backend: websearch.Backend(input.Backend), URL: input.Url}, false)
+	a.runAgentWebRequest(c, token, auth, websearch.Request{Command: websearch.CommandOpen, Backend: websearch.Backend(input.Backend), URL: input.Url}, false, false)
 }
 
 // runAgentWebRequest runs one search or page open. Named backends keep
@@ -81,7 +82,7 @@ func (a *App) openAgentWebPage(c *gin.Context) {
 // disabled, or 503/402 with details.next=["browser_search"]. Newer CLIs set
 // client_fallback_receipt=true and report a lightweight Room notice only after
 // local fallback search succeeds; legacy CLIs keep the non-blocking tip card.
-func (a *App) runAgentWebRequest(c *gin.Context, token string, auth agentauth.Authorization, request websearch.Request, clientFallbackReceipt bool) {
+func (a *App) runAgentWebRequest(c *gin.Context, token string, auth agentauth.Authorization, request websearch.Request, clientFallbackReceipt, explicitLimit bool) {
 	normalized, err := websearch.Normalize(request)
 	if errors.Is(err, websearch.ErrDeprecatedBackend) {
 		next := []api.AgentApiErrorDetailsNext{api.AgentApiErrorDetailsNextBrowserSearch}
@@ -112,12 +113,16 @@ func (a *App) runAgentWebRequest(c *gin.Context, token string, auth agentauth.Au
 		if results == nil {
 			results = []websearch.Result{}
 		}
-		c.JSON(http.StatusOK, gin.H{"results": results, "backend": string(outcome.Backend)})
+		resp := gin.H{"results": results, "backend": string(outcome.Backend)}
+		if len(outcome.EnginesUsed) > 0 {
+			resp["engines_used"] = outcome.EnginesUsed
+		}
+		c.JSON(http.StatusOK, resp)
 	case !errors.As(err, &failure):
 		a.logger.Error("web_search.request_failed", "request_id", c.GetString("request_id"), "error_type", fmt.Sprintf("%T", err))
 		a.writeAgentAPIError(c, http.StatusInternalServerError, api.AgentApiErrorCodeInternalError, "Web search could not complete the request")
 	case defaultSearchPath:
-		a.writeDefaultSearchFailure(c, auth, failure, clientFallbackReceipt)
+		a.writeDefaultSearchFailure(c, auth, normalized, failure, clientFallbackReceipt, explicitLimit)
 	case failure.KeyFailure():
 		a.requestSearchKey(c, token, failure, &normalized)
 	default:
@@ -137,13 +142,39 @@ func (a *App) runAgentWebRequest(c *gin.Context, token string, auth agentauth.Au
 	}
 }
 
-func (a *App) writeDefaultSearchFailure(c *gin.Context, auth agentauth.Authorization, failure *websearch.Failure, clientFallbackReceipt bool) {
-	localCfg, err := a.typedCards.GetWebLocalSearchConfig(c.Request.Context(), auth.TenantID, auth.SponsorActorID)
-	if err != nil {
-		a.logger.Warn("web_search.load_local_config_failed", "request_id", c.GetString("request_id"), "error", err.Error())
-		localCfg = websearch.DefaultLocalSearchConfig()
+func (a *App) writeDefaultSearchFailure(c *gin.Context, auth agentauth.Authorization, request websearch.Request, failure *websearch.Failure, clientFallbackReceipt, explicitLimit bool) {
+	localCfg := websearch.DefaultLocalSearchConfig()
+	if a.typedCards != nil {
+		var err error
+		localCfg, err = a.typedCards.GetWebLocalSearchConfig(c.Request.Context(), auth.TenantID, auth.SponsorActorID)
+		if err != nil {
+			a.logger.Warn("web_search.load_local_config_failed", "request_id", c.GetString("request_id"), "error", err.Error())
+			localCfg = websearch.DefaultLocalSearchConfig()
+		}
 	}
 	apiLocalCfg := toAgentAPILocalSearchConfig(localCfg)
+	// Fast-first HTTP metasearch tier: when RustXNG is configured and local
+	// search fallback is enabled, try RustXNG (with SWR cache, singleflight,
+	// circuit breaker, weighted RRF, domain cap, and quality gate) before
+	// escalating to the Local Computer's headless browser fallback.
+	if localCfg.Enabled && a.webSearch.HasRustXNG() {
+		rxReq := request
+		if !explicitLimit && localCfg.Limit > 0 {
+			rxReq.Limit = min(localCfg.Limit, websearch.MaxLimit)
+		}
+		if outcome, passed, rxErr := a.webSearch.RunRustXNG(c.Request.Context(), rxReq); rxErr == nil && passed {
+			results := outcome.Results
+			if results == nil {
+				results = []websearch.Result{}
+			}
+			resp := gin.H{"results": results, "backend": string(outcome.Backend)}
+			if len(outcome.EnginesUsed) > 0 {
+				resp["engines_used"] = outcome.EnginesUsed
+			}
+			c.JSON(http.StatusOK, resp)
+			return
+		}
+	}
 	details := &api.AgentApiErrorDetails{LocalSearch: &apiLocalCfg}
 	if localCfg.Enabled {
 		next := []api.AgentApiErrorDetailsNext{api.AgentApiErrorDetailsNextBrowserSearch}

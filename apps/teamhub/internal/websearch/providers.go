@@ -37,10 +37,12 @@ const (
 )
 
 // Endpoints are the provider base URLs; an empty field uses the provider's
-// API. Client replaces the default client, which never follows a redirect so
-// a key never reaches another host.
+// API. RustXNG is an optional managed metasearch sidecar origin (RUSTXNG_URL).
+// Client replaces the default client, which never follows a redirect so a key
+// never reaches another host.
 type Endpoints struct {
 	Tavily, Brave, Firecrawl, Exa string
+	RustXNG                       string
 	Client                        *http.Client
 }
 

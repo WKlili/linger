@@ -20,6 +20,13 @@ import {
   readLiveKitSettings,
   type LiveKitSettings,
 } from "./native-livekit.js";
+import { hasNativeSearchToolsForHost } from "./native-dependencies.js";
+import {
+  prepareRustXNGSettings,
+  readRustXNGSettings,
+  rustXNGEnvironment,
+  type RustXNGSettings,
+} from "./native-rustxng.js";
 import { readUserEnvironment } from "./user-environment.js";
 import { localAccountProvisioned } from "./account.js";
 import { latestLegacyBackup } from "./legacy-database.js";
@@ -264,6 +271,7 @@ export async function prepareSourceConfiguration(
   env: NodeJS.ProcessEnv;
   warnings: string[];
   liveKit?: LiveKitSettings;
+  rustXNG?: RustXNGSettings;
 }> {
   const repo = await validateSourceRepository(repository);
   const instance = await initializeInstance({ ...options, releaseDir: repo });
@@ -307,10 +315,16 @@ export async function prepareSourceConfiguration(
             () => undefined,
           );
           if (livekit) reserved.add(livekit.httpPort).add(livekit.rtcPort);
+          const rustxng = await readRustXNGSettings(other.root).catch(
+            () => undefined,
+          );
+          if (rustxng) reserved.add(rustxng.httpPort);
         }
       }
       const livekit = await readLiveKitSettings(instance.root);
       if (livekit) reserved.add(livekit.httpPort).add(livekit.rtcPort);
+      const rustxng = await readRustXNGSettings(instance.root);
+      if (rustxng) reserved.add(rustxng.httpPort);
       return reserved;
     };
     if (!instance.source) {
@@ -445,6 +459,21 @@ export async function prepareSourceConfiguration(
     }
     const flavorMobileLanAddress = defaultTeamHubMobileLanAddress();
     const flavorSessionCookieName = defaultTeamHubSessionCookieName();
+    let rustXNG: RustXNGSettings | undefined;
+    if (hasNativeSearchToolsForHost()) {
+      try {
+        rustXNG = await prepareRustXNGSettings(
+          instance.root,
+          await reservedPorts(),
+          (message) => warnings.push(message),
+        );
+      } catch (error) {
+        if (!(error instanceof PortAllocationError)) throw error;
+        warnings.push(
+          `Native RustXNG stays off: could not reserve a local port (${error.message}).\n`,
+        );
+      }
+    }
     const generated = {
       ...(flavorMobileLanAddress !== undefined
         ? { TEAMHUB_MOBILE_LAN_ADDRESS: flavorMobileLanAddress }
@@ -508,6 +537,8 @@ export async function prepareSourceConfiguration(
       // Native runs its own LiveKit on loopback with this instance's ports
       // and keys when port reservation succeeds.
       ...(liveKit ? liveKitEnvironment(liveKit) : {}),
+      // Native runs its own RustXNG on loopback when search tools are present.
+      ...(rustXNG ? rustXNGEnvironment(rustXNG) : {}),
     };
     const quote = (value: string) => {
       if (!/[\r\n\0]/.test(value)) {
@@ -538,6 +569,6 @@ export async function prepareSourceConfiguration(
     if (entries.some(([key, value]) => parsed[key] !== value))
       throw new Error("Source environment contains unsupported characters.");
     await atomicPrivate(envFile, text);
-    return { instance, env: generated, warnings, liveKit };
+    return { instance, env: generated, warnings, liveKit, rustXNG };
   });
 }

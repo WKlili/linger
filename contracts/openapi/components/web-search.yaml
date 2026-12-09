@@ -387,14 +387,38 @@ components:
           type: string
           maxLength: 64
           description: The page date as the provider reports it.
+    WebSearchResponseBackend:
+      type: string
+      description: >-
+        A backend reported on a search response, including managed sidecar
+        metasearch (rustxng) alongside key-backed providers.
+      enum: [tavily, brave, firecrawl, exa, rustxng, you, duckduckgo]
+      x-enum-varnames:
+        [
+          WebSearchResponseBackendTavily,
+          WebSearchResponseBackendBrave,
+          WebSearchResponseBackendFirecrawl,
+          WebSearchResponseBackendExa,
+          WebSearchResponseBackendRustxng,
+          WebSearchResponseBackendYou,
+          WebSearchResponseBackendDuckduckgo,
+        ]
     WebSearchResponse:
       type: object
       additionalProperties: false
       required: [results]
       properties:
         backend:
-          $ref: "#/components/schemas/WebSearchSearchBackend"
+          $ref: "#/components/schemas/WebSearchResponseBackend"
           description: The backend that ran this search.
+        engines_used:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+          description: Upstream engines that contributed results for metasearch backends.
         results:
           type: array
           maxItems: 20

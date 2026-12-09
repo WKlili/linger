@@ -88,6 +88,7 @@ type Config struct {
 	ExternalApps     ExternalAppsConfig
 	PermissionReview PermissionReviewConfig
 	Voice            VoiceConfig
+	WebSearch        WebSearchConfig
 	Mobile           MobileConfig
 	RoomDocument     RoomDocumentConfig
 	// Jobs paces background work. No environment variable sets it; tests
@@ -240,6 +241,13 @@ type VoiceConfig struct {
 	LiveKitAPIKey    string
 	LiveKitAPISecret string
 	RuntimeToken     string
+}
+
+// WebSearchConfig configures TeamHub's managed metasearch sidecar.
+type WebSearchConfig struct {
+	// RustXNGURL is RUSTXNG_URL: an optional absolute http(s) origin for the
+	// RustXNG metasearch sidecar. Empty leaves the sidecar disabled.
+	RustXNGURL string
 }
 
 // MigrationConfig contains only the inputs required by the migration runner.
@@ -442,6 +450,7 @@ func applyEnvironment(cfg *Config) {
 	setNonemptyEnvironment(&cfg.Voice.LiveKitAPIURL, "LIVEKIT_API_URL")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitAPIKey, "LIVEKIT_API_KEY")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitAPISecret, "LIVEKIT_API_SECRET")
+	setNonemptyEnvironment(&cfg.WebSearch.RustXNGURL, "RUSTXNG_URL")
 
 	if value := os.Getenv("TEAMHUB_TRUSTED_PROXIES"); value != "" {
 		cfg.TrustedProxies = strings.Split(value, ",")
@@ -481,6 +490,13 @@ func validate(cfg *Config) error {
 		if err := composio.ValidateBaseURL(cfg.ExternalApps.ComposioBaseURL); err != nil {
 			return errors.New("TEAMHUB_COMPOSIO_BASE_URL must be an absolute http or https URL without credentials, query, or fragment")
 		}
+	}
+	if cfg.WebSearch.RustXNGURL != "" {
+		rustXNGURL, parseErr := url.Parse(cfg.WebSearch.RustXNGURL)
+		if parseErr != nil || rustXNGURL.Host == "" || rustXNGURL.User != nil || (rustXNGURL.Path != "" && rustXNGURL.Path != "/") || rustXNGURL.RawQuery != "" || rustXNGURL.Fragment != "" || (rustXNGURL.Scheme != "http" && rustXNGURL.Scheme != "https") {
+			return errors.New("RUSTXNG_URL must be an absolute http or https origin without credentials, path, query, or fragment")
+		}
+		cfg.WebSearch.RustXNGURL = strings.TrimRight(cfg.WebSearch.RustXNGURL, "/")
 	}
 	if cfg.ShutdownTimeout <= 0 || cfg.ShutdownHTTPTimeout <= 0 || cfg.ShutdownHTTPTimeout >= cfg.ShutdownTimeout {
 		return errors.New("shutdown timeout must exceed the positive HTTP timeout")

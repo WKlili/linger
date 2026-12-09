@@ -875,7 +875,11 @@ export async function loadPublishedSources(
 ) {
   const [
     localmodelsTool,
-    { readPublishedNativeSources, readPublishedVoiceTools },
+    {
+      readPublishedNativeSources,
+      readPublishedSearchTools,
+      readPublishedVoiceTools,
+    },
   ] = await Promise.all([
     import("@linger/local-installation/localmodels-tool"),
     import("@linger/local-installation/native-dependencies"),
@@ -895,6 +899,9 @@ export async function loadPublishedSources(
   const voice = await readPublishedVoiceTools(file);
   if (voice && !environment.LINGER_NATIVE_VOICE_TOOLS_JSON)
     environment.LINGER_NATIVE_VOICE_TOOLS_JSON = JSON.stringify(voice);
+  const search = await readPublishedSearchTools(file);
+  if (search && !environment.LINGER_NATIVE_SEARCH_TOOLS_JSON)
+    environment.LINGER_NATIVE_SEARCH_TOOLS_JSON = JSON.stringify(search);
 }
 if (
   process.argv[1] &&

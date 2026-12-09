@@ -10,7 +10,9 @@
     "NODE_SERVICES_HTTP_PORT": "docker compose host-port interpolation in the root docker-compose.yml (pnpm stack:up)",
     "DOCUMENT_RUNTIME_HTTP_PORT": "docker compose host-port interpolation in the root docker-compose.yml (pnpm stack:up)",
     "LIVEKIT_NODE_IP": "docker compose interpolation of the LiveKit advertised media address (NODE_IP) in the root docker-compose.yml",
-    "LIVEKIT_RTC_BIND_ADDRESS": "docker compose host-address interpolation of the LiveKit media ports in the root docker-compose.yml"
+    "LIVEKIT_RTC_BIND_ADDRESS": "docker compose host-address interpolation of the LiveKit media ports in the root docker-compose.yml",
+    "RUSTXNG_PORT": "docker compose host-port interpolation of the RustXNG metasearch sidecar in the root docker-compose.yml (pnpm stack:up)",
+    "RUSTXNG_IMAGE": "docker compose image override for the RustXNG metasearch sidecar in the root docker-compose.yml"
   },
   "unlisted": {
     "agent": {
@@ -183,6 +185,7 @@
         "LINGER_LOCALMODELS_TOOL_ARCHIVE",
         "LINGER_LOCALMODELS_TOOL_JSON",
         "LINGER_NATIVE_DEPENDENCIES_JSON",
+        "LINGER_NATIVE_SEARCH_TOOLS_JSON",
         "LINGER_NATIVE_VOICE_TOOLS_JSON",
         "LINGER_RUNTIME_HTTP_PROXY",
         "LINGER_RUNTIME_HTTPS_PROXY",

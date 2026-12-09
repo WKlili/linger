@@ -1,0 +1,49 @@
+# Linger managed RustXNG configuration overlay.
+# Built on RustXNG's embedded defaults (public encyclopedia, developer docs,
+# code, and academic APIs) plus empirically verified free HTTP web engines.
+# Engines that deterministically return CAPTCHA/429 on server IPs remain off
+# so queries do not waste timeout budget; Linger escalates insufficient
+# results to the Local Computer Daemon's HTTP/Headless fallback automatically.
+
+[general]
+instance_name = "Linger RustXNG"
+
+[cache]
+backend = "memory"
+ttl = 300
+
+[outgoing]
+request_timeout = 4.0
+max_request_timeout = 6.0
+
+[[engines]]
+name = "bing"
+disabled = false
+
+[[engines]]
+name = "keenable"
+disabled = false
+
+[[engines]]
+name = "fynd"
+disabled = false
+
+[[engines]]
+name = "naver"
+disabled = false
+
+[[engines]]
+name = "seznam"
+disabled = false
+
+[[engines]]
+name = "quark"
+disabled = false
+
+[[engines]]
+name = "sogou"
+disabled = false
+
+[[engines]]
+name = "yahoo"
+disabled = false

@@ -35,6 +35,7 @@ const (
 	Brave      Backend = "brave"
 	Firecrawl  Backend = "firecrawl"
 	Exa        Backend = "exa"
+	RustXNG    Backend = "rustxng"
 	You        Backend = "you"
 	DuckDuckGo Backend = "duckduckgo"
 	Direct     Backend = "direct"
@@ -62,6 +63,8 @@ func SearchBackend(b Backend) bool { return slices.Contains(searchOrder, b) }
 // DisplayName is the provider's name as people know it.
 func DisplayName(b Backend) string {
 	switch b {
+	case RustXNG:
+		return "RustXNG"
 	case You:
 		return "You.com"
 	case DuckDuckGo:
@@ -221,9 +224,10 @@ type Page struct {
 
 // Outcome is what a call returned: Results for a search, Page for an open.
 type Outcome struct {
-	Backend Backend
-	Results []Result
-	Page    *Page
+	Backend     Backend
+	EnginesUsed []string
+	Results     []Result
+	Page        *Page
 }
 
 // Quota is what is left on a backend's account.
@@ -298,6 +302,7 @@ type Service struct {
 	store     Store
 	box       *secretbox.Box
 	providers *providers
+	rustxng   *rustXNGClient
 	logger    *slog.Logger
 
 	mu sync.Mutex
@@ -313,7 +318,28 @@ func New(keys Store, box *secretbox.Box, endpoints Endpoints, logger *slog.Logge
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{store: keys, box: box, providers: newProviders(endpoints), logger: logger, unreadable: map[Backend]string{}}
+	return &Service{
+		store:      keys,
+		box:        box,
+		providers:  newProviders(endpoints),
+		rustxng:    newRustXNGClient(endpoints.RustXNG, endpoints.Client, logger),
+		logger:     logger,
+		unreadable: map[Backend]string{},
+	}
+}
+
+// HasRustXNG reports whether a managed RustXNG metasearch sidecar is configured.
+func (s *Service) HasRustXNG() bool { return s != nil && s.rustxng != nil }
+
+// RunRustXNG runs the fast HTTP RustXNG metasearch funnel (SWR cache,
+// singleflight, circuit breaker, weighted RRF, domain cap, and quality gate).
+// It returns passed=false when RustXNG is unavailable or does not satisfy the
+// quality gate so callers can seamlessly fall back to Local Computer search.
+func (s *Service) RunRustXNG(ctx context.Context, request Request) (Outcome, bool, error) {
+	if s == nil || s.rustxng == nil || request.Command != CommandSearch {
+		return Outcome{}, false, nil
+	}
+	return s.rustxng.Search(ctx, request)
 }
 
 // CanSaveKeys reports whether the deployment has an encryption key to seal

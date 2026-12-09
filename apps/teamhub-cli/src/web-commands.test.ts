@@ -211,6 +211,38 @@ describe("teamhub web search", () => {
     );
     expect(unsupText).not.toContain("has been removed");
   });
+  it("renders rustxng sources with and without engines_used", async () => {
+    const f1 = await fixture(() =>
+      Response.json({
+        backend: "rustxng",
+        engines_used: ["bing", "keenable"],
+        results: [
+          {
+            title: "Axum docs",
+            url: "https://docs.rs/axum/latest/axum/",
+            snippet: "Web framework for Rust.",
+          },
+        ],
+      }),
+    );
+    expect(await f1.run(["web", "search", "rust axum"])).toBe(0);
+    expect(f1.output.join("")).toContain("Sources: rustxng (bing, keenable)");
+
+    const f2 = await fixture(() =>
+      Response.json({
+        backend: "rustxng",
+        results: [
+          {
+            title: "Axum docs",
+            url: "https://docs.rs/axum/latest/axum/",
+            snippet: "Web framework for Rust.",
+          },
+        ],
+      }),
+    );
+    expect(await f2.run(["web", "search", "rust axum"])).toBe(0);
+    expect(f2.output.join("")).toContain("Sources: rustxng\n");
+  });
 });
 
 describe("teamhub web open", () => {

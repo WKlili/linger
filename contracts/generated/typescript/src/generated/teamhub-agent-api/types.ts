@@ -2865,6 +2865,18 @@ export interface components {
       /** @description When true, the caller reports a lightweight Room notice only after local fallback search actually succeeds, so TeamHub suppresses pre-fallback tip cards on 503/402. */
       client_fallback_receipt?: boolean;
     };
+    /**
+     * @description A backend reported on a search response, including managed sidecar metasearch (rustxng) alongside key-backed providers.
+     * @enum {string}
+     */
+    WebSearchResponseBackend:
+      | "tavily"
+      | "brave"
+      | "firecrawl"
+      | "exa"
+      | "rustxng"
+      | "you"
+      | "duckduckgo";
     WebSearchResult: {
       title: string;
       /** Format: uri */
@@ -2875,7 +2887,9 @@ export interface components {
     };
     WebSearchResponse: {
       /** @description The backend that ran this search. */
-      backend?: components["schemas"]["WebSearchSearchBackend"];
+      backend?: components["schemas"]["WebSearchResponseBackend"];
+      /** @description Upstream engines that contributed results for metasearch backends. */
+      engines_used?: string[];
       results: components["schemas"]["WebSearchResult"][];
     };
     WebOpenRequest: {

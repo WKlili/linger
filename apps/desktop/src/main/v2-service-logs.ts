@@ -12,7 +12,8 @@ export type NativeServiceLogName =
   | "node-services"
   | "web"
   | "postgres"
-  | "livekit";
+  | "livekit"
+  | "rustxng";
 
 const ALLOWED_SERVICE_LOGS = new Set<NativeServiceLogName>([
   "teamhub",
@@ -20,6 +21,7 @@ const ALLOWED_SERVICE_LOGS = new Set<NativeServiceLogName>([
   "web",
   "postgres",
   "livekit",
+  "rustxng",
 ]);
 
 const PEM_COMPLETE_RE =

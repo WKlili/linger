@@ -16,47 +16,6 @@
 - It consumes generated Runner Gateway contracts and shared Runtime packages.
   It must not import another `apps/*` source tree or own TeamHub records, Agent
   orchestration, model selection, or Room callback behavior.
-- Provider activity Input publishes up to three display steps. Each structured
-  `status_actions` entry identifies the action and optionally names a redacted
-  target or a count. The Daemon also publishes the English `status_steps`
-  used by older clients. These fields and explicit `status_title` are written
-  before other Input fields within the existing 4,000-rune limit.
-  A web search that learns its query or URL at completion publishes it from
-  structured tool input. Successful search results stay out of public Activity.
-- The provider projection owns the 1.5-second deadline for each unresolved
-  reasoning title, including individual Codex summary parts. Only a redacted,
-  capped title enters Room status. A streamed tool block opens a separate
-  `phase-` activity until execution or abandonment. Only execution emits
-  `tool.called` and classifies Room message delivery from complete arguments.
-  Pi can bind a finalized tool call to a single unindexed, unidentified block
-  when their known tool names agree.
-- Visible answer chunks start a cancellable 400 ms Typing delay. Claude assistant frames own
-  reply text and token accounting. Codex publishes text when its message item
-  completes. Claude child streams can update their parent delegation and report
-  separate usage.
-  A Pi steer remains admissible until prompt settlement and requires its input echo.
-- The operation projects provider waits, compaction, and remote permission and
-  stop checks as paired activities. Local permission decisions skip review
-  activities. A stopped Pi response closes its wait or typing phase with the
-  response outcome and still reports usage. Pi tool progress leaves model
-  timing anchored to the last tool result and first assistant delta.
-  Run teardown closes phases with a delivered start and retries their undelivered finishes.
-- A Run admitted with `prestart_runtime_stages` can publish queued model retry
-  and context compaction stages before its native turn starts. Delivery to a
-  connection without the feature uses working status at the retained sequence.
-  An unsuccessful startup compaction retains its verdict until native handoff,
-  where the Daemon publishes its recovery activity and outcome.
-- When `runner.welcome` advertises `activity_progress`, managed local PolyStrata
-  Pi sessions opt into per-request SSE progress (`X-Strata-Progress: 1`) and
-  forward stage/total/percent updates over the local pipe to the Daemon, which
-  owns `prefilling_context` projection with bounded structured `progress` fields
-  until the first output delta arrives. To prevent UI flicker on fast cached
-  turns, `lifecycle_projection.go` holds `prefilling_context` behind a 1.8 s
-  grace delay (`prefillGraceDelay`), unconditionally suppresses tiny incremental
-  workloads (`< 800` uncached tokens), and suppresses surfacing at grace expiry
-  when progress is already near completion (`>= 85%` or `< 1 s` estimated
-  remaining). Delivery to connections without `activity_progress` strips
-  `progress`.
 - It executes the local-model library actions a Computer owner chose
   (download, cancel, load, unload, remove, refresh) through the installer's
   `localmodels` tool, and is the sole owner of localmodels stop and startup
@@ -83,110 +42,44 @@
     Daemon restart.
   - `linger-computer-daemon model-source apply` is the sole atomic writer of
     `model-source.json`, accepting `--claude-path`, `--codex-path`, `--pi-path`,
-    `--antigravity-path`, and `--bundled-pi-path` to filter and persist
-    non-harness `runtime_paths`.
-    Explicit BYOK `concurrency` (`1..32`) and private server
-    `probed_slots` (`1..32`) are persisted in `byok.json`, reported on
-    `ByokSummary` (manual `concurrency` only) and Pi `RuntimeModel`
-    (effective manual or probed slot count) when `runner.welcome`'s
-    `service_features` declares `byok_concurrency`, and stripped from
-    `runner.hello` and for older Agent Services that do not advertise the
-    feature.
-    BYOK saves record `supported_efforts` and `explicit_context_window` in
-    `byok.json`. At startup the Daemon refreshes the active private BYOK
-    model via `GET /models` and `GET /v1/status` in the background, with
-    `GET /props` for missing slots or thinking control. It updates Pi on changes.
-    Before each idle periodic full discovery the Daemon refreshes the active
-    automatic window, including `max_model_len`, with a five-second limit.
-    This lets a failed lookup recover without blocking a user turn. A positive
-    legacy window stays pinned. Pins still allow private startup refresh.
-    Discovery reads the resulting Pi profile without another model lookup.
-    Connection checks and Pi use off when allowed, otherwise the lowest
-    declared effort. Missing metadata can reuse the last known values only for
-    the same endpoint, model and key. When the reasoning parameters of a
-    schema probe change at startup and status cannot determine schema support,
-    discard stale results and schedule a fresh background probe. Defer low
-    effort while control discovery is pending. A listed choice of low and
-    none requires verification of low with a streaming native schema before
-    promoting a structured Live request.
-  - Loaded PolyStrata models get their serving concurrency on the same status
-    refresh from loopback `GET /v1/status`, with `GET /props` as a fallback
-    within the same 300 ms HTTP budget. The Daemon uses the deployment's
-    bearer key when present and caches the lookup for the loaded endpoint and
-    configuration. A valid slot count takes precedence over the discrete GPU
-    cap and effective posture. Unavailable slot metadata falls back to the
-    hardware cap, effective posture, and generation probe rules. Only a
-    pending generation probe overlays the loaded row as `loading` with
-    `concurrency_probing: true`.
-  - Managed models and private BYOK endpoints use PolyStrata `/v1/status`
-    for thinking control and XGrammar capabilities only when `service`
-    identifies PolyStrata. Native JSON Schema requires
-    `structured_output.constrained_decoding: true` and streaming also requires
-    explicit `stream_buffered: false`. BYOK falls back to its schema probe
-    for inconclusive status. Startup refresh preserves verified reasoning
-    budgets and leaves new streaming budgets for background verification.
+    and `--bundled-pi-path` to filter and persist non-harness `runtime_paths`.
   - Signed `localmodels` kit resolution and component updater
     (`internal/localmodels/kit_manifest.go`, `kit_active.go`, `tool_handle.go`,
     `kit_unpack.go`, `kit_smoke.go`, `kit_updater.go`): on startup (and in
     stateless `localmodels`, `model-source`, and `setup-*` CLI paths), the
     Daemon verifies any `<toolsRoot>/active.json` record
     (`linger.localmodels-active/v1`) fail-closed against the pinned Ed25519
-    `keyId` registry, Schema v2 compatibility gates (`cliContract` major `3` or
-    `4`, `archiveLayout` `npm-package-v1` or dual-layer `npm-package-v2` with
-    content-addressed shared Python runtime under `<toolsRoot>/python/<sha256>`,
-    `LINGER_APP_VERSION` vs `min/maxLingerVersion`,
+    `keyId` registry, Schema v2 compatibility gates (`cliContract` major `3`,
+    `archiveLayout`, `LINGER_APP_VERSION` vs `min/maxLingerVersion`,
     `minDaemonVersion`, `maxCatalogModels`, required disk/HTTP contracts,
     managed runtime baselines), and non-symlink `<toolsRoot>/<sha256>/tool.json`
-    (plus `<toolsRoot>/python/<runtimeSha256>/runtime.json` for v2)
     integrity, activating it when newer than the bundled baseline and retiring
     stale or incompatible records on startup while leaving
     `LINGER_LOCALMODELS_DEV_*` untouched. `Library`, `ModelSource`,
     `SpeechLibrary`, and `TtsLibrary` share one lock-free atomic `ToolHandle` so
-    in-process kit swaps bump the tool generation, automatically invalidate
-    cached Speech/TTS support probes and TTS voice lists, and asynchronously
-    refresh wired `SpeechLibrary`/`TtsLibrary` publishers without restarting the
+    in-process kit swaps bump the tool generation and automatically invalidate
+    cached Speech/TTS support probes and TTS voice lists without restarting the
     Daemon. `KitUpdater` performs silent background metadata-only checks (90 s
     initial delay plus bounded jitter, 6 h interval; disabled under
-    `LINGER_LOCALMODELS_DEV_*`) against signed channel feeds (probing
-    `channels/v4/<ch>/` first, falling back to root `channels/<ch>/` only when
-    v4 is absent or ineligible for non-kill-switch reasons such as partial
-    rollout exclusion or a higher version floor — never bypassing an explicit
-    `rollout.percent == 0` kill-switch or a locally rejected version in
-    `rejected.json` — and going straight to region-ordered npm dist-tag
-    fallback on transport/5xx errors; optional `LINGER_LOCALMODELS_KIT_FEED_URL`
-    overrides
-    the default feed URL), never auto-downloading or auto-applying without an
-    explicit trigger. On apply, it reuses any already-verified shared Python
-    runtime for `npm-package-v2` kits (downloading only the thin kit on cache
-    hit) or downloads via region-ordered mirrors over
+    `LINGER_LOCALMODELS_DEV_*`) against signed channel feeds with region-ordered
+    npm dist-tag fallback, never auto-downloading or auto-applying without an
+    explicit trigger. On apply, it downloads via region-ordered mirrors over
     `netguard`-hardened HTTPS with exact SHA-256 verification, unpacks safely
     with POSIX `0700`/`0600` permissions (Windows owner-only private ACLs) and
     PEP 552 `.pyc` source mtime preservation, runs isolated pre-activation smoke
-    checks (`capabilities --json`, `library status --json` validated through
-    `mapStatusWithSpecs` with non-nil host metadata and rejection of total
-    model-row wipeouts, plus `speech status --json` / `tts status --json` when
-    declared in `capabilities`), waits only for
+    checks (`capabilities --json` and `library status --json`), waits only for
     active CLI download/load/unload jobs (`ActiveJobCount`) without disturbing
     active LLM inference leases, persists the verified bundled baseline in
     `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`) before the
     first bundled-to-active swap so restarts, rollbacks, incompatible/corrupt
     `active.json` retirements, and kit GC never lose the baseline, atomically
-    updates `active.json` and `computer.json`
-    (`computerconfig.UpdateLocalModelsTool`), runs
-    `kit migrate --base-dir <dir> --json` against the candidate kit before
-    exposing it on `ToolHandle`, and validates a single live `library status`
-    under `Library.refreshMu` before swapping `ToolHandle` and committing Pi
-    state (so total row-mapping failures, literal empty catalogs on previously
-    populated libraries, or concurrent refreshes never mutate Pi `models.json`
-    or `pi-catalog.json` or spawn duplicate status calls inside the verify
-    timeout) — rolling back automatically to the prior kit and recording
-    `<version>:<sha256>` in `rejected.json` on confirmed `kit migrate` failure
-    (non-zero exit, timeout, `ok: false`, or non-empty `errors`) or live
-    verification failure (including a previously populated library silently
-    dropping to 0 models or a cold library dropping all raw model rows), while
-    preserving active LLM inference leases and
-    aborting/restoring cleanly without blacklisting when `StopAll` or
-    cancellation interrupts activation. The
+    updates `active.json`, `computer.json`
+    (`computerconfig.UpdateLocalModelsTool`), and `ToolHandle`, runs
+    `kit migrate --base-dir <dir> --json`, and verifies live `Library.Refresh`
+    — rolling back automatically to the prior kit and recording
+    `<version>:<sha256>` in `rejected.json` on genuine live failure (while
+    aborting and restoring cleanly without blacklisting when `StopAll` or
+    cancellation interrupts activation). The
     owner-only control socket exposes `GET /localmodels/kit-update` and
     `POST /localmodels/kit-update` (`check`, `apply`, `rollback`, `dismiss`),
     and `linger-computer-daemon localmodels update` delegates to a live Daemon
@@ -195,34 +88,7 @@
     `runner.local_models_kit` status frames (on welcome, immediately on state
     changes, and throttled every 1.5s while downloading) and handles
     owner-verified `execute` `local_models_kit` commands only after
-    `runner.welcome.service_features` names `local_models_kit_update`, and
-    includes installed per-engine runtime versions (`current_engines`, read
-    from verified `active.json` manifest engines or passively from
-    `<moduleDir>/localmodels/engine-families.json` / `catalog.json` +
-    `engines*.json` locks via `kit_engines.go`) only when
-    `local_models_kit_current_engines` is advertised.
-  - In-place inference engine upgrades (`internal/localmodels/library_engine_upgrade.go`,
-    `status.go`, `tool_version.go`): parses optional per-model `installed_engine`,
-    `target_engine`, and `engine_update` drift fields from `library status --json`
-    (stripping `engine_update` and downgrading `ENGINE_UPGRADE_UNSUPPORTED` /
-    `MODEL_BUSY` refusals unless `runner.welcome.service_features` names
-    `local_models_engine_upgrade`), gates `ActionUpgradeEngine` on kit capability
-    (`engineUpgrade` in `tool.json` / `compatibility.json` or `cliContract >= 3.2`,
-    refusing older kits with `ENGINE_UPGRADE_UNSUPPORTED`), runs two-phase
-    `localmodels library upgrade --model <id> --stage-only` followed by an atomic
-    `activeLeases` re-check before swapping loaded models (or single-phase swap
-    for `idle` models and `force_terminate: true`), overlays live `staging` /
-    `waiting_for_idle` / `restarting` state while advancing `observed_at` and
-    preserving `model.State = "loaded"`, defers loaded-model swaps when
-    `activeLeases > 0` either initially (`defer_until_idle`) or if a Run arrives
-    during staging (launching automatically when the final `AcquireUse` lease
-    releases, and allowing `cancel` to clear a queued deferral), holds
-    `EnsureLoaded` during the `restarting` swap phase, invalidates
-    `concurrency_probe` and `prefix_warmup` caches, unconditionally calls
-    `Refresh` and `runtimeChanged()` on completion, and preserves
-    `model.State = "loaded"` with `upgrade_state = "rolled_back"` on automatic
-    rollback (clearing stale notices whenever `engine_update` is absent or no
-    longer available).
+    `runner.welcome.service_features` names `local_models_kit_update`.
   - Stateless `linger-computer-daemon localmodels setup-inspect`,
     `setup-check`, and `prepare` serve pre-enrollment setup. `setup-inspect`
     prefers one `setup inspect --include-models` fork and falls back to
@@ -246,37 +112,12 @@
   misses the answer deadline keeps running and is still supervised by tailing
   its JSONL event file directly into the cached snapshot (throttled updates
   with zero mid-flight `status` polls, followed by one final reconciliation
-  `Refresh` on process exit). Download progress across LLM, Speech, TTS, and
-  engine-upgrade staging is merged monotonically in the Daemon (holding
-  high-water bytes and download source across multi-file verification steps,
-  throttling mid-download step flips, propagating `bytes_per_second: 0` once
-  done bytes stop advancing for the stall grace window so stalls reach TeamHub
-  and Web, preserving byte-bearing future progress phases under wire step
-  `"download"`, capturing non-JSON job stderr lines in a bounded redacted ring
-  buffer with rate-limited `local_models.job_stderr` logs, and preserving active
-  supervised download progress across concurrent `Refresh` and `phaseStarted`
-  snapshots). `Tool`
-  invocations strip inherited `SIMPLEX_REGION` and `SIMPLEX_REGION_FILE` and
-  pass only `SIMPLEX_REGION` (`cn` or `global` for an explicit env or a
-  `method: "user"` preference in Linger's private `<home>/installer/region.json`
-  or legacy `<home>/runtime/region.json`, otherwise `"auto"`), never setting
-  `SIMPLEX_REGION_FILE` so `localmodels` exclusively owns
-  `$LOCALMODELS_STATE/region.json`. `KitUpdater`, `SearchCustomHub`, and
-  `download_source` commands read Linger's private `<home>/installer/region.json`
-  (`linger.installer-region/v1` / `simplex.region/v1`; `user` does not expire,
-  `probe` lasts 6 hours and `fallback` 1 hour) plus legacy
-  `<home>/runtime/region.json` only for `method: "user"` (cleared on `set` /
-  `auto` convergence) and never mutate `$LOCALMODELS_STATE/region.json`. All
-  `internal/localmodels` decoders (CLI JSON/JSONL, `runtime-index.json`,
-  `library/models/*.json`, `{library,speech,tts}/jobs/*.json`,
-  `{speech,tts}/runtime.json`, `tool.json`, and `region.json`) enforce 2×2
-  version-skew compatibility (`Old Linger + New kit` and `New Linger + Old kit`):
-  single-writer ownership (no shared multi-writer files with `localmodels`),
-  additive-only schemas that accept minimal older payloads missing optional
-  fields and newer payloads with extra unknown fields, and fail-closed read-only
-  disk fast paths that fall back to authoritative Python CLI `Refresh` on
-  unknown schema versions or parse errors. `SpeechLibrary` serializes `load`,
-  `unload`,
+  `Refresh` on process exit). `Tool` invocations also propagate
+  `SIMPLEX_REGION` (`cn` or `global` only for an explicit env or `region.json`
+  `method: "user"`, otherwise `"auto"`) and `SIMPLEX_REGION_FILE` so a probe or
+  fallback cache cannot bypass localmodels probing. `user` does not expire;
+  `probe` lasts 6 hours and `fallback` 1 hour. Unknown `region.json` fields
+  such as `host_net_fp` are ignored. `SpeechLibrary` serializes `load`, `unload`,
   `configure`, and sidecar startup (`ensureSidecar`), terminates any superseded
   in-flight `load` subprocess, and unloads a previously loaded distinct model
   before loading the next one so switching speech models does not spawn
@@ -396,64 +237,22 @@
 
 ## Runtime And Safety
 
-- Antigravity checks skip credential preparation when the discovery budget
-  has expired. Auth-only checks stop after opening an authenticated ACP
-  session. Catalog discovery can retry once in the same process and accepts
-  late options from either session, including options received before a
-  transient retry error. An explicit login requirement takes precedence over
-  model options and cleanup errors. Local failure logs include the probe
-  stage, elapsed time and effective budget.
-- Antigravity background calls and resident Claude model sessions retire the
-  process as soon as a frame exceeds 4 MiB, even without a newline. The
-  newline counts toward the limit. Antigravity output-limit logs identify
-  the frame, stream or final result without logging reply content.
-- Antigravity publishes non-terminal tool updates as redacted progress on the
-  open activity. The adapter caps detail at 200 Unicode characters and skips
-  empty and repeated detail. Terminal updates finish the activity once.
-  While streaming, Antigravity retries native turn linking when the transcript
-  size changes and checks again at completion. Antigravity and Pi parse only
-  entries appended since the turn began when writing these links.
 - On Windows an npm-launched Runtime starts on the Node the bundle ships in
   `runtime/bin`, so an engine requirement a Runtime declares is independent of
   the Node installed on the machine; the machine's `PATH` stays the user's.
 - Background model calls (`execute` `model_invoke`) follow the same model as
   Agent Runs when the Agent Service supplies `model` (Computer `0.62.0` or
-  later), passing it explicitly to Codex (`-m` / `--config model=...` and
-  resident `CodexModelSessions` reuse), Claude (`--model`, `--system-prompt-file`
-  for non-workspace calls, and resident headless `ClaudeModelSessions` reuse for
-  streaming/multi-turn `SessionKey` calls),
-  Pi (`--model`, keeping `--system-prompt` purely static, injecting
+  later), passing it explicitly to Codex (`-m` / `--config model=...`), Claude
+  (`--model`), Pi (`--model`, keeping `--system-prompt` purely static, injecting
   `response_format: json_schema` via `before_provider_request` for managed local
-  `llama.cpp` models, capable PolyStrata deployments, and probed `openai-chat` BYOK endpoints that enforce it
-  — restricting streaming `stream_deltas: true` BYOK calls to endpoints verified
-  as `supported_streaming` so buffered servers keep low-TTFT token streaming,
-  promoting `reasoning_effort: "none"` to `"low"` on streaming `stream_deltas: true`
-  `openai-chat` BYOK endpoints verified as `reasoning_effort_none` when the
-  model allows `low`, or on private gateways explicitly listing `low` for the
-  model without a binary chat template, so compact reasoning stays out of
-  visible content and preserves silent tool-chaining rules,
-  adding `reasoning_budget_tokens: 16` only for this promotion when a private
-  endpoint accepted that combination with a streaming native schema,
-  and disabling thinking (`"none"`) on non-streaming `structured` calls where
-  native `json_schema` is active against probed llama.cpp thinking endpoints
-  (`reasoning_effort_none` or `qwen_chat_template`, gated on `"off"` being
-  allowed by the model's declared efforts) while leaving cloud BYOK
-  endpoints untouched, and falling back once to prompt-level schema instructions
-  (`PiNativeJSONSchema: false`) if a non-streaming native `json_schema` call
-  fails —
-  keeping prompt-level schema instructions when enforcement or requested
-  streaming is unavailable, and resident `PiModelSessions` reuse over
-  `pi --mode rpc --no-session --no-tools` for streaming/multi-turn `SessionKey`-scoped calls), and
-  Antigravity (isolated headless `agy`
+  `llama.cpp` models, and appending the schema at the end of the user prompt for
+  BYOK and `PolyStrata`), and Antigravity (isolated headless `agy`
   `--input-format text|stream-json --output-format stream-json` with native
   `--json-schema`, `--gemini_dir`, a `PreToolUse` hook denying all tools except
-  `finish`, and resident `AntigravityModelSessions` reuse for streaming/multi-turn
-  `SessionKey`-scoped structured or text calls), normalizing reasoning effort against that model,
-  sharing a stable empty working directory across non-workspace calls, and
-  calling `ensureLocalModel` for Pi library models on demand.
-- A failed resident Pi model call logs only allowlisted assistant stop reasons,
-  token counts and reuse state alongside sanitized failure diagnostics. Never
-  log the prompt, reply, raw provider errors or arbitrary stop reason strings.
+  `finish`, and resident `AntigravityModelSessions` reuse for `SessionKey`-scoped
+  structured calls), normalizing reasoning effort against that model, sharing a
+  stable empty working directory across non-workspace calls, and calling
+  `ensureLocalModel` for Pi library models on demand.
 - For legacy callers that omit `model`, a Pi background model call runs on
   whatever model Pi's profile selects by default (refused when no library model
   is loaded), and a Codex call runs the model its `config.toml` selects or the
@@ -464,32 +263,7 @@
   Operation detaches, so a retried stop sees the turn complete. After an
   invalid-request interrupt rejection the Daemon also accepts an idle status on
   the same thread. Terminal cleanup and process exit checks still apply.
-- On `thread/resume`, the Daemon compares the resumed thread's `modelProvider`
-  (or the provider previously recorded for that thread in this Daemon process
-  when an older Codex CLI omits `modelProvider`) against the active
-  `model_provider` from `config/read` (default `"openai"`, honoring active
-  profiles) and refuses a mismatch with `session_not_found` so Agent Service
-  recovers in a fresh thread; declared `model_provider` and normalized launch
-  config args also participate in resident mismatch checks and thread binding
-  fingerprints. Retryable `error` notifications (`willRetry: true`) and input
-  echoes (`userMessage`, `hookPrompt`) never reset the silence timer or disarm
-  first-progress timeout; progress and retry timestamps are tracked
-  synchronously in notification order. Item progress refreshes liveness only
-  while that tool is open. The event backlog is limited to 8,192 queued events
-  and 64 MiB of payload. Retry streaks after first progress are
-  bounded by a dedicated retry timeout, structured `network_error` /
-  `rate_limited` / `model_service_error` diagnostics carry through to timeouts
-  and generic turn failures, and `recovery` activities (`model_retry`) carry
-  only structured allowlisted metadata (never raw upstream error details) after
-  `run.started` until real progress resumes or the Run ends.
 
-- An explicit `user_stop` during a Pi model request may leave a resident for
-  the same session. Require an empty confirmed queue, the matching abort and
-  aborted settle, no pending steer, and the usual idle, transcript and release
-  checks. A stopped first turn can reuse the same reserved ID until its first
-  successful Run. Report cancellation with confirmed turn cleanup, without
-  claiming process exit. Tool execution, uncertain cleanup, legacy cancellation,
-  scheduler yield and shutdown keep the process retirement path.
 - A Pi assistant message with `stopReason: "aborted"` interrupts the turn.
   A scheduler cancellation resumes the same Run only after the native turn
   stops for that cancellation and cleanup is confirmed. If Pi reports an abort
@@ -547,42 +321,22 @@
   resolves every app-targeted tool call, batch (`run_actions`), and script
   (`run_script`) to its macOS bundle ID (`internal/linger/localtools/cua_app_target.go`),
   fails closed on mixed-app or unresolved targets, and enforces an in-script
-  allowlist in `cua_script.go`. Humanlike browsing (`agent_browser: true`)
-  routes through the user's everyday browser (Chrome, Edge, Firefox, or Safari)
-  under that browser's real bundle ID rather than launching an isolated
-  anti-bot browser instance; TeamHub's `apps/teamhub/internal/permissionreview/card.go`
-  retains rendering for the legacy virtual bundle ID
-  `com.heylinger.isolated-antibot-browser` only for older Daemons.
+  allowlist in `cua_script.go`. Isolated anti-bot browser profiles share the
+  virtual bundle ID `com.heylinger.isolated-antibot-browser` (kept in sync with
+  `apps/teamhub/internal/permissionreview/card.go`), while everyday Chrome stays
+  scoped to `com.google.Chrome` unless an isolated profile `Directory` is
+  configured.
 - Active macOS Computer Use windows are registered with the bundled
   `LingerWindowShare.app` helper (`apps/desktop/packaging/mac/linger-window-share.swift`),
   supervised by `internal/linger/localtools/window_share_darwin.go` to hold
   native ScreenCaptureKit per-window capture streams (displaying macOS's
-  system menu bar screen-sharing indicator with no custom border overlay),
-  optionally render a same-process non-activating floating PiP preview panel
-  (`--pip`, implemented in `apps/desktop/packaging/mac/FloatingPIP.swift` and
-  controlled by the `pip` feature flag, with click ripples, auto-dodge away from
-  target clicks, multi-window tabs, and lock-free tool-boundary pause/resume via
-  `pauseGate` with timeout budget extension and snapshot revision invalidation),
-  and report active apps and stop commands to the Desktop purple tray indicator
+  system menu bar screen-sharing indicator with no custom border overlay) and
+  report active apps and stop commands to the Desktop purple tray indicator
   (`apps/desktop/src/main/tray.ts`, `tray-icon.ts`, `tray-menu.ts`). The same
   helper binary also exposes a ScreenCaptureKit-free `--query-daemon` JSON-line
   mode used by `internal/linger/localtools/cua_mac_query_darwin.go` (mirrored in
   embedded `mac_cg_query_darwin.swift` for unbundled developer runs, with
   automatic fallback to `/usr/bin/osascript`).
-- `LINGER_COMPUTER_UI_FEATURES` (parsed exclusively in
-  `internal/computerconfig/ui_features.go` and forwarded as canonical JSON
-  booleans to `extensions/pi-mcp.mjs` and its sibling modules
-  `pi-ui-obs-meta.mjs` / `pi-ui-compaction.mjs` / `pi-ui-masking.mjs` /
-  `pi-think-gears.mjs`, default `"all"`) provides a
-  unified runtime rollback switch across the 11 CUA/Browser-Use optimization
-  flags (`guide_v2`, `settle_v2`, `save_v2`, `ax_boost`, `browser_fast`, `mask`,
-  `think_gears`, `micro_prefix`, `app_hints`, `pip`, `human_page_bg`).
-  Prefix any flag with `-` to disable it individually (for example
-  `"-pip,-think_gears"`), or set `"off"` to restore legacy pre-overhaul
-  behavior across Daemon, QuickJS runtime, and Pi
-  extension (note: `micro_prefix` reverts the Daemon's local Pi skill-index
-  cutoff from 32K to 16K; Agent Service's server-side 32K minimal tier remains a
-  static cross-service baseline).
 - The bundled sculpted purple `cua-driver` cursor theme lives at
   `apps/computer/assets/cursor-themes/com.heylinger.cursor.purple.cua-theme`
   and is deterministically regenerated via
@@ -597,114 +351,36 @@
     system Chrome/Edge/Chromium in `--headless=new --incognito` on a throwaway
     Snap-safe profile deleted on idle exit or shutdown, serves per-request
     isolated CDP BrowserContexts with separate open (`openSem`) and search
-    (`searchSem`, max 3 concurrent pages) semaphore lanes so multi-engine
-    searches never starve page-open requests, routes all browser traffic
-    through a shared loopback HTTP/CONNECT proxy (`publicProxy`) backed by
-    `publicOnlyDialContext` (`--proxy-bypass-list=<-loopback>`, `--disable-quic`,
-    non-proxied WebRTC UDP disabled), and supports parallel multi-engine local
-    search (up to 7 engines: `google`, `bing`, `baidu`, `brave_web`, `sogou`,
-    `yahoo`, `yandex`) merged concurrently with local HTTP keyless free sources
-    (`duckduckgo`, `you`) run directly from the user's own IP (zero browser
-    slots, zero TeamHub egress), with consensus + RRF ranking and
-    opaque-redirect-safe deduplication.
+    (`searchSem`, `maxConcurrentSearchPages = 3`) semaphore lanes so
+    multi-engine searches never starve page-open requests, blocks every
+    intranet, loopback, link-local, ULA, and cloud-IMDS host or redirect via
+    CDP `Fetch.enable`, and runs a 2-phase HTTP-first `searchFunnel` (L1 SWR
+    cache 3m/15m + singleflight coalescing + per-engine CAPTCHA/error circuit
+    breakers with single half-open probes and paced DuckDuckGo concurrency):
+    Phase 1 executes local HTTP keyless free sources (`duckduckgo`, `you`) from
+    the user's own IP and returns immediately when the quality gate passes
+    (zero browser slots); Phase 2 escalates to parallel multi-engine headless
+    search (`google`, `bing`, `baidu`, `brave_web`, `sogou`, `yahoo`, `yandex`)
+    only when HTTP-first fails or returns insufficient results, merging with
+    consensus + RRF ranking, opaque-redirect-safe deduplication, and per-host
+    diversity capping (bypassed on `--site`).
   - **CH3 (`anonymous_window`)**: opens a single throwaway zero-CDP real
     desktop browser window (never passing `--remote-debugging-port` or
-    `--remote-debugging-pipe`), routes all traffic through the same loopback
-    public-only proxy, reads rendered page/SERP signals through the OS
-    accessibility tree, deletes its temporary profile on exit, and fails closed
-    with `desktop_unavailable` when no unlocked desktop session exists.
+    `--remote-debugging-pipe`), preflights public redirects before launch,
+    reads rendered page/SERP signals through the OS accessibility tree, deletes
+    its temporary profile on exit, and fails closed with `desktop_unavailable`
+    when no unlocked desktop session exists.
   - **CH4 logged-in zero-CDP window (`POST /v1/web/login-open`,
     `logged_in_window`)**: re-verifies the active `(Human, Agent, eTLD+1)`
     grant directly with TeamHub via the Daemon's trusted `clicredential.Store`
     (never trusting caller-supplied TeamHub URLs and verifying the caller's
     Agent token in constant time), enforces centralized per-site limits
     (`SiteBudgetConfig`: 50 pages/task, 300 pages/day persisted in `0600`
-    `<StateDirectory>/runtime/web-site-budgets.json`), serializes reads in a
-    dedicated zero-CDP `--new-window` of the user's everyday local browser
-    (strictly without `--user-data-dir=`, matching `ui.humanPage`) with calm
-    human pacing and fail-closed window isolation (closing only the window it
-    opened), records Room audit receipts directly from the Daemon enforcement
-    boundary, NEVER passes CDP flags
-    (`--remote-debugging-port`/`--remote-debugging-pipe`), and NEVER falls back
-    to CDP when the page requires sign-in, captcha, or is unreadable.
-
-## Unified Runtime Setup
-
-- Both Desktop Setup / Linger Installer (`linger-computer-daemon runtime-setup install|login --jsonl`)
-  and Web Settings → Computers (`execute` `runtime_setup` over Runner Gateway)
-  run through one Go engine: `internal/runtimesetup` (`Manager`, `oauth_flows.go`)
-  and `internal/localmodels` (`Tool.InstallHarness`, `ResolveRuntimePathsWithBundled`).
-- Managed installs use pinned binary packages via `localmodels harness plan/apply --jsonl`
-  (real byte progress, SHA integrity verification, mirror fallback, cross-process
-  `.install.lock`). Official vendor scripts (`runOfficialInstaller` / `agy update`)
-  remain only as a fallback for standalone CLI Computers without a `localmodels`
-  kit or during rolling upgrades with an older kit.
-- Harness-installed binaries for all runtimes (`claude`, `codex`, `pi`,
-  `antigravity`) live in the `ManagedPaths` discovery layer. Explicit
-  `ConfiguredPaths` always win. Pi is strictly Linger-managed for Local Models
-  and BYOK (`ConfiguredPaths -> ManagedPaths -> BundledPaths`, never user `PATH`
-  or host app bundles, and never managed through `runtime-setup` or
-  `available_version`). For subscription runtimes (`claude`, `codex`,
-  `antigravity`), discovery compares compatible user `PATH`/app-bundle
-  candidates against `ManagedPaths` and picks the higher semver (`PATH` wins
-  ties), so user-upgraded newer `PATH` binaries automatically win and one-click
-  `update` actions (`Tool.UpdateHarness`, which forces `action: "install"` on
-  the locked version) immediately take effect without touching the user's global
-  `PATH`.
-- When the installed `localmodels` kit's `runtime-lock.json` ships a version
-  strictly newer than an active subscription executable (`claude`, `codex`,
-  `antigravity`) not pinned via `ConfiguredPaths`, discovery sets
-  `available_version` on `RuntimeDiagnostic` (gated on `runner.welcome`'s
-  `runtime_available_version` service feature so older Agent Services stay
-  compatible) so Web Settings can offer an optional ready-state update. Similarly, `handleModelSourceCommand`
-  gates `status.runtime: "antigravity"` (and `apply` with `runtime: "antigravity"`)
-  on `runner.welcome`'s `antigravity_model_source` service feature, returning
-  `MODEL_SOURCE_UNSUPPORTED` to older Agent Services instead of a runtime value
-  they would reject.
-
-### New Agent Runtime Sync Checklist
-
-When adding a new Agent Runtime (keep `simplex-localmodels` and `linger` in sync so
-Setup and Web Settings never diverge):
-
-1. **`simplex-localmodels` (pinned harness package)**:
-   - `localmodels/runtime-lock.json` (`versions`, `baselines`, platform `artifacts`)
-   - `localmodels/runtime_releases.py` (upstream manifest/artifact fetcher)
-   - `localmodels/runtime_install.py` (unpack/rename/permissions)
-   - `localmodels/runtime_discovery.py` (command name, platform paths, `tools/<rt>/<ver>/`)
-   - `localmodels/runtime_cli.py` & `localmodels/runtime_args.py` (`RUNTIMES`, auth, `loginCommand`)
-   - `contracts/linger-installer/v1.schema.json`, `scripts/stack_release.py`, `scripts/runtime_lock_update.py`
-2. **`linger` contracts**:
-   - `contracts/openapi/components/runtime-setup.yaml` (`ManagedSetupRuntime`)
-   - `contracts/openapi/linger-installer/openapi.yaml` (`SetupChoice`, `linkedRuntimes`, `preparation`, `action.runtime`)
-   - `contracts/runner-gateway/envelope.schema.json` + regenerate (`pnpm contracts:generate && pnpm contracts:verify`)
-3. **`linger` Local Computer Daemon (`apps/computer/local-daemon/`)**:
-   - `internal/provider/native/version.go` (`MinimumVersions`), `internal/provider/discovery.go`
-   - `internal/computerconfig/runtime_discovery.go` (`allRuntimeTypes`, `SelectedRuntimePath`) + `scripts/env-inventory.json` (`LINGER_<RT>_PATH`)
-   - `internal/localmodels/source.go` (`managedRuntimeNames`, `runtimeBinaryName`, `harnessVersionExecutable`, `ReadOverlay`)
-   - `internal/runtimesetup/oauth_flows.go` (`isSupportedRuntime`, `startOAuthFlow`, `validAuthURL`) & `manager.go`
-   - `cmd/linger-computer-daemon/probe_runtimes.go` & `internal/computercli/`
-4. **`linger` Setup & Installer**:
-   - `packages/local-installation/src/` (`daemon-runtime-probe.ts`, `managed-runtimes.ts`, `dependencies.ts`, `setup-plan.ts`, `setup-selection.ts`, `localmodels-tool.ts`, `computer.ts`, `source-checkout.ts`)
-   - `apps/linger-installer/src/` (`setup-commands.ts`, `runtime-login.ts`, `validation.ts`, `jobs.ts`, `SetupChoicePanel.tsx`, `RuntimeSignIn.tsx`)
-   - `apps/desktop/src/` (`shared/setup.ts`, `main/setup-command.ts`, `main/setup-sources.ts`, `main/local-server.ts`, `main/config.ts`, `main/setup-window.ts`, `resources/harnesses/<rt>.svg`, `shell/setup.html`, `shell/setup.messages.ts`, `i18n/locales/*.json`)
-5. **`linger` Web Settings & Services**:
-   - `apps/web/src/features/local-computer/` (`computer-readiness.ts`, `computer-runtime-setup-api.ts`, `computer-app-brand-icon.tsx`, `local-runtime-commands.ts`)
-   - `apps/node-services/src/agent/runner-gateway/local-computer-management.ts` & `apps/teamhub/internal/roomagent/runtime_setup.go`
-
-### Locked Runtime Version Release Flow
-
-To bump a pinned runtime version (e.g., Codex, Claude Code, or Antigravity):
-
-1. In `simplex-localmodels`, run `python3 scripts/runtime_lock_update.py --runtime <name>`
-   (refreshes `localmodels/runtime-lock.json` versions, URLs, SHA-256/SHA-512, and
-   `maxBytes`) and publish a new `localmodels` release kit (updates `stack-release` manifest).
-2. In `linger`, update the pinned `localmodels` kit commit/checksum (`runtimeBaselines`
-   if the minimum compatible floor also changed) and `internal/provider/native/version.go`
-   (`MinimumVersions`) when raising the minimum version floor.
-3. Users with a compatible newer binary already on `PATH` automatically use it without
-   waiting for a Linger kit bump; users without one receive the new pinned binary on
-   their next install or update.
+    `<StateDirectory>/runtime/web-site-budgets.json`), serializes reads on the
+    persistent zero-CDP `agent-chrome` profile with calm human pacing, NEVER
+    passes CDP flags (`--remote-debugging-port`/`--remote-debugging-pipe`), and
+    NEVER falls back to CDP when the page requires sign-in, captcha, or is
+    unreadable.
 
 ## Release Versioning
 

@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import { validateToolSource } from "@linger/local-installation/localmodels-tool";
 import {
+  validateNativeSearchTools,
   validateNativeSource,
   validateNativeVoiceTools,
 } from "@linger/local-installation/native-dependencies";
@@ -45,6 +46,7 @@ const read = (target: string) =>
     };
     nativeSources: unknown[];
     voiceTools: unknown[];
+    searchTools: unknown[];
   };
 
 // The localmodels release scripts/installs/stack.sh and stack.ps1 pin; the
@@ -137,6 +139,13 @@ describe("desktop distributions", () => {
       );
       expect(
         voice.map((source) => [source.target, source.file !== undefined]),
+      ).toEqual([[target, true]]);
+      // Search runs RustXNG from the bundle beside the native services.
+      const search = value.searchTools.map((source) =>
+        validateNativeSearchTools(source, "/installer"),
+      );
+      expect(
+        search.map((source) => [source.target, source.file !== undefined]),
       ).toEqual([[target, true]]);
       const tool = validateToolSource(value.localmodelsTool);
       expect(ps1Pin("StackVersion")).toBe(pin("STACK_VERSION"));

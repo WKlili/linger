@@ -14,6 +14,7 @@ import {
 } from "./home.js";
 import { freePort, portFree } from "./ports.js";
 import { readLiveKitSettings } from "./native-livekit.js";
+import { readRustXNGSettings } from "./native-rustxng.js";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseEnv } from "node:util";
@@ -217,6 +218,10 @@ export async function initializeInstance(
               () => undefined,
             );
             if (livekit) reserved.add(livekit.httpPort).add(livekit.rtcPort);
+            const rustxng = await readRustXNGSettings(other.root).catch(
+              () => undefined,
+            );
+            if (rustxng) reserved.add(rustxng.httpPort);
           }
         }
         if (options.port !== undefined && reserved.has(options.port))

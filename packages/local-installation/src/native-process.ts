@@ -25,12 +25,14 @@ import {
 export type NativeService =
   | "postgres"
   | "livekit"
+  | "rustxng"
   | "teamhub"
   | "node-services"
   | "web";
 const services = new Set([
   "postgres",
   "livekit",
+  "rustxng",
   "teamhub",
   "node-services",
   "web",

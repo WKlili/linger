@@ -80,6 +80,24 @@ services:
       timeout: 2s
       retries: 30
 
+  # Keyless HTTP metasearch sidecar. TeamHub queries it over the Compose
+  # network before escalating insufficient results to Local Computer browser
+  # search fallback.
+  rustxng:
+    mem_limit: 256m
+    image: "${RUSTXNG_IMAGE:-linger-rustxng:0.40.1}"
+    build:
+      context: deploy/rustxng
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${RUSTXNG_PORT:-29483}:29483"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:29483/config"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   teamhub-migrate:
     mem_limit: 256m
     build:
@@ -159,6 +177,8 @@ services:
       # Browsers keep dialing LIVEKIT_URL on the published port; TeamHub calls
       # the LiveKit API on the Compose network.
       LIVEKIT_API_URL: http://livekit:7880
+      # TeamHub calls the RustXNG metasearch sidecar on the Compose network.
+      RUSTXNG_URL: http://rustxng:29483
     ports:
       - "127.0.0.1:${TEAMHUB_HTTP_PORT:-8080}:8080"
     healthcheck:
@@ -179,6 +199,8 @@ services:
     depends_on:
       teamhub-migrate:
         condition: service_completed_successfully
+      rustxng:
+        condition: service_started
 
   web:
     mem_limit: 128m
