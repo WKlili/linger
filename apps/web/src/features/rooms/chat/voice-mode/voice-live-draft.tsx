@@ -10,9 +10,15 @@ import { VoiceCapabilitiesContext } from "@/features/rooms/voice-control/voice-c
 import { VoiceLocalSpeechCtaButton } from "@/features/rooms/voice-control/voice-local-speech-cta";
 import { canOfferSwitchToLocalSpeech } from "@/features/rooms/voice-control/voice-speech-switch";
 import { ActorAvatar } from "../../members/actor-avatar";
+import { AgentStatusAvatar } from "../../members/agent-status-avatar";
 import { useT } from "@/i18n/use-translation";
 import { MessageBubble } from "../message-bubble";
 import type { VoiceLiveLine } from "./live/voice-live-arbiter";
+import {
+  voiceLiveSourceLinks,
+  type VoiceLiveLineSource,
+  type VoiceLiveReplyLink,
+} from "./live/voice-live-source";
 import { voiceChatMessages as m } from "./voice-chat.messages";
 import { FadingText } from "./fading-text";
 import { spokenSeparator } from "./spoken-text";
@@ -49,6 +55,24 @@ export interface VoiceLiveReply {
   /** True while the live model is still generating this reply. */
   pending: boolean;
   text: string;
+  /** Only direct replies can open a voice turn before Room delivery. */
+  voiceSessionId?: string;
+  /** Authoritative persisted Message ID when known. */
+  messageId?: string;
+  /** Persistence status reported by Voice Runtime. */
+  saveState?: "pending" | "saved" | "failed";
+  /** True when barge-in cut playback short. */
+  interrupted?: boolean;
+  /** Audio played before interruption, in milliseconds. */
+  playedMs?: number;
+  /** Source linkage for a background Task, Handoff, or Alert announcement. */
+  source?: VoiceLiveLineSource;
+  /** All distinct sources announced together in this background update bubble. */
+  sources?: readonly VoiceLiveLineSource[];
+  /** Linked persisted Message ID already visible in this Room, if any. */
+  linkedMessageId?: string;
+  /** All resolved clickable links for sources announced in this bubble. */
+  linkedSources?: readonly VoiceLiveReplyLink[];
 }
 
 export type VoiceLiveTimelineEntry =
@@ -301,90 +325,105 @@ export function buildVoiceLiveTimelineEntries({
   return { entries, hasLeadingReplies: leadingReplies.length > 0 };
 }
 
-/** Clock-skew buffer when matching live transcript lines to persisted messages. */
-const LIVE_REPLY_MATCH_SKEW_MS = 5_000;
-
-function normalizeLiveReplyText(text: string) {
-  return text.trim().replace(/\s+/g, " ");
-}
-
 /**
  * Resolves live Agent reply lines that have not yet landed in TeamHub's
  * persisted timeline, and identifies persisted reply IDs that already streamed
  * live so their handoff does not replay entrance animations.
+ *
+ * Settlement matches strictly by authoritative identity (`line.messageId` or
+ * `message.voice_live.{voice_session_id, turn_id}`), never by text equality,
+ * so an unrelated ordinary Agent message with identical text can never falsely
+ * retire a Live row or lose its entrance animation.
  */
 export function resolveRoomLiveReplies({
   actor,
-  excludedMessageIdsByLineId,
   messages,
-  startedAt,
   transcript,
+  voiceSessionId,
 }: {
   actor: TeamHubActorRef | undefined;
-  excludedMessageIdsByLineId?: ReadonlyMap<string, ReadonlySet<string>>;
   messages: readonly TeamHubMessage[];
   startedAt: string;
   transcript: readonly VoiceLiveLine[];
+  voiceSessionId?: string;
 }): {
   finalizedUserTurnIds: ReadonlySet<string>;
   replies: VoiceLiveReply[];
   settledMessageIds: ReadonlySet<string>;
 } {
-  const since = Date.parse(startedAt) - LIVE_REPLY_MATCH_SKEW_MS;
-  const persistedReplies = actor
-    ? messages.filter(
-        (message) =>
-          message.message_kind === "conversation" &&
-          message.author.kind === "agent" &&
-          message.author.id === actor.id &&
-          Date.parse(message.created_at) >= since &&
-          message.raw_message.trim() !== "",
-      )
-    : [];
+  const messagesById = new Map(
+    messages.map((message) => [message.id, message]),
+  );
+  const persistedByLineId = new Map<string, TeamHubMessage>();
+  for (const message of messages) {
+    const meta = message.voice_live;
+    if (!meta || meta.role !== "reply") continue;
+    if (meta.voice_session_id !== voiceSessionId) continue;
+    persistedByLineId.set(
+      meta.update?.speech_id ?? `${meta.turn_id}:reply`,
+      message,
+    );
+  }
   const finalizedUserTurnIds = new Set<string>();
   const settledMessageIds = new Set<string>();
   const replies: VoiceLiveReply[] = [];
-  let nextPersistedIndex = 0;
   for (const line of transcript) {
     if (line.speaker === "you" && !line.pending && line.id) {
       finalizedUserTurnIds.add(line.id);
       continue;
     }
     if (line.speaker !== "live" || !line.text.trim()) continue;
-    if (!line.pending && !line.id.endsWith(":reply")) continue;
-    const normalized = normalizeLiveReplyText(line.text);
-    const excluded = excludedMessageIdsByLineId?.get(line.id);
-    let matched: TeamHubMessage | undefined;
-    let matchIndex = -1;
-    // Also settle a pending live line when a post-baseline persisted message
-    // arrives via SSE ahead of LiveKit's reply_done event so the timeline never
-    // flashes two identical reply bubbles before deduplicating.
-    if (!line.pending || excluded !== undefined) {
-      for (
-        let index = nextPersistedIndex;
-        index < persistedReplies.length;
-        index += 1
-      ) {
-        const message = persistedReplies[index];
-        if (!message || excluded?.has(message.id)) continue;
-        if (normalizeLiveReplyText(message.raw_message) === normalized) {
-          matched = message;
-          matchIndex = index;
-          break;
-        }
-      }
-    }
+    const turnId = liveReplyTurnId(line.id);
+    // The persisted row can arrive before either reply_done or the receipt.
+    const matched =
+      (line.messageId ? messagesById.get(line.messageId) : undefined) ??
+      persistedByLineId.get(line.id);
     if (matched) {
       settledMessageIds.add(matched.id);
-      nextPersistedIndex = matchIndex + 1;
       continue;
     }
-    if (actor && (line.pending || line.id.endsWith(":reply"))) {
+    if (turnId !== undefined) {
+      if (actor) {
+        replies.push({
+          actor,
+          id: line.id,
+          voiceSessionId,
+          pending: Boolean(line.pending),
+          text: line.text,
+          ...(line.messageId ? { messageId: line.messageId } : {}),
+          ...(line.saveState ? { saveState: line.saveState } : {}),
+          ...(line.interrupted ? { interrupted: true } : {}),
+          ...(line.playedMs !== undefined ? { playedMs: line.playedMs } : {}),
+        });
+      }
+      continue;
+    }
+    // Background spoken announcements (Task/Handoff/Alert) have a distinct
+    // speech_id rather than `:reply`. Keep them visible as traceable room
+    // entries linked to their existing Task card or Handoff report.
+    const lineSources =
+      line.sources && line.sources.length > 0
+        ? line.sources
+        : line.source
+          ? [line.source]
+          : [];
+    if (actor && (line.pending || lineSources.length > 0)) {
+      const linkedSources = voiceLiveSourceLinks(lineSources, messagesById);
+      const linkedMessageId = linkedSources.find(
+        (link) => link.kind === "message",
+      )?.id;
       replies.push({
         actor,
         id: line.id,
         pending: Boolean(line.pending),
         text: line.text,
+        ...(line.interrupted ? { interrupted: true } : {}),
+        ...(line.messageId ? { messageId: line.messageId } : {}),
+        ...(line.saveState ? { saveState: line.saveState } : {}),
+        ...(line.source ? { source: line.source } : {}),
+        ...(lineSources.length > 0 ? { sources: lineSources } : {}),
+        ...(linkedMessageId ? { linkedMessageId } : {}),
+        ...(linkedSources.length > 0 ? { linkedSources } : {}),
       });
     }
   }
@@ -410,18 +449,93 @@ function VoiceLiveParagraphs({ text }: { text: string }) {
   ));
 }
 
+export function VoiceLiveSourceLinks({
+  links,
+  onOpenLinkedMessage,
+  onOpenLinkedTask,
+}: {
+  links: readonly VoiceLiveReplyLink[];
+  onOpenLinkedMessage?: (id: string) => void;
+  onOpenLinkedTask?: (id: string) => void;
+}) {
+  const t = useT();
+  const actionLinks = links.filter((link) =>
+    link.kind === "message"
+      ? Boolean(onOpenLinkedMessage)
+      : Boolean(onOpenLinkedTask),
+  );
+  if (actionLinks.length === 0) return null;
+  const showLabels = actionLinks.length > 1;
+  return (
+    <div className="mt-1 flex flex-wrap gap-2">
+      {actionLinks.map((link) => {
+        const baseLabel =
+          link.kind === "message" ? t(m.viewLinkedReport) : t(m.viewLinkedTask);
+        const buttonLabel =
+          showLabels && link.label ? `${baseLabel} · ${link.label}` : baseLabel;
+        return (
+          <button
+            className="text-xs font-medium text-app-accent hover:underline"
+            key={`${link.kind}:${link.id}`}
+            onClick={() =>
+              link.kind === "message"
+                ? onOpenLinkedMessage?.(link.id)
+                : onOpenLinkedTask?.(link.id)
+            }
+            type="button"
+          >
+            {buttonLabel}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function VoiceLiveReplyRow({
   hasReply = false,
+  onOpenLinkedMessage,
+  onOpenLinkedTask,
+  onOpenVoiceActivity,
   reply,
   startsGroup = true,
 }: {
   /** Reserves the same action-button lane width as committed MessageRow. */
   hasReply?: boolean;
+  onOpenLinkedMessage?: (messageId: string) => void;
+  onOpenLinkedTask?: (taskId: string) => void;
+  onOpenVoiceActivity?: (
+    actorId: string,
+    voiceSessionId: string,
+    turnId: string,
+  ) => void;
   reply: VoiceLiveReply;
   startsGroup?: boolean;
 }) {
   const t = useT();
   if (!reply.text.trim()) return null;
+  const { voiceSessionId } = reply;
+  const turnId = liveReplyTurnId(reply.id);
+  const rawLinks: readonly VoiceLiveReplyLink[] =
+    reply.linkedSources && reply.linkedSources.length > 0
+      ? reply.linkedSources
+      : reply.linkedMessageId
+        ? [{ kind: "message", id: reply.linkedMessageId }]
+        : reply.source?.taskId
+          ? [{ kind: "task", id: reply.source.taskId }]
+          : [];
+  const sourceCaption =
+    reply.source?.kind === "handoff"
+      ? t(m.spokenUpdateHandoff, {
+          label: reply.source.label || t(m.spokenUpdateAlert),
+        })
+      : reply.source?.kind === "task"
+        ? t(m.spokenUpdateTask, {
+            label: reply.source.label || t(m.spokenUpdateAlert),
+          })
+        : reply.source?.kind === "alert"
+          ? t(m.spokenUpdateAlert)
+          : undefined;
   return (
     <article
       aria-label={t(m.liveReply)}
@@ -431,9 +545,19 @@ export function VoiceLiveReplyRow({
       data-group-start={startsGroup}
       data-has-reply={hasReply ? "true" : undefined}
       data-voice-live-reply="true"
+      data-voice-live-save-state={reply.saveState}
+      data-voice-live-source-kind={reply.source?.kind}
     >
       <div className="room-message-avatar">
-        {startsGroup ? (
+        {startsGroup && voiceSessionId && turnId && onOpenVoiceActivity ? (
+          <AgentStatusAvatar
+            actorId={reply.actor.id}
+            name={reply.actor.display_name}
+            onViewActivity={() =>
+              onOpenVoiceActivity(reply.actor.id, voiceSessionId, turnId)
+            }
+          />
+        ) : startsGroup ? (
           <ActorAvatar
             actorId={reply.actor.id}
             kind={reply.actor.kind}
@@ -449,6 +573,14 @@ export function VoiceLiveReplyRow({
               <span className="room-message-author inline-flex max-w-full items-center truncate rounded text-sm leading-5 text-app-ink">
                 <span className="truncate">{reply.actor.display_name}</span>
               </span>
+              {reply.interrupted ? (
+                <span className="text-xs text-app-muted">
+                  {t(m.liveReplyInterrupted)}
+                </span>
+              ) : null}
+              {sourceCaption ? (
+                <span className="text-xs text-app-muted">{sourceCaption}</span>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -465,6 +597,21 @@ export function VoiceLiveReplyRow({
                 </div>
               </div>
             </MessageBubble>
+            {reply.saveState === "pending" && !reply.pending ? (
+              <p className="mt-1 text-xs text-app-muted">
+                {t(m.liveReplySaving)}
+              </p>
+            ) : null}
+            {reply.saveState === "failed" ? (
+              <p className="mt-1 text-xs text-app-danger" role="alert">
+                {t(m.liveReplySaveFailed)}
+              </p>
+            ) : null}
+            <VoiceLiveSourceLinks
+              links={rawLinks}
+              onOpenLinkedMessage={onOpenLinkedMessage}
+              onOpenLinkedTask={onOpenLinkedTask}
+            />
           </div>
         </div>
       </div>

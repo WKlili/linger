@@ -280,6 +280,8 @@ export function RoomTaskSidebarImpl({
             activityRunId: next?.runId,
             activityRunStatusId: next?.runStatusId,
             activityRoomId: next?.activityRoomId,
+            voiceSessionId: next?.voiceSessionId,
+            voiceTurnId: next?.voiceTurnId,
             anchorMessageId: next?.messageId,
             preserveAgentInfoActivity: next?.preserveAnchor,
             title: actor?.display_name ?? "",

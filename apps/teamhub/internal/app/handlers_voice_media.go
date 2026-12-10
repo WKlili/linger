@@ -153,6 +153,12 @@ func (a *App) createVoiceSession(c *gin.Context) {
 	if a.writeVoiceMediaError(c, "create VoiceSession", err) {
 		return
 	}
+	if purpose == voicemedia.PurposeChatLive && a.voice != nil {
+		// Actively abort any running foreground Meta Run marked by the Live
+		// takeover trigger (in this Room and associated Task home Rooms) so
+		// Live tools do not stall in "switching".
+		a.voice.CancelLiveTakeoverMetaRuns(c.Request.Context(), session.TenantID, session.LiveAgentActorID, session.RoomID, session.CreatedByActorID)
+	}
 	c.JSON(http.StatusCreated, voice.VoiceSessionModel(session))
 }
 

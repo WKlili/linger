@@ -1813,8 +1813,14 @@ components:
           type: string
           minLength: 1
           maxLength: 20000
+        update:
+          $ref: "../components/voice-media.yaml#/components/schemas/VoiceLiveSpokenUpdate"
         interrupted:
           type: boolean
+        played_ms:
+          type: integer
+          minimum: 0
+          maximum: 86400000
     VoiceLiveReplyReceipt:
       type: object
       additionalProperties: false
@@ -1831,11 +1837,13 @@ components:
           enum:
             - accepted
             - replayed
+            - pending
           # Explicit names keep the constants stable when no other enum in
           # this contract shares these values.
           x-enum-varnames:
             - VoiceLiveReplyReceiptStatusAccepted
             - VoiceLiveReplyReceiptStatusReplayed
+            - VoiceLiveReplyReceiptStatusPending
     VoiceLiveToolCall:
       type: object
       additionalProperties: false
@@ -1907,6 +1915,8 @@ components:
           type: string
           pattern: ^t[1-9][0-9]{0,5}$
           description: The short handle the live model uses, such as t1.
+        work_item_id:
+          $ref: "#/components/schemas/VoiceId"
         started_in_this_call:
           type: boolean
           description:

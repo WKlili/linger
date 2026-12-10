@@ -139,6 +139,7 @@ import {
   pageActionTool,
   parseLiveClientEvent,
   runToolRound,
+  sliceSpokenTextAtPlayout,
   withoutRepeat,
 } from "./live-worker.js";
 
@@ -210,6 +211,7 @@ afterEach(() => {
 });
 
 interface Task {
+  work_item_id?: string;
   task_id: string;
   goal: string;
   surface: "workspace" | "web" | "desktop" | "apps";
@@ -273,10 +275,18 @@ async function harness(
       tools: [{ name: "start_task", description: "d", parameters: {} }],
       ...(options.client ? { client: options.client } : {}),
     })),
-    reportLiveReply: vi.fn(async (reply: { event_id: string }) => ({
-      event_id: reply.event_id,
-      status: "accepted" as const,
-    })),
+    reportLiveReply: vi.fn(
+      async (reply: {
+        event_id: string;
+      }): Promise<{
+        event_id: string;
+        message_id?: string;
+        status: "accepted" | "replayed" | "pending";
+      }> => ({
+        event_id: reply.event_id,
+        status: "accepted",
+      }),
+    ),
     executeLiveToolCall: vi.fn(
       async (call: { call_id: string; name: string; arguments: string }) => ({
         call_id: call.call_id,
@@ -1414,17 +1424,20 @@ describe("LiveVoiceWorker", () => {
       expect(test.ofType("reply_interrupted")).toHaveLength(1),
     );
     expect(test.session().cancel).toHaveBeenCalledOnce();
-    await vi.waitFor(() =>
-      expect(test.client.reportLiveReply).toHaveBeenCalledOnce(),
-    );
-    expect(test.client.reportLiveReply.mock.calls[0]![0]).toMatchObject({
-      text: "reply",
+    // Both frames were still queued/unheard (playedMs=0), so unheard words must
+    // NOT be persisted to Room history and the browser clears the unheard row.
+    expect(test.ofType("reply_interrupted")[0]).toMatchObject({
+      type: "reply_interrupted",
+      turn_id: turnA,
+      text: "",
       interrupted: true,
+      played_ms: 0,
     });
     // Neither the audio the pause held nor audio still in flight from the
     // cancelled response is played.
     test.session().emit({ type: "audio_delta", pcm: pcm(480) });
     await test.shutdown();
+    expect(test.client.reportLiveReply).not.toHaveBeenCalled();
     expect(test.source().frames).toHaveLength(2);
   });
 
@@ -3039,6 +3052,7 @@ describe("LiveVoiceWorker background work", () => {
   const started = () => '{"status":"started","task_id":"t1"}';
   const done = (text = "Notion is 10 dollars, Linear is 8 dollars."): Task => ({
     task_id: "t1",
+    work_item_id: "work_vendor_pricing",
     started_in_this_call: true,
     goal: "Research three vendors' pricing",
     surface: "workspace",
@@ -3097,6 +3111,9 @@ describe("LiveVoiceWorker background work", () => {
     await vi.waitFor(() =>
       expect(test.client.reportLiveReply).toHaveBeenCalledTimes(2),
     );
+    expect(test.ofType("speech_started")).toContainEqual(
+      expect.objectContaining({ task_id: "work_vendor_pricing" }),
+    );
     const reportCall = test.client.reportLiveReply.mock.calls[1]![0];
     const doneSpeechEvent = test
       .ofType("reply_done")
@@ -3107,8 +3124,27 @@ describe("LiveVoiceWorker background work", () => {
       event_id: liveReplyEventId(sessionId, String(speechId)),
       voice_session_id: sessionId,
       turn_id: doneSpeechEvent!.turn_id,
+      update: {
+        speech_id: speechId,
+        sources: [
+          {
+            source_kind: "task",
+            task_id: "work_vendor_pricing",
+            source_label: done().goal,
+          },
+        ],
+      },
       text: "Pricing is in: Notion is 10, Linear is 8.",
     });
+
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_saved")).toContainEqual(
+        expect.objectContaining({
+          speech_id: speechId,
+          turn_id: doneSpeechEvent!.turn_id,
+        }),
+      ),
+    );
 
     // 2) A spoken task failure update also persists to Room chat.
     test.setTasks([
@@ -3148,6 +3184,16 @@ describe("LiveVoiceWorker background work", () => {
       ),
       voice_session_id: sessionId,
       turn_id: failedSpeechEvent!.turn_id,
+      update: {
+        speech_id: failedSpeechEvent!.speech_id,
+        sources: [
+          {
+            source_kind: "task",
+            task_id: "work_vendor_pricing",
+            source_label: done().goal,
+          },
+        ],
+      },
       text: "That search ran into a block on the site.",
     });
 
@@ -3193,10 +3239,11 @@ describe("LiveVoiceWorker background work", () => {
       { type: "audio_started", update: true },
       {
         type: "text_delta",
-        text: "Pricing is ready: Notion is 10.",
+        text: "Pricing is ready.",
         update: true,
       },
       { type: "audio_delta", pcm: pcm(480) },
+      { type: "text_delta", text: " Notion is 10.", update: true },
       { type: "audio_delta", pcm: pcm(480) },
     );
     await vi.waitFor(() =>
@@ -3213,6 +3260,8 @@ describe("LiveVoiceWorker background work", () => {
       .find((event) => typeof event.speech_id === "string");
     const speechId = String(startedEvent!.speech_id);
 
+    // Half the 40ms of report audio has left the playback buffer.
+    test.source().queued = 20;
     // Local speech opens the barge-in gate and pauses playout, then server VAD
     // confirms the interruption.
     for (let index = 0; index < 8; index++) test.track.frame(1);
@@ -3225,8 +3274,19 @@ describe("LiveVoiceWorker background work", () => {
       event_id: liveReplyEventId(sessionId, speechId),
       voice_session_id: sessionId,
       turn_id: startedEvent!.turn_id,
-      text: "Pricing is ready: Notion is 10.",
+      update: {
+        speech_id: speechId,
+        sources: [
+          {
+            source_kind: "task",
+            task_id: "work_vendor_pricing",
+            source_label: done().goal,
+          },
+        ],
+      },
+      text: "Pricing is ready.",
       interrupted: true,
+      played_ms: 20,
     });
 
     test.session().emit({ type: "response_finished", canceled: true });
@@ -3278,6 +3338,16 @@ describe("LiveVoiceWorker background work", () => {
       event_id: liveReplyEventId(sessionId, String(doneEvent!.speech_id)),
       voice_session_id: sessionId,
       turn_id: doneEvent!.turn_id,
+      update: {
+        speech_id: doneEvent!.speech_id,
+        sources: [
+          {
+            source_kind: "task",
+            task_id: "work_vendor_pricing",
+            source_label: done().goal,
+          },
+        ],
+      },
       text: "Done: Notion is 10.",
     });
   });
@@ -3326,6 +3396,16 @@ describe("LiveVoiceWorker background work", () => {
       event_id: liveReplyEventId(sessionId, String(doneEvent!.speech_id)),
       voice_session_id: sessionId,
       turn_id: publishedTurnId,
+      update: {
+        speech_id: doneEvent!.speech_id,
+        sources: [
+          {
+            source_kind: "task",
+            task_id: "work_vendor_pricing",
+            source_label: done().goal,
+          },
+        ],
+      },
       text: "Pricing finished after noise.",
     });
     await test.shutdown();
@@ -4588,9 +4668,16 @@ describe("LiveVoiceWorker background work", () => {
       }),
     );
     expect(test.ofType("reply_interrupted")).toEqual([
-      { type: "reply_interrupted", turn_id: turnA },
+      {
+        type: "reply_interrupted",
+        turn_id: turnA,
+        text: "",
+        interrupted: true,
+        played_ms: 0,
+      },
     ]);
     await test.shutdown();
+    expect(test.client.reportLiveReply).not.toHaveBeenCalled();
   });
 
   it("drops stale reply audio for a superseded turn while the user is speaking a new turn", async () => {
@@ -5510,5 +5597,489 @@ describe("clientTools", () => {
     );
     expect(cascadedReadProps.focus?.type).toBe("string");
     expect(cascadedReadProps.focus?.description).toBeUndefined();
+  });
+});
+
+describe("WHI-1480/1481/1482/1484 live-worker contracts", () => {
+  it("slices spoken text strictly at the playout boundary on barge-in", () => {
+    expect(
+      sliceSpokenTextAtPlayout("First sentence. Second sentence.", 0, 1000, [
+        { audioSamples: 500, charEnd: 15 },
+        { audioSamples: 1000, charEnd: 32 },
+      ]),
+    ).toBe("");
+    expect(
+      sliceSpokenTextAtPlayout("First sentence. Second sentence.", 500, 1000, [
+        { audioSamples: 500, charEnd: 15 },
+        { audioSamples: 1000, charEnd: 32 },
+      ]),
+    ).toBe("First sentence.");
+    expect(
+      sliceSpokenTextAtPlayout("First sentence. Second sentence.", 1000, 1000, [
+        { audioSamples: 500, charEnd: 15 },
+        { audioSamples: 1000, charEnd: 32 },
+      ]),
+    ).toBe("First sentence. Second sentence.");
+  });
+
+  it("persists only the heard prefix with played_ms on mid-speech barge-in and propagates reply_saved / reply_save_failed", async () => {
+    const test = await harness({
+      openDetector: async () => {
+        throw new Error("no vad");
+      },
+    });
+    test.source().queueFrames = true;
+    test.client.reportLiveReply.mockResolvedValueOnce({
+      event_id: liveReplyEventId(sessionId, turnA),
+      message_id: "msg-partial-1",
+      status: "accepted",
+    });
+
+    test.session().emit(
+      { type: "speech_started", itemId: "item-a" },
+      { type: "transcript_completed", itemId: "item-a", text: "Read summary" },
+      { type: "response_started" },
+      { type: "text_delta", text: "Part one heard.", update: false },
+      { type: "audio_delta", pcm: pcm(4800) }, // 200ms (triggers playback past 160ms pre-buffer)
+      { type: "text_delta", text: " Part two unheard.", update: false },
+      { type: "audio_delta", pcm: pcm(4800) }, // 200ms (400ms total)
+    );
+    await vi.waitFor(() =>
+      expect(test.source().frames.length).toBeGreaterThanOrEqual(2),
+    );
+    // Simulate 200ms played, 200ms still queued in output buffer.
+    test.source().queued = 200;
+
+    test.session().emit({ type: "speech_started", itemId: "item-b" });
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply).toHaveBeenCalledOnce(),
+    );
+    expect(test.client.reportLiveReply.mock.calls[0]![0]).toMatchObject({
+      turn_id: turnA,
+      text: "Part one heard.",
+      interrupted: true,
+      played_ms: 200,
+    });
+    expect(test.ofType("reply_interrupted")).toEqual([
+      {
+        type: "reply_interrupted",
+        turn_id: turnA,
+        text: "Part one heard.",
+        interrupted: true,
+        played_ms: 200,
+      },
+    ]);
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_saved")).toEqual([
+        expect.objectContaining({
+          type: "reply_saved",
+          turn_id: turnA,
+          message_id: "msg-partial-1",
+          save_status: "accepted",
+        }),
+      ]),
+    );
+
+    // Next turn hits a terminal save failure -> publishes reply_save_failed.
+    test.source().queueFrames = false;
+    test.source().queued = 0;
+    test.client.reportLiveReply.mockRejectedValueOnce(
+      new TeamHubVoiceRuntimeError(400),
+    );
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "item-b", text: "Second" },
+        { type: "response_started" },
+        { type: "text_delta", text: "Fails to persist.", update: false },
+        { type: "audio_delta", pcm: pcm(4800) },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_save_failed")).toEqual([
+        expect.objectContaining({
+          type: "reply_save_failed",
+          turn_id: turnB,
+        }),
+      ]),
+    );
+    await test.shutdown();
+  });
+
+  it.each(["page_action", "computer_browser"])(
+    "finishes a failed %s call when execution throws",
+    async (name) => {
+      const test = await harness();
+      test.client.executeLiveToolCall.mockRejectedValueOnce(
+        new Error("offline"),
+      );
+      test.session().emit(
+        { type: "transcript_completed", itemId: "item-a", text: "Open this" },
+        { type: "response_started" },
+        {
+          type: "function_calls",
+          update: false,
+          calls: [
+            {
+              callId: "call_1",
+              name,
+              arguments: '{"action":"click","target":"next"}',
+            },
+          ],
+        },
+      );
+      await vi.waitFor(() =>
+        expect(test.session().sendToolResults).toHaveBeenCalledOnce(),
+      );
+      expect(test.client.executeLiveToolCall).toHaveBeenCalledOnce();
+      expect(test.ofType("tool_started")).toHaveLength(1);
+      expect(test.ofType("tool_finished")).toEqual([
+        expect.objectContaining({
+          turn_id: turnA,
+          call_id: "call_1",
+          tool_name: name,
+          tool_status: "failed",
+        }),
+      ]);
+      await test.shutdown();
+    },
+  );
+
+  it("emits sanitized tool_started and tool_finished events for backend live tools", async () => {
+    const test = await harness({
+      openDetector: async () => {
+        throw new Error("no vad");
+      },
+    });
+    test.client.executeLiveToolCall.mockResolvedValueOnce({
+      call_id: "call_tasks_1",
+      output: JSON.stringify({ status: "ok", tasks: [] }),
+    });
+    test.session().emit(
+      { type: "speech_started", itemId: "item-a" },
+      { type: "transcript_completed", itemId: "item-a", text: "Check tasks" },
+      { type: "response_started" },
+      {
+        type: "function_calls",
+        update: false,
+        calls: [
+          {
+            callId: "call_tasks_1",
+            name: "list_tasks",
+            arguments: JSON.stringify({ scope: "room" }),
+          },
+        ],
+      },
+    );
+    await vi.waitFor(() =>
+      expect(test.ofType("tool_finished")).toHaveLength(1),
+    );
+    expect(test.ofType("tool_started")).toEqual([
+      expect.objectContaining({
+        type: "tool_started",
+        turn_id: turnA,
+        call_id: "call_tasks_1",
+        tool_name: "list_tasks",
+      }),
+    ]);
+    expect(test.ofType("tool_finished")).toEqual([
+      expect.objectContaining({
+        type: "tool_finished",
+        turn_id: turnA,
+        call_id: "call_tasks_1",
+        tool_name: "list_tasks",
+        tool_status: "completed",
+      }),
+    ]);
+    await test.shutdown();
+  });
+
+  it("defers ack_room_reports until playout actually drains and attaches handoff source metadata to speech_started", async () => {
+    const test = await harness({
+      openDetector: async () => {
+        throw new Error("no vad");
+      },
+    });
+    test.source().queueFrames = true;
+    test.setRoomReports([
+      {
+        message_id: "message_report_deferred",
+        state: "waiting_for_user",
+        handoff_id: "handoff_deferred",
+        room_id: "room_travel",
+        room_name: "Travel",
+        text: "Please pick a hotel.",
+      },
+    ]);
+    await vi.waitFor(() => expect(test.session().tell).toHaveBeenCalledOnce());
+    test.session().emit(
+      {
+        type: "text_delta",
+        text: "Travel needs a hotel choice.",
+        update: true,
+      },
+      { type: "audio_started", update: true },
+      { type: "audio_delta", pcm: pcm(4800) },
+      { type: "response_finished", canceled: false },
+    );
+    await vi.waitFor(() =>
+      expect(test.ofType("speech_started")).toHaveLength(1),
+    );
+    expect(test.ofType("speech_started")[0]).toMatchObject({
+      type: "speech_started",
+      source_kind: "handoff",
+      source_room_id: "room_travel",
+      source_message_id: "message_report_deferred",
+      source_label: "Travel",
+    });
+    // While queued audio has not finished draining, ack_room_reports MUST NOT fire.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(test.client.executeLiveToolCall).not.toHaveBeenCalled();
+
+    // Once audio finishes draining, ack_room_reports fires cleanly.
+    test.source().queued = 0;
+    await vi.waitFor(() =>
+      expect(test.client.executeLiveToolCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "ack_room_reports",
+        }),
+      ),
+    );
+    await test.shutdown();
+  });
+
+  it("does not ack_room_reports when playback throws and requeues the unheard handoff report", async () => {
+    const test = await harness({
+      openDetector: async () => {
+        throw new Error("no vad");
+      },
+    });
+    let frameCount = 0;
+    const source = test.source();
+    const originalCapture = source.captureFrame.bind(source);
+    source.captureFrame = async (frame) => {
+      frameCount += 1;
+      if (frameCount === 1) return originalCapture(frame);
+      throw new Error("audio sink broken");
+    };
+    test.setRoomReports([
+      {
+        message_id: "message_report_fail",
+        state: "waiting_for_user",
+        handoff_id: "handoff_fail",
+        room_id: "room_travel",
+        room_name: "Travel",
+        text: "Please pick a hotel.",
+      },
+    ]);
+    await vi.waitFor(() => expect(test.session().tell).toHaveBeenCalledOnce());
+    test.session().emit(
+      {
+        type: "text_delta",
+        text: "Travel needs a hotel choice.",
+        update: true,
+      },
+      { type: "audio_started", update: true },
+      { type: "audio_delta", pcm: pcm(4800) },
+      { type: "response_finished", canceled: false },
+    );
+    await vi.waitFor(() =>
+      expect(test.ofType("speech_started")).toHaveLength(1),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(test.client.executeLiveToolCall).not.toHaveBeenCalled();
+    await test.shutdown();
+  });
+
+  it("does not charge a queued turn for another turn's playout", async () => {
+    const test = await harness({
+      openDetector: async () => {
+        throw new Error("no vad");
+      },
+    });
+    test.source().queueFrames = true;
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "item-a", text: "First" },
+        { type: "response_started" },
+        { type: "text_delta", text: "Heard.", update: false },
+        { type: "audio_delta", pcm: pcm(4800) },
+      );
+    await vi.waitFor(() => expect(test.source().queued).toBe(200));
+    test.source().queued = 20;
+    // Hold the last frame of A in captureFrame so B stays in the worker queue.
+    test.source().holdFrames();
+    test
+      .session()
+      .emit(
+        { type: "audio_delta", pcm: pcm(480) },
+        { type: "response_finished", canceled: false },
+        { type: "transcript_completed", itemId: "item-b", text: "Second" },
+        { type: "response_started" },
+        { type: "text_delta", text: "Unheard.", update: false },
+        { type: "audio_delta", pcm: pcm(960) },
+        { type: "speech_started", itemId: "item-c" },
+      );
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toEqual([
+        expect.objectContaining({ turn_id: turnA, played_ms: 180 }),
+        expect.objectContaining({ turn_id: turnB, played_ms: 0, text: "" }),
+      ]),
+    );
+    test.source().releaseFrames();
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply).toHaveBeenCalledOnce(),
+    );
+    expect(test.client.reportLiveReply.mock.calls[0]![0]).toMatchObject({
+      turn_id: turnA,
+    });
+    await test.shutdown();
+  });
+
+  it("keeps earlier speech when a silent follow-up is interrupted on reconnect", async () => {
+    const test = await harness();
+    await answeredTurn(test, "Already heard.");
+    test.session().emit({ type: "response_finished", canceled: false });
+    await vi.waitFor(() => expect(test.ofType("playout_done")).toHaveLength(1));
+    test
+      .session()
+      .emit(
+        { type: "response_started" },
+        { type: "audio_started", update: false },
+      );
+    test.session().fail(new LiveSessionError("live_socket_closed", true));
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toEqual([
+        { type: "reply_interrupted", turn_id: turnA, interrupted: true },
+      ]),
+    );
+    await test.shutdown();
+  });
+
+  it("does not save unheard text when barge-in interrupts before the first audio packet arrives", async () => {
+    const test = await harness({
+      openDetector: async () => {
+        throw new Error("no vad");
+      },
+    });
+    test.session().emit(
+      { type: "speech_started", itemId: "item-pre-audio" },
+      { type: "transcript_completed", itemId: "item-pre-audio", text: "Hi" },
+      { type: "response_started" },
+      {
+        type: "text_delta",
+        text: "Unheard generated response before any audio arrived.",
+        update: false,
+      },
+    );
+    const turnId = await vi.waitFor(() => {
+      const started = test.ofType("reply_delta")[0];
+      expect(started).toBeDefined();
+      return started!.turn_id!;
+    });
+    test
+      .session()
+      .emit(
+        { type: "speech_started", itemId: "item-barge-in" },
+        { type: "response_finished", canceled: true },
+      );
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    expect(test.ofType("reply_interrupted")[0]).toMatchObject({
+      type: "reply_interrupted",
+      turn_id: turnId,
+      interrupted: true,
+      played_ms: 0,
+      text: "",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(test.client.reportLiveReply).not.toHaveBeenCalled();
+    await test.shutdown();
+  });
+
+  it("requeues an interrupted handoff report only once and emits all distinct sources when batching multiple handoffs", async () => {
+    const test = await harness({
+      openDetector: async () => {
+        throw new Error("no vad");
+      },
+    });
+    test.source().queueFrames = true;
+    test.setRoomReports([
+      {
+        message_id: "message_report_a",
+        state: "waiting_for_user",
+        handoff_id: "handoff_a",
+        room_id: "room_travel",
+        room_name: "Travel",
+        text: "Pick flight A.",
+      },
+      {
+        message_id: "message_report_b",
+        state: "completed",
+        handoff_id: "handoff_b",
+        room_id: "room_design",
+        room_name: "Design",
+        text: "Mockups are ready.",
+      },
+    ]);
+    await vi.waitFor(() => expect(test.session().tell).toHaveBeenCalledOnce());
+    test.session().emit(
+      {
+        type: "text_delta",
+        text: "Travel and Design both replied.",
+        update: true,
+      },
+      { type: "audio_started", update: true },
+      { type: "audio_delta", pcm: pcm(4800) },
+    );
+    await vi.waitFor(() =>
+      expect(test.ofType("speech_started")).toHaveLength(1),
+    );
+    expect(test.ofType("speech_started")[0]).toMatchObject({
+      type: "speech_started",
+      sources: [
+        expect.objectContaining({
+          source_kind: "handoff",
+          source_room_id: "room_travel",
+          source_message_id: "message_report_a",
+          source_label: "Travel",
+        }),
+        expect.objectContaining({
+          source_kind: "handoff",
+          source_room_id: "room_design",
+          source_message_id: "message_report_b",
+          source_label: "Design",
+        }),
+      ],
+    });
+    // Interrupt mid-stream, then deliver provider's canceled response_finished.
+    test
+      .session()
+      .emit(
+        { type: "speech_started", itemId: "item-cut" },
+        { type: "response_finished", canceled: true },
+      );
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    // Complete the brief interrupting turn so the requeued reports tell again.
+    test.source().queueFrames = false;
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "item-cut", text: "Wait" },
+        { type: "response_started" },
+        { type: "text_delta", text: "Sure.", update: false },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() =>
+      expect(test.session().tell).toHaveBeenCalledTimes(2),
+    );
+    const secondCue = test.session().tell.mock.calls[1]?.[0] as string;
+    expect(secondCue.match(/Room report message_report_a/g)).toHaveLength(1);
+    expect(secondCue.match(/Room report message_report_b/g)).toHaveLength(1);
+    await test.shutdown();
   });
 });

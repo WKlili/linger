@@ -19,6 +19,9 @@ export function runStatusView(run: TeamHubRoomRunStatus): TeamHubRunStatus {
     ...(run.visibility_title === undefined
       ? {}
       : { visibility_title: run.visibility_title }),
+    ...(run.source_message_ids === undefined
+      ? {}
+      : { source_message_ids: run.source_message_ids }),
     created_at: run.created_at,
     updated_at: run.updated_at,
   };

@@ -2885,6 +2885,7 @@ func (e VoiceLiveContextMessageRole) Valid() bool {
 // Defines values for VoiceLiveReplyReceiptStatus.
 const (
 	VoiceLiveReplyReceiptStatusAccepted VoiceLiveReplyReceiptStatus = "accepted"
+	VoiceLiveReplyReceiptStatusPending  VoiceLiveReplyReceiptStatus = "pending"
 	VoiceLiveReplyReceiptStatusReplayed VoiceLiveReplyReceiptStatus = "replayed"
 )
 
@@ -2892,6 +2893,8 @@ const (
 func (e VoiceLiveReplyReceiptStatus) Valid() bool {
 	switch e {
 	case VoiceLiveReplyReceiptStatusAccepted:
+		return true
+	case VoiceLiveReplyReceiptStatusPending:
 		return true
 	case VoiceLiveReplyReceiptStatusReplayed:
 		return true
@@ -2975,6 +2978,27 @@ func (e VoiceLiveTaskSurface) Valid() bool {
 	}
 }
 
+// Defines values for VoiceLiveUpdateSourceSourceKind.
+const (
+	VoiceLiveUpdateSourceSourceKindAlert   VoiceLiveUpdateSourceSourceKind = "alert"
+	VoiceLiveUpdateSourceSourceKindHandoff VoiceLiveUpdateSourceSourceKind = "handoff"
+	VoiceLiveUpdateSourceSourceKindTask    VoiceLiveUpdateSourceSourceKind = "task"
+)
+
+// Valid indicates whether the value is a known member of the VoiceLiveUpdateSourceSourceKind enum.
+func (e VoiceLiveUpdateSourceSourceKind) Valid() bool {
+	switch e {
+	case VoiceLiveUpdateSourceSourceKindAlert:
+		return true
+	case VoiceLiveUpdateSourceSourceKindHandoff:
+		return true
+	case VoiceLiveUpdateSourceSourceKindTask:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for VoiceObservationReceiptStatus.
 const (
 	VoiceObservationReceiptStatusAccepted VoiceObservationReceiptStatus = "accepted"
@@ -3016,16 +3040,16 @@ func (e VoiceRecordingReportState) Valid() bool {
 
 // Defines values for WorkItemKind.
 const (
-	WorkItemKindIssue WorkItemKind = "issue"
-	WorkItemKindTask  WorkItemKind = "task"
+	Issue WorkItemKind = "issue"
+	Task  WorkItemKind = "task"
 )
 
 // Valid indicates whether the value is a known member of the WorkItemKind enum.
 func (e WorkItemKind) Valid() bool {
 	switch e {
-	case WorkItemKindIssue:
+	case Issue:
 		return true
-	case WorkItemKindTask:
+	case Task:
 		return true
 	default:
 		return false
@@ -6197,11 +6221,13 @@ type VoiceLiveContextMessageRole string
 
 // VoiceLiveReply defines model for VoiceLiveReply.
 type VoiceLiveReply struct {
-	EventId        VoiceId `json:"event_id"`
-	Interrupted    *bool   `json:"interrupted,omitempty"`
-	Text           string  `json:"text"`
-	TurnId         VoiceId `json:"turn_id"`
-	VoiceSessionId VoiceId `json:"voice_session_id"`
+	EventId        VoiceId                `json:"event_id"`
+	Interrupted    *bool                  `json:"interrupted,omitempty"`
+	PlayedMs       *int                   `json:"played_ms,omitempty"`
+	Text           string                 `json:"text"`
+	TurnId         VoiceId                `json:"turn_id"`
+	Update         *VoiceLiveSpokenUpdate `json:"update,omitempty"`
+	VoiceSessionId VoiceId                `json:"voice_session_id"`
 }
 
 // VoiceLiveReplyReceipt defines model for VoiceLiveReplyReceipt.
@@ -6231,6 +6257,12 @@ type VoiceLiveRoomReport struct {
 // VoiceLiveRoomReportState Current state of the Room collaboration, including any later Human follow-up.
 type VoiceLiveRoomReportState string
 
+// VoiceLiveSpokenUpdate defines model for VoiceLiveSpokenUpdate.
+type VoiceLiveSpokenUpdate struct {
+	Sources  []VoiceLiveUpdateSource `json:"sources"`
+	SpeechId string                  `json:"speech_id"`
+}
+
 // VoiceLiveTask defines model for VoiceLiveTask.
 type VoiceLiveTask struct {
 	Goal string `json:"goal"`
@@ -6246,7 +6278,8 @@ type VoiceLiveTask struct {
 	Surface VoiceLiveTaskSurface `json:"surface"`
 
 	// TaskId The short handle the live model uses, such as t1.
-	TaskId string `json:"task_id"`
+	TaskId     string   `json:"task_id"`
+	WorkItemId *VoiceId `json:"work_item_id,omitempty"`
 }
 
 // VoiceLiveTaskState The state of the task's delegated Task. pending until it starts, working while it runs, waiting_for_approval while an approval card it raised is pending, reported when its turn ended with a report (a result, or what it needs from the user; the live voice decides which), then failed or canceled. An answer to the task starts it working again.
@@ -6301,6 +6334,24 @@ type VoiceLiveToolResult struct {
 	// Output JSON text returned to the live model.
 	Output string `json:"output"`
 }
+
+// VoiceLiveUpdateSource A spoken update source. For tasks, task_id identifies the Work Item in the Room.
+type VoiceLiveUpdateSource struct {
+	SourceKind  VoiceLiveUpdateSourceSourceKind `json:"source_kind"`
+	SourceLabel *string                         `json:"source_label,omitempty"`
+
+	// SourceMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	SourceMessageId *Id `json:"source_message_id,omitempty"`
+
+	// SourceRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	SourceRoomId *Id `json:"source_room_id,omitempty"`
+
+	// TaskId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	TaskId *Id `json:"task_id,omitempty"`
+}
+
+// VoiceLiveUpdateSourceSourceKind defines model for VoiceLiveUpdateSource.SourceKind.
+type VoiceLiveUpdateSourceSourceKind string
 
 // VoiceMediaEpochClaim defines model for VoiceMediaEpochClaim.
 type VoiceMediaEpochClaim struct {

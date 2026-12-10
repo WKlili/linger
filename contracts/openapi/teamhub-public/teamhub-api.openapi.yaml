@@ -2724,6 +2724,50 @@ paths:
           $ref: '../components/common.yaml#/components/responses/NotFound'
         '500':
           $ref: '../components/common.yaml#/components/responses/InternalError'
+  /v0/rooms/{roomId}/voice-live-activity:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+    get:
+      tags: [Messages]
+      operationId: getRoomVoiceLiveTurnActivity
+      summary: Read sanitized direct Voice Live tool operations for one session turn.
+      description: >-
+        Authorizes Room membership and Voice Session ownership and returns sanitized tool call
+        operations for the requested voice_session_id and turn_id (optionally filtered by call_id).
+        Separate from Pipeline A Run presentation events and Pipeline B native Run history.
+      parameters:
+        - name: voice_session_id
+          in: query
+          required: true
+          schema:
+            $ref: '../components/common.yaml#/components/schemas/Id'
+        - name: turn_id
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - name: call_id
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+      responses:
+        '200':
+          description: Sanitized direct Voice Live tool operations for the turn.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/voice-media.yaml#/components/schemas/VoiceLiveTurnActivity'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
   /v0/rooms/{roomId}/runs/{runId}/activities:
     parameters:
       - $ref: '#/components/parameters/RoomId'
@@ -5904,6 +5948,10 @@ components:
       $ref: '../components/voice-media.yaml#/components/schemas/VoiceLiveClientEvent'
     VoiceLiveRuntimeEvent:
       $ref: '../components/voice-media.yaml#/components/schemas/VoiceLiveRuntimeEvent'
+    VoiceLiveTurnActivity:
+      $ref: '../components/voice-media.yaml#/components/schemas/VoiceLiveTurnActivity'
+    VoiceLiveToolOperation:
+      $ref: '../components/voice-media.yaml#/components/schemas/VoiceLiveToolOperation'
     DocumentOpenResult:
       type: object
       additionalProperties: false

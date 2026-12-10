@@ -766,10 +766,17 @@ components:
           $ref: ./common.yaml#/components/schemas/Id
         turn_id:
           $ref: ./common.yaml#/components/schemas/Id
+        fallback:
+          type: boolean
+          description:
+            When true, the browser exited or fell back before seeing a reply and asks TeamHub to decide ownership
+            authoritatively from durable turn admission (admitted backend tools or replies stay Live-owned; genuinely
+            unanswered turns route normally to Room Agents).
       description:
-        Marks a Human Message as a turn the caller's own active chat_live VoiceSession answers. TeamHub records it
-        once for that turn. A turn the live model handed to a live task (start_task or reply_to_task) is routed to Room
-        Agents as usual; any other turn does not wake them. The marker never grants authority.
+        Marks a Human Message as a turn heard by the caller's own chat_live VoiceSession. TeamHub resolves Live
+        ownership authoritatively and records it once for that turn. Live-owned turns do not wake Room Agents or
+        auto-steer running Task Work Rooms; fallback turns with no durable Live admission route normally. The marker
+        never grants authority.
     VoiceLiveRuntimeEvent:
       type: object
       additionalProperties: false
@@ -780,10 +787,12 @@ components:
         publisher. user_partial and user_turn carry the Human's transcript; reply_delta and reply_done carry the live
         reply text for subtitles; reply_done also means the turn's whole reply, including its tool rounds, has finished,
         so the browser saves the turn after it; reply_interrupted stops playback of that turn; tool_request asks the
-        browser to read or operate the page it shows, or to end Voice Mode; speech_started opens the bubble of a
-        background update the runtime started saying, identified by speech_id, whose reply_delta/reply_done carry its
-        actual spoken words without touching the turn's own reply. playout_done says the turn's reply audio has finished
-        playing on the reply track. session_failure asks the browser to fall back to dictation.
+        browser to read or operate the page it shows, or to end Voice Mode; tool_started and tool_finished report
+        sanitized live tool progress for backend and page tools; reply_saved and reply_save_failed report TeamHub
+        persistence receipts for spoken replies; speech_started opens the bubble of a background update the runtime
+        started saying, identified by speech_id, whose reply_delta/reply_done carry its actual spoken words without
+        touching the turn's own reply. playout_done says the turn's reply audio has finished playing on the reply track.
+        session_failure asks the browser to fall back to dictation.
       properties:
         type:
           type: string
@@ -793,12 +802,29 @@ components:
             - reply_delta
             - reply_done
             - reply_interrupted
+            - reply_saved
+            - reply_save_failed
             - tool_request
+            - tool_started
+            - tool_finished
             - speech_started
             - playout_done
             - session_failure
         turn_id:
           $ref: ./common.yaml#/components/schemas/Id
+        event_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+        message_id:
+          $ref: ./common.yaml#/components/schemas/Id
+        save_status:
+          type: string
+          enum:
+            - accepted
+            - replayed
+            - pending
         speech_id:
           type: string
           minLength: 1
@@ -814,11 +840,49 @@ components:
             - read_page
             - page_action
             - end_voice_mode
+        tool_name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        tool_status:
+          type: string
+          enum:
+            - running
+            - completed
+            - failed
+            - unknown
+        summary:
+          type: string
+          maxLength: 500
         text:
           type: string
           maxLength: 20000
         interrupted:
           type: boolean
+        played_ms:
+          type: integer
+          minimum: 0
+          maximum: 86400000
+        source_kind:
+          type: string
+          enum:
+            - task
+            - handoff
+            - alert
+        task_id:
+          $ref: ./common.yaml#/components/schemas/Id
+        source_room_id:
+          $ref: ./common.yaml#/components/schemas/Id
+        source_message_id:
+          $ref: ./common.yaml#/components/schemas/Id
+        source_label:
+          type: string
+          maxLength: 200
+        sources:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/VoiceLiveUpdateSource"
         code:
           type: string
           maxLength: 128
@@ -902,3 +966,109 @@ components:
           type: integer
           minimum: 0
           maximum: 1000000000
+    VoiceLiveToolOperation:
+      type: object
+      additionalProperties: false
+      required:
+        - call_id
+        - turn_id
+        - tool_name
+        - state
+        - created_at
+      description: Sanitized view of one direct Voice Live tool operation. Separate from Pipeline A and Pipeline B.
+      properties:
+        call_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+        turn_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+        tool_name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        state:
+          type: string
+          enum:
+            - running
+            - completed
+            - unknown
+        status:
+          type: string
+          maxLength: 64
+        summary:
+          type: string
+          maxLength: 500
+        created_at:
+          $ref: ./common.yaml#/components/schemas/Timestamp
+    VoiceLiveTurnActivity:
+      type: object
+      additionalProperties: false
+      required:
+        - voice_session_id
+        - turn_id
+        - room_id
+        - operations
+      description: Sanitized direct Voice Live tool operations for a session turn, indexed by session, turn, and call.
+      properties:
+        voice_session_id:
+          $ref: ./common.yaml#/components/schemas/Id
+        turn_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+        room_id:
+          $ref: ./common.yaml#/components/schemas/Id
+        human_message_id:
+          $ref: ./common.yaml#/components/schemas/Id
+        reply_message_id:
+          $ref: ./common.yaml#/components/schemas/Id
+        interrupted:
+          type: boolean
+        played_ms:
+          type: integer
+          minimum: 0
+        operations:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/VoiceLiveToolOperation"
+
+    VoiceLiveUpdateSource:
+      type: object
+      description: A spoken update source. For tasks, task_id identifies the Work Item in the Room.
+      additionalProperties: false
+      required:
+        - source_kind
+      properties:
+        source_kind:
+          type: string
+          enum:
+            - task
+            - handoff
+            - alert
+        task_id:
+          $ref: ./common.yaml#/components/schemas/Id
+        source_room_id:
+          $ref: ./common.yaml#/components/schemas/Id
+        source_message_id:
+          $ref: ./common.yaml#/components/schemas/Id
+        source_label:
+          type: string
+          maxLength: 200
+    VoiceLiveSpokenUpdate:
+      type: object
+      additionalProperties: false
+      required: [speech_id, sources]
+      properties:
+        speech_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        sources:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/VoiceLiveUpdateSource"

@@ -817,6 +817,11 @@ SELECT (
               AND message.message_kind='conversation'
               AND NOT message.continues
               AND message.local_run_id IS NULL
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM voice_live_replies live_reply
+                  WHERE live_reply.message_id=message.id
+              )
               AND message.created_at>=target_run.started_at
               AND (target_run.finished_at IS NULL OR message.created_at<=target_run.finished_at)
               AND message.room_id IN (SELECT id FROM room_scope)
@@ -869,6 +874,11 @@ SELECT (
                       AND message.message_kind='conversation'
                       AND message.continues
                       AND message.local_run_id IS NULL
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM voice_live_replies live_reply
+                          WHERE live_reply.message_id=message.id
+                      )
                       AND message.created_at>=target_run.started_at
                       AND (target_run.finished_at IS NULL OR message.created_at<=target_run.finished_at)
                       AND message.room_id IN (SELECT id FROM room_scope)
@@ -2398,6 +2408,11 @@ direct_reply_room AS (
       AND message.message_kind='conversation'
       AND NOT message.continues
       AND message.local_run_id IS NULL
+      AND NOT EXISTS (
+          SELECT 1
+          FROM voice_live_replies live_reply
+          WHERE live_reply.message_id=message.id
+      )
       AND message.created_at>=target_run.started_at
       AND (target_run.finished_at IS NULL OR message.created_at<=target_run.finished_at)
       AND message.room_id IN (SELECT id FROM room_scope)
@@ -2440,6 +2455,11 @@ continuing_reply_room AS MATERIALIZED (
       AND message.message_kind='conversation'
       AND message.continues
       AND message.local_run_id IS NULL
+      AND NOT EXISTS (
+          SELECT 1
+          FROM voice_live_replies live_reply
+          WHERE live_reply.message_id=message.id
+      )
       AND message.created_at>=target_run.started_at
       AND (target_run.finished_at IS NULL OR message.created_at<=target_run.finished_at)
       AND message.room_id IN (SELECT id FROM room_scope)
@@ -3337,13 +3357,13 @@ WITH latest AS (
          coalesce(run.visibility_title,'')::text AS visibility_title
   FROM rooms room
   JOIN actors caller ON caller.tenant_id=room.tenant_id
-   AND caller.account_id=$1::text AND caller.kind='human'
+   AND caller.account_id=$2::text AND caller.kind='human'
   JOIN active_room_members membership
     ON membership.room_id=collaboration_membership_room_id(room.id) AND membership.actor_id=caller.id
    AND room_actor_participating(room.id,caller.id)
   JOIN agent_local_runs run ON run.status_room_id=room.id
   JOIN agent_execution_contexts context ON context.context_key=run.context_key AND context.tenant_id=room.tenant_id
-  WHERE room.id=$2::text
+  WHERE room.id=$1::text
     AND ($3::text='' OR run.run_id=$3::text)
     AND (
       $3::text<>''
@@ -3352,9 +3372,15 @@ WITH latest AS (
         SELECT 1 FROM agent_local_run_inputs relation
         JOIN agent_runtime_inputs input
           ON input.context_key=relation.context_key AND input.input_id=relation.input_id
-        JOIN messages source
-          ON (source.id=input.source_message_id
-              OR (input.source_kind='inbox' AND (input.payload->'invocationMessageIds') ? source.id))
+        CROSS JOIN LATERAL (
+          SELECT input.source_message_id AS id
+          UNION ALL
+          SELECT jsonb_array_elements_text(
+            CASE WHEN input.source_kind='inbox'
+              AND jsonb_typeof(input.payload->'invocationMessageIds')='array'
+              THEN input.payload->'invocationMessageIds' ELSE '[]'::jsonb END)
+        ) candidate
+        JOIN messages source ON source.id=candidate.id
          AND source.room_id=room.id
          AND source.tenant_id=room.tenant_id
         WHERE relation.run_id=run.run_id
@@ -3378,15 +3404,33 @@ SELECT latest.run_id,latest.status,latest.created_at,latest.updated_at,latest.ag
        coalesce((SELECT max(event.event_ordinal) FROM agent_runtime_status_events event
                  WHERE event.local_run_id=latest.run_id),0)::bigint AS event_ordinal,
        agent_local_run_replied(latest.run_id)::boolean AS replied,
-       latest.visibility_kind,latest.queue_ahead,latest.visibility_title
+       latest.visibility_kind,latest.queue_ahead,latest.visibility_title,
+       coalesce((
+         SELECT array_agg(DISTINCT source.id ORDER BY source.id)
+         FROM agent_local_run_inputs relation
+         JOIN agent_runtime_inputs input
+           ON input.context_key=relation.context_key AND input.input_id=relation.input_id
+         CROSS JOIN LATERAL (
+           SELECT input.source_message_id AS id
+           UNION ALL
+           SELECT jsonb_array_elements_text(
+             CASE WHEN input.source_kind='inbox'
+               AND jsonb_typeof(input.payload->'invocationMessageIds')='array'
+               THEN input.payload->'invocationMessageIds' ELSE '[]'::jsonb END)
+         ) candidate
+         JOIN messages source ON source.id=candidate.id
+          AND source.room_id=$1::text
+          AND source.tenant_id=latest.tenant_id
+         WHERE relation.run_id=latest.run_id
+       ), ARRAY[]::text[])::text[] AS source_message_ids
 FROM latest
 JOIN actors actor ON actor.id=latest.agent_actor_id AND actor.tenant_id=latest.tenant_id
 ORDER BY latest.created_at,latest.run_id
 `
 
 type ListRuntimePresentationRunsForAccountByRoomParams struct {
-	AccountID  string   `json:"account_id"`
 	RoomID     string   `json:"room_id"`
+	AccountID  string   `json:"account_id"`
 	RunID      string   `json:"run_id"`
 	MessageIds []string `json:"message_ids"`
 }
@@ -3405,6 +3449,7 @@ type ListRuntimePresentationRunsForAccountByRoomRow struct {
 	VisibilityKind   string             `json:"visibility_kind"`
 	QueueAhead       int32              `json:"queue_ahead"`
 	VisibilityTitle  string             `json:"visibility_title"`
+	SourceMessageIds []string           `json:"source_message_ids"`
 }
 
 // At most 100 Runs shown in the Room: unfinished ones first, then finished
@@ -3412,8 +3457,8 @@ type ListRuntimePresentationRunsForAccountByRoomRow struct {
 // With a Run ID, only that Run in any state.
 func (q *Queries) ListRuntimePresentationRunsForAccountByRoom(ctx context.Context, arg ListRuntimePresentationRunsForAccountByRoomParams) ([]ListRuntimePresentationRunsForAccountByRoomRow, error) {
 	rows, err := q.db.Query(ctx, listRuntimePresentationRunsForAccountByRoom,
-		arg.AccountID,
 		arg.RoomID,
+		arg.AccountID,
 		arg.RunID,
 		arg.MessageIds,
 	)
@@ -3438,6 +3483,7 @@ func (q *Queries) ListRuntimePresentationRunsForAccountByRoom(ctx context.Contex
 			&i.VisibilityKind,
 			&i.QueueAhead,
 			&i.VisibilityTitle,
+			&i.SourceMessageIds,
 		); err != nil {
 			return nil, err
 		}
@@ -3554,7 +3600,25 @@ SELECT run.run_id,run.status,run.created_at,run.updated_at,
        agent_local_run_replied(run.run_id)::boolean AS replied,
        coalesce(agent_local_run_effective_visibility_kind(run.run_id,run.visibility_kind),'')::text AS visibility_kind,
        coalesce(agent_local_run_queue_ahead(run.run_id),-1)::integer AS queue_ahead,
-       coalesce(run.visibility_title,'')::text AS visibility_title
+       coalesce(run.visibility_title,'')::text AS visibility_title,
+       coalesce((
+         SELECT array_agg(DISTINCT source.id ORDER BY source.id)
+         FROM agent_local_run_inputs relation
+         JOIN agent_runtime_inputs input
+           ON input.context_key=relation.context_key AND input.input_id=relation.input_id
+         CROSS JOIN LATERAL (
+           SELECT input.source_message_id AS id
+           UNION ALL
+           SELECT jsonb_array_elements_text(
+             CASE WHEN input.source_kind='inbox'
+               AND jsonb_typeof(input.payload->'invocationMessageIds')='array'
+               THEN input.payload->'invocationMessageIds' ELSE '[]'::jsonb END)
+         ) candidate
+         JOIN messages source ON source.id=candidate.id
+          AND source.room_id=room.id
+          AND source.tenant_id=room.tenant_id
+         WHERE relation.run_id=run.run_id
+       ), ARRAY[]::text[])::text[] AS source_message_ids
 FROM rooms room
 JOIN actors caller ON caller.tenant_id=room.tenant_id
  AND caller.account_id=$1::text AND caller.kind='human'
@@ -3604,6 +3668,7 @@ type ListVisibleRoomRunStatusesForAccountRow struct {
 	VisibilityKind   string             `json:"visibility_kind"`
 	QueueAhead       int32              `json:"queue_ahead"`
 	VisibilityTitle  string             `json:"visibility_title"`
+	SourceMessageIds []string           `json:"source_message_ids"`
 }
 
 // Unfinished Runs shown in the Room, and failed or canceled ones for a day
@@ -3631,6 +3696,7 @@ func (q *Queries) ListVisibleRoomRunStatusesForAccount(ctx context.Context, arg 
 			&i.VisibilityKind,
 			&i.QueueAhead,
 			&i.VisibilityTitle,
+			&i.SourceMessageIds,
 		); err != nil {
 			return nil, err
 		}

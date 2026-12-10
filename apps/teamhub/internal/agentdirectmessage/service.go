@@ -281,6 +281,10 @@ func (s *Service) send(
 			return Result{}, err
 		}
 	}
+	handoffState := input.HandoffState
+	if input.HandoffID != "" && handoffState == "" {
+		handoffState = "working"
+	}
 	messageIDs := make([]string, 0, len(contents))
 	for _, content := range contents {
 		created, err := s.createMessage(ctx, queries, messagecreation.Draft{
@@ -291,18 +295,16 @@ func (s *Service) send(
 			return Result{}, err
 		}
 		if input.HandoffID != "" {
-			if err := queries.CreateRoomHandoffReport(ctx, store.CreateRoomHandoffReportParams{MessageID: created.Message.ID, HandoffID: input.HandoffID}); err != nil {
+			if err := queries.CreateRoomHandoffReport(ctx, store.CreateRoomHandoffReportParams{
+				MessageID: created.Message.ID, HandoffID: input.HandoffID, HandoffState: handoffState,
+			}); err != nil {
 				return Result{}, err
 			}
 		}
 		messageIDs = append(messageIDs, created.Message.ID)
 	}
 	if input.HandoffID != "" {
-		state := input.HandoffState
-		if state == "" {
-			state = "working"
-		}
-		if err := queries.SetRoomHandoffState(ctx, store.SetRoomHandoffStateParams{ID: input.HandoffID, State: state}); err != nil {
+		if err := queries.SetRoomHandoffState(ctx, store.SetRoomHandoffStateParams{ID: input.HandoffID, State: handoffState}); err != nil {
 			return Result{}, err
 		}
 		if err := queries.NotifyVoiceLiveRoomAlert(ctx, store.NotifyVoiceLiveRoomAlertParams{RoomID: roomID, WakeID: input.HandoffID}); err != nil {

@@ -1937,6 +1937,28 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/rooms/{roomId}/voice-live-activity": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * Read sanitized direct Voice Live tool operations for one session turn.
+     * @description Authorizes Room membership and Voice Session ownership and returns sanitized tool call operations for the requested voice_session_id and turn_id (optionally filtered by call_id). Separate from Pipeline A Run presentation events and Pipeline B native Run history.
+     */
+    get: operations["getRoomVoiceLiveTurnActivity"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/rooms/{roomId}/runs/{runId}/activities": {
     parameters: {
       query?: never;
@@ -4636,7 +4658,7 @@ export interface components {
       text?: string;
       audio?: components["schemas"]["VoiceLiveAudioStats"];
     };
-    /** @description Reliable LiveKit data packet on topic linger.voice.live sent by Voice Runtime to the VoiceSession publisher. user_partial and user_turn carry the Human's transcript; reply_delta and reply_done carry the live reply text for subtitles; reply_done also means the turn's whole reply, including its tool rounds, has finished, so the browser saves the turn after it; reply_interrupted stops playback of that turn; tool_request asks the browser to read or operate the page it shows, or to end Voice Mode; speech_started opens the bubble of a background update the runtime started saying, identified by speech_id, whose reply_delta/reply_done carry its actual spoken words without touching the turn's own reply. playout_done says the turn's reply audio has finished playing on the reply track. session_failure asks the browser to fall back to dictation. */
+    /** @description Reliable LiveKit data packet on topic linger.voice.live sent by Voice Runtime to the VoiceSession publisher. user_partial and user_turn carry the Human's transcript; reply_delta and reply_done carry the live reply text for subtitles; reply_done also means the turn's whole reply, including its tool rounds, has finished, so the browser saves the turn after it; reply_interrupted stops playback of that turn; tool_request asks the browser to read or operate the page it shows, or to end Voice Mode; tool_started and tool_finished report sanitized live tool progress for backend and page tools; reply_saved and reply_save_failed report TeamHub persistence receipts for spoken replies; speech_started opens the bubble of a background update the runtime started saying, identified by speech_id, whose reply_delta/reply_done carry its actual spoken words without touching the turn's own reply. playout_done says the turn's reply audio has finished playing on the reply track. session_failure asks the browser to fall back to dictation. */
     VoiceLiveRuntimeEvent: {
       /** @enum {string} */
       type:
@@ -4645,19 +4667,61 @@ export interface components {
         | "reply_delta"
         | "reply_done"
         | "reply_interrupted"
+        | "reply_saved"
+        | "reply_save_failed"
         | "tool_request"
+        | "tool_started"
+        | "tool_finished"
         | "speech_started"
         | "playout_done"
         | "session_failure";
       turn_id?: components["schemas"]["Id"];
+      event_id?: string;
+      message_id?: components["schemas"]["Id"];
+      /** @enum {string} */
+      save_status?: "accepted" | "replayed" | "pending";
       /** @description Identifies one background update the runtime said, for its own subtitle bubble. */
       speech_id?: string;
       call_id?: string;
       /** @enum {string} */
       tool?: "read_page" | "page_action" | "end_voice_mode";
+      tool_name?: string;
+      /** @enum {string} */
+      tool_status?: "running" | "completed" | "failed" | "unknown";
+      summary?: string;
       text?: string;
       interrupted?: boolean;
+      played_ms?: number;
+      /** @enum {string} */
+      source_kind?: "task" | "handoff" | "alert";
+      task_id?: components["schemas"]["Id"];
+      source_room_id?: components["schemas"]["Id"];
+      source_message_id?: components["schemas"]["Id"];
+      source_label?: string;
+      sources?: components["schemas"]["VoiceLiveUpdateSource"][];
       code?: string;
+    };
+    /** @description Sanitized direct Voice Live tool operations for a session turn, indexed by session, turn, and call. */
+    VoiceLiveTurnActivity: {
+      voice_session_id: components["schemas"]["Id"];
+      turn_id: string;
+      room_id: components["schemas"]["Id"];
+      human_message_id?: components["schemas"]["Id"];
+      reply_message_id?: components["schemas"]["Id"];
+      interrupted?: boolean;
+      played_ms?: number;
+      operations: components["schemas"]["VoiceLiveToolOperation"][];
+    };
+    /** @description Sanitized view of one direct Voice Live tool operation. Separate from Pipeline A and Pipeline B. */
+    VoiceLiveToolOperation: {
+      call_id: string;
+      turn_id: string;
+      tool_name: string;
+      /** @enum {string} */
+      state: "running" | "completed" | "unknown";
+      status?: string;
+      summary?: string;
+      created_at: components["schemas"]["Timestamp"];
     };
     DocumentOpenResult: {
       document: components["schemas"]["Document"];
@@ -7417,6 +7481,32 @@ export interface components {
       | components["schemas"]["AgentCreatedNotice"]
       | components["schemas"]["MemberAddedNotice"]
       | components["schemas"]["AgentProfileChangedNotice"];
+    /** @description A spoken update source. For tasks, task_id identifies the Work Item in the Room. */
+    VoiceLiveUpdateSource: {
+      /** @enum {string} */
+      source_kind: "task" | "handoff" | "alert";
+      task_id?: components["schemas"]["Id"];
+      source_room_id?: components["schemas"]["Id"];
+      source_message_id?: components["schemas"]["Id"];
+      source_label?: string;
+    };
+    VoiceLiveSpokenUpdate: {
+      speech_id: string;
+      sources: components["schemas"]["VoiceLiveUpdateSource"][];
+    };
+    /** @description Voice Live session and turn provenance attached to a persisted Room Message. Only the owner can open turn activity. */
+    MessageVoiceLiveMeta: {
+      owner_actor_id?: components["schemas"]["Id"];
+      voice_session_id: components["schemas"]["Id"];
+      turn_id: string;
+      /** @enum {string} */
+      role: "human" | "reply";
+      human_message_id?: components["schemas"]["Id"];
+      update?: components["schemas"]["VoiceLiveSpokenUpdate"];
+      interrupted?: boolean;
+      played_ms?: number;
+      tool_call_count?: number;
+    };
     MessageThreadSummary: {
       room_id: components["schemas"]["Id"];
       /** Format: int64 */
@@ -7461,6 +7551,10 @@ export interface components {
       routine_name?: string;
       /** @description Formal Message in this Room that this Message directly answers. */
       reply_to_message_id?: components["schemas"]["Id"];
+      /** @description Local Agent Run that produced this Message, when persisted under a Run claim. */
+      local_run_id?: components["schemas"]["Id"];
+      /** @description Voice Live turn provenance when this Message is a Live-owned Human turn or Live spoken reply. */
+      voice_live?: components["schemas"]["MessageVoiceLiveMeta"];
       /** @description Shared Thread rooted at this parent-timeline Message. Omitted until the Thread room exists. */
       thread?: components["schemas"]["MessageThreadSummary"];
       /** @description Public emoji Reactions grouped by Reaction ID in first-reacted order. Omitted when the Message has none or does not support Reactions. */
@@ -7723,10 +7817,12 @@ export interface components {
        */
       snapshot_room_seq: number;
     };
-    /** @description Marks a Human Message as a turn the caller's own active chat_live VoiceSession answers. TeamHub records it once for that turn. A turn the live model handed to a live task (start_task or reply_to_task) is routed to Room Agents as usual; any other turn does not wake them. The marker never grants authority. */
+    /** @description Marks a Human Message as a turn heard by the caller's own chat_live VoiceSession. TeamHub resolves Live ownership authoritatively and records it once for that turn. Live-owned turns do not wake Room Agents or auto-steer running Task Work Rooms; fallback turns with no durable Live admission route normally. The marker never grants authority. */
     VoiceLiveTurnMarker: {
       voice_session_id: components["schemas"]["Id"];
       turn_id: components["schemas"]["Id"];
+      /** @description When true, the browser exited or fell back before seeing a reply and asks TeamHub to decide ownership authoritatively from durable turn admission (admitted backend tools or replies stay Live-owned; genuinely unanswered turns route normally to Room Agents). */
+      fallback?: boolean;
     };
     /** @description context_message_ids are optional context and never satisfy the Message content requirement by themselves. raw_message and segments may be empty only when attachment_upload_ids or context_document_version_ids is non-empty. */
     MessageCreateRequest: {
@@ -8103,6 +8199,8 @@ export interface components {
       event_ordinal: number;
       /** @description The reason TeamHub recorded when the Run was canceled, such as task_terminal. */
       stop_reason?: string;
+      /** @description Explicit Room Message IDs that triggered this Run, for exact prompt attribution without timestamp guessing. */
+      source_message_ids?: components["schemas"]["Id"][];
       created_at: components["schemas"]["Timestamp"];
       updated_at: components["schemas"]["Timestamp"];
     };
@@ -13793,6 +13891,35 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
       500: components["responses"]["InternalError"];
+    };
+  };
+  getRoomVoiceLiveTurnActivity: {
+    parameters: {
+      query: {
+        voice_session_id: components["schemas"]["Id"];
+        turn_id: string;
+        call_id?: string;
+      };
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Sanitized direct Voice Live tool operations for the turn. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["VoiceLiveTurnActivity"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
     };
   };
   getRunActivities: {

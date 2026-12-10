@@ -49,10 +49,10 @@ const POST_CLOSE_LIVE_REPLY_WINDOW_MS = 60_000;
 
 interface RetainedClosedLiveSession {
   readonly actor: TeamHubActorRef | undefined;
-  readonly excludedMessageIdsByLineId: ReadonlyMap<string, ReadonlySet<string>>;
   readonly roomId: string;
   readonly startedAt: string;
   readonly transcript: readonly VoiceLiveLine[];
+  readonly voiceSessionId?: string;
 }
 
 /**
@@ -187,19 +187,69 @@ export function useRoomChatConversationState({
     (room.direct_peer?.kind === "agent"
       ? room.direct_peer
       : groupLiveReplyActor);
+  const thinkingTurnId = roomLiveSession?.live?.activeTurnId;
+  const liveActiveTool = roomLiveSession?.live?.toolActivities
+    ? [...roomLiveSession.live.toolActivities]
+        .reverse()
+        .find(
+          (item) =>
+            item.state === "running" &&
+            (!thinkingTurnId || item.turnId === thinkingTurnId),
+        )
+    : undefined;
+  const liveVoiceSessionId = roomLiveSession?.live?.voiceSessionId;
+  const liveVoiceTurnId = thinkingTurnId ?? liveActiveTool?.turnId;
+  const voiceLiveActivity =
+    roomLiveSession?.live &&
+    liveReplyActor &&
+    liveVoiceSessionId &&
+    liveVoiceTurnId &&
+    (liveActiveTool || roomLiveSession.live.thinking)
+      ? {
+          agent: {
+            display_name: liveReplyActor.display_name,
+            id: liveReplyActor.id,
+            kind: "agent" as const,
+          },
+          voiceSessionId: liveVoiceSessionId,
+          turnId: liveVoiceTurnId,
+          active: true,
+          ...(liveActiveTool
+            ? {
+                activeTool: {
+                  callId: liveActiveTool.callId,
+                  toolName: liveActiveTool.toolName,
+                  summary: liveActiveTool.summary,
+                },
+              }
+            : {}),
+        }
+      : undefined;
   const liveTypingAgent =
-    roomLiveSession?.live?.thinking && liveReplyActor
+    !voiceLiveActivity && roomLiveSession?.live?.thinking && liveReplyActor
       ? {
           display_name: liveReplyActor.display_name,
           id: liveReplyActor.id,
         }
       : undefined;
-  // Paced setup or a live voice turn waiting for its first spoken words shows
-  // the Agent's thinking dots in the Dock while no Room Run exists.
+  // Paced setup or an early live voice turn before session metadata opens
+  // shows the Agent's thinking dots while no Room Run exists. Direct Voice Live
+  // tool activity uses its own entry so it coexists cleanly with Room Runs.
   const typingAgent = onboarding.typingAgent ?? liveTypingAgent;
-  const dock = typingAgent
-    ? { ...conversation.dock, typingAgent }
-    : conversation.dock;
+  const dock = {
+    ...conversation.dock,
+    ...(typingAgent ? { typingAgent } : {}),
+    ...(voiceLiveActivity
+      ? {
+          voiceLiveActivity,
+          onViewVoiceActivity: (
+            voiceSessionId: string,
+            voiceTurnId: string,
+            agent: { display_name: string; id: string; kind: "agent" },
+          ) => navigation.openVoiceActivity(agent, voiceSessionId, voiceTurnId),
+        }
+      : {}),
+  };
   const dockVisible = hasAgentStreamingStatusDockEntries({
     ...dock,
     t,
@@ -211,70 +261,31 @@ export function useRoomChatConversationState({
       : backgroundTasks.length > 0
         ? "pill"
         : "default";
-  const liveSessionKey = activeRoomLiveSession
-    ? `${roomId}:${activeRoomLiveSession.startedAt}`
-    : "";
-  const [liveReplyBaseline, setLiveReplyBaseline] = useState<{
-    excludedByLineId: Map<string, ReadonlySet<string>>;
-    sessionKey: string;
-  }>(() => ({ excludedByLineId: new Map(), sessionKey: "" }));
-  let excludedMessageIdsByLineId =
-    liveReplyBaseline.sessionKey === liveSessionKey
-      ? liveReplyBaseline.excludedByLineId
-      : undefined;
-  if (activeRoomLiveSession?.live) {
-    const base =
-      liveReplyBaseline.sessionKey === liveSessionKey
-        ? liveReplyBaseline.excludedByLineId
-        : new Map<string, ReadonlySet<string>>();
-    const pendingWithoutBaseline = activeRoomLiveSession.live.transcript.filter(
-      (line) => line.speaker === "live" && line.pending && !base.has(line.id),
-    );
-    if (
-      liveReplyBaseline.sessionKey !== liveSessionKey ||
-      pendingWithoutBaseline.length > 0
-    ) {
-      const nextMap = new Map(base);
-      if (pendingWithoutBaseline.length > 0) {
-        const existingMessageIds = new Set(
-          presentedMessages.map((message) => message.id),
-        );
-        for (const line of pendingWithoutBaseline) {
-          nextMap.set(line.id, existingMessageIds);
-        }
-      }
-      excludedMessageIdsByLineId = nextMap;
-      setLiveReplyBaseline({
-        excludedByLineId: nextMap,
-        sessionKey: liveSessionKey,
-      });
-    }
-  } else if (liveReplyBaseline.sessionKey !== "") {
-    setLiveReplyBaseline({ excludedByLineId: new Map(), sessionKey: "" });
-  }
   const activeLiveResolution = useMemo(() => {
     if (!activeRoomLiveSession?.live) return undefined;
     return resolveRoomLiveReplies({
       actor: liveReplyActor,
-      excludedMessageIdsByLineId,
       messages: presentedMessages,
       startedAt: activeRoomLiveSession.startedAt,
       transcript: activeRoomLiveSession.live.transcript,
+      voiceSessionId: activeRoomLiveSession.live.voiceSessionId,
     });
-  }, [
-    activeRoomLiveSession,
-    excludedMessageIdsByLineId,
-    liveReplyActor,
-    presentedMessages,
-  ]);
+  }, [activeRoomLiveSession, liveReplyActor, presentedMessages]);
   const unsettledLiveLines = useMemo<readonly VoiceLiveLine[]>(() => {
     const lines: VoiceLiveLine[] = [];
     for (const reply of activeLiveResolution?.replies ?? []) {
-      if (reply.id.endsWith(":reply") && reply.text.trim()) {
+      if (!reply.text.trim()) continue;
+      if (reply.id.endsWith(":reply") || reply.source) {
         lines.push({
           id: reply.id,
           speaker: "live",
           text: reply.text,
+          ...(reply.messageId ? { messageId: reply.messageId } : {}),
+          ...(reply.saveState ? { saveState: reply.saveState } : {}),
+          ...(reply.interrupted ? { interrupted: true } : {}),
+          ...(reply.playedMs !== undefined ? { playedMs: reply.playedMs } : {}),
+          ...(reply.source ? { source: reply.source } : {}),
+          ...(reply.sources ? { sources: reply.sources } : {}),
         });
       }
     }
@@ -282,7 +293,7 @@ export function useRoomChatConversationState({
   }, [activeLiveResolution]);
   const latestPresentedMessageId = presentedMessages.at(-1)?.id ?? "";
   const activeSnapshotKey = activeRoomLiveSession
-    ? `${activeRoomLiveSession.startedAt}|${liveReplyActor?.id ?? ""}|${presentedMessages.length}:${latestPresentedMessageId}|${unsettledLiveLines.map((line) => `${line.id}:${line.text}`).join("\0")}`
+    ? `${activeRoomLiveSession.startedAt}|${activeRoomLiveSession.live?.voiceSessionId ?? ""}|${liveReplyActor?.id ?? ""}|${presentedMessages.length}:${latestPresentedMessageId}|${unsettledLiveLines.map((line) => `${line.id}:${line.messageId ?? ""}:${line.saveState ?? ""}:${line.interrupted ? 1 : 0}:${line.text}`).join("\0")}`
     : "";
   const [liveCarryover, setLiveCarryover] = useState<{
     active: {
@@ -301,24 +312,15 @@ export function useRoomChatConversationState({
       liveCarryover.active?.key !== activeSnapshotKey ||
       liveCarryover.closed !== null
     ) {
-      // Exclude every message already present while Voice Mode is active from
-      // post-close matching (even if an earlier turn spoke identical text).
-      const existingIds = new Set(
-        presentedMessages.map((message) => message.id),
-      );
-      const excluded = new Map<string, ReadonlySet<string>>();
-      for (const line of unsettledLiveLines) {
-        excluded.set(line.id, existingIds);
-      }
       effectiveCarryover = {
         active: {
           key: activeSnapshotKey,
           snapshot: {
             actor: liveReplyActor,
-            excludedMessageIdsByLineId: excluded,
             roomId,
             startedAt: activeRoomLiveSession.startedAt,
             transcript: unsettledLiveLines,
+            voiceSessionId: activeRoomLiveSession.live?.voiceSessionId,
           },
         },
         closed: null,
@@ -344,18 +346,23 @@ export function useRoomChatConversationState({
     if (!closedLiveSession) return undefined;
     return resolveRoomLiveReplies({
       actor: closedLiveSession.actor,
-      excludedMessageIdsByLineId: closedLiveSession.excludedMessageIdsByLineId,
       messages: presentedMessages,
       startedAt: closedLiveSession.startedAt,
       transcript: closedLiveSession.transcript,
+      voiceSessionId: closedLiveSession.voiceSessionId,
     });
   }, [closedLiveSession, presentedMessages]);
   const closedAllSettled =
     closedLiveSession !== null &&
     closedLiveResolution !== undefined &&
     closedLiveResolution.replies.length === 0;
+  const closedHasFailed =
+    closedLiveResolution?.replies.some(
+      (reply) => reply.saveState === "failed",
+    ) ?? false;
   useEffect(() => {
     if (!closedLiveSession) return;
+    if (closedHasFailed) return;
     const delayMs = closedAllSettled ? 0 : POST_CLOSE_LIVE_REPLY_WINDOW_MS;
     const timer = setTimeout(() => {
       setLiveCarryover((current) =>
@@ -365,10 +372,11 @@ export function useRoomChatConversationState({
       );
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [closedAllSettled, closedLiveSession]);
-  const voiceLiveReplies: readonly VoiceLiveReply[] = roomLiveSession?.live
-    ? (activeLiveResolution?.replies ?? [])
-    : [];
+  }, [closedAllSettled, closedHasFailed, closedLiveSession]);
+  const voiceLiveReplies: readonly VoiceLiveReply[] =
+    activeRoomLiveSession?.live
+      ? (activeLiveResolution?.replies ?? [])
+      : (closedLiveResolution?.replies ?? []);
   const settledLiveReplyMessageIds: ReadonlySet<string> =
     activeRoomLiveSession?.live
       ? (activeLiveResolution?.settledMessageIds ?? EMPTY_LIVE_REPLY_IDS)

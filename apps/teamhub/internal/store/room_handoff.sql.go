@@ -37,7 +37,7 @@ func (q *Queries) CreateRoomHandoff(ctx context.Context, arg CreateRoomHandoffPa
 }
 
 const createRoomHandoffReport = `-- name: CreateRoomHandoffReport :exec
-INSERT INTO room_handoff_reports(message_id,handoff_id,voice_session_id)
+INSERT INTO room_handoff_reports(message_id,handoff_id,voice_session_id,handoff_state)
 SELECT $1::text,handoff.id,(
  SELECT voice.id FROM voice_sessions voice
  WHERE voice.room_id=handoff.origin_room_id AND voice.created_by_actor_id=handoff.human_actor_id
@@ -45,17 +45,18 @@ SELECT $1::text,handoff.id,(
    AND voice.purpose='chat_live' AND voice.status IN ('provisioning','connected','reconnecting')
    AND voice.live_lease_until>clock_timestamp()
  ORDER BY voice.created_at DESC,voice.id LIMIT 1
-)
-FROM room_handoffs handoff WHERE handoff.id=$2::text
+),$2::text
+FROM room_handoffs handoff WHERE handoff.id=$3::text
 `
 
 type CreateRoomHandoffReportParams struct {
-	MessageID string `json:"message_id"`
-	HandoffID string `json:"handoff_id"`
+	MessageID    string `json:"message_id"`
+	HandoffState string `json:"handoff_state"`
+	HandoffID    string `json:"handoff_id"`
 }
 
 func (q *Queries) CreateRoomHandoffReport(ctx context.Context, arg CreateRoomHandoffReportParams) error {
-	_, err := q.db.Exec(ctx, createRoomHandoffReport, arg.MessageID, arg.HandoffID)
+	_, err := q.db.Exec(ctx, createRoomHandoffReport, arg.MessageID, arg.HandoffState, arg.HandoffID)
 	return err
 }
 
@@ -169,7 +170,8 @@ func (q *Queries) IsRunStartedByDirectChatHuman(ctx context.Context, arg IsRunSt
 }
 
 const listAgentMessageRoomHandoffs = `-- name: ListAgentMessageRoomHandoffs :many
-SELECT report.message_id,handoff.id AS handoff_id,handoff.room_id,room.name AS room_name,handoff.state
+SELECT report.message_id,handoff.id AS handoff_id,handoff.room_id,room.name AS room_name,
+  coalesce(report.handoff_state,handoff.state)::text AS state
 FROM room_handoff_reports report
 JOIN room_handoffs handoff ON handoff.id=report.handoff_id
 JOIN rooms room ON room.id=handoff.room_id
@@ -220,7 +222,7 @@ func (q *Queries) ListAgentMessageRoomHandoffs(ctx context.Context, arg ListAgen
 
 const listVoiceLiveRoomReports = `-- name: ListVoiceLiveRoomReports :many
 SELECT report.message_id,handoff.id AS handoff_id,handoff.room_id,room.name AS room_name,
-  handoff.state,message.body
+  coalesce(report.handoff_state,handoff.state)::text AS state,message.body
 FROM room_handoff_reports report
 JOIN room_handoffs handoff ON handoff.id=report.handoff_id
 JOIN messages message ON message.id=report.message_id

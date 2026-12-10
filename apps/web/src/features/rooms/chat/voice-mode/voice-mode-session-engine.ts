@@ -9,7 +9,10 @@ import {
   type VoiceModeConnection,
   type VoiceModeState,
 } from "./voice-mode-controller";
-import { watchDictationRoomReplies } from "./voice-dictation-reply-watcher";
+import {
+  watchDictationRoomReplies,
+  type DictationReplyWatcherHandle,
+} from "./voice-dictation-reply-watcher";
 import type { VoiceModePresentation } from "./voice-mode-presentation";
 import {
   keepUnsentVoiceText,
@@ -30,6 +33,7 @@ import {
   createVoiceLiveArbiter,
   type VoiceLiveArbiter,
   type VoiceLiveLine,
+  type VoiceLiveToolActivity,
 } from "./live/voice-live-arbiter";
 import {
   openVoiceLive,
@@ -43,6 +47,8 @@ import { voiceSessionMessages as m } from "./voice-session.messages";
 interface LiveView {
   connection?: VoiceLiveConnection;
   thinking?: boolean;
+  activeTurnId?: string;
+  toolActivities?: readonly VoiceLiveToolActivity[];
   transcript?: readonly VoiceLiveLine[];
   /** The live model is not connected yet, or is reconnecting. */
   waking?: boolean;
@@ -138,6 +144,7 @@ export function runVoiceModeSession({
   let arbiter: VoiceLiveArbiter | undefined;
   let connection: VoiceLiveConnection | undefined;
   let dictationConnection: VoiceModeConnection | undefined;
+  let replyWatcher: DictationReplyWatcherHandle | undefined;
   let stopReplyWatcher: (() => void) | undefined;
   let systemTtsSeq = 0;
   let systemTtsMicPaused = false;
@@ -171,10 +178,10 @@ export function runVoiceModeSession({
     readonly voice?: string;
     readonly speed?: number;
     readonly volume?: number;
-  }) => {
+  }): Promise<void> => {
     const seq = ++systemTtsSeq;
     clearSystemTtsResumeTimer();
-    void import("@/features/voice-settings/voice-tts-player")
+    return import("@/features/voice-settings/voice-tts-player")
       .then(async ({ createVoiceTtsPlayer, stripMarkdownForTts }) => {
         if (seq !== systemTtsSeq || !entered() || soundOff()) return;
         const spoken = stripMarkdownForTts(reply.text);
@@ -215,23 +222,30 @@ export function runVoiceModeSession({
   };
   const ensureReplyWatcher = () => {
     if (stopReplyWatcher || mode !== "dictation") return;
-    stopReplyWatcher = watchDictationRoomReplies({
+    const watcher = watchDictationRoomReplies({
       client: runtime.client,
       queryClient,
       tenantId,
       roomId,
       startedAt,
+      defaultRecipientId: target.recipient?.id,
+      policy: "correlated_queue",
       isActive: () => entered() && mode === "dictation" && !soundOff(),
-      onReply: (reply) => {
+      onReply: async (reply) => {
         if (reply.engine === "system") {
           dictationConnection?.cancelReplySpeech?.("system_reply");
-          speakSystemReply(reply);
+          await speakSystemReply(reply);
           return;
         }
         cancelSystemReplySpeech();
-        dictationConnection?.speakReply?.(reply);
+        return dictationConnection?.speakReply?.(reply);
       },
     });
+    replyWatcher = watcher;
+    stopReplyWatcher = () => {
+      watcher.stop();
+      if (replyWatcher === watcher) replyWatcher = undefined;
+    };
   };
   const prepare = (text: string, eventId: string) => {
     if (arbiter) return arbiter.prepareTurn(eventId, text);
@@ -240,9 +254,13 @@ export function runVoiceModeSession({
     // avoiding an empty-frame collapse before PendingMessageRow mounts.
     return Object.assign(
       (onQueued?: () => void, onCommitted?: (messageId: string) => void) => {
+        replyWatcher?.clearQueue();
         dictationConnection?.cancelReplySpeech?.("user_turn");
         cancelSystemReplySpeech();
-        return send(undefined, onQueued, onCommitted);
+        return send(undefined, onQueued, (messageId) => {
+          replyWatcher?.noteUserTurn({ messageId });
+          onCommitted?.(messageId);
+        });
       },
       {
         keepsText: true,
@@ -276,10 +294,24 @@ export function runVoiceModeSession({
     signal: AbortSignal,
   ) => {
     let transcript: readonly VoiceLiveLine[] = [];
+    let toolActivities: readonly VoiceLiveToolActivity[] = [];
+    let activeTurnId: string | undefined;
+    let liveSessionId: string | undefined;
     let thinking = false;
     let waking = true;
+    const publishLive = () => {
+      if (arbiter === live)
+        onLive({
+          activeTurnId,
+          connection,
+          thinking,
+          toolActivities,
+          transcript,
+          waking,
+        });
+    };
     const live = createVoiceLiveArbiter({
-      voiceSessionId: () => connection?.voiceSessionId,
+      voiceSessionId: () => liveSessionId ?? connection?.voiceSessionId,
       active: () => connection?.active() ?? false,
       send: (event) => connection?.send(event),
       context: commandContext,
@@ -287,13 +319,16 @@ export function runVoiceModeSession({
       page: { state: voicePageState, read: readVoicePage },
       onTranscript: (next) => {
         transcript = next;
-        if (arbiter === live)
-          onLive({ connection, thinking, transcript, waking });
+        publishLive();
       },
-      onThinking: (next) => {
+      onThinking: (next, turnId) => {
         thinking = next;
-        if (arbiter === live)
-          onLive({ connection, thinking, transcript, waking });
+        activeTurnId = next ? turnId : undefined;
+        publishLive();
+      },
+      onToolActivity: (activities) => {
+        toolActivities = activities;
+        publishLive();
       },
     });
     arbiter = live;
@@ -327,12 +362,13 @@ export function runVoiceModeSession({
       channel: (opened) => {
         if (arbiter !== live) return;
         connection = opened;
-        onLive({ connection, thinking, transcript, waking });
+        liveSessionId = opened.voiceSessionId;
+        publishLive();
       },
       providerReady: (ready) => {
         if (arbiter !== live) return;
         waking = !ready;
-        onLive({ connection, thinking, transcript, waking });
+        publishLive();
       },
       audible: live.audible,
       beforeClose: live.settle,
@@ -373,19 +409,25 @@ export function runVoiceModeSession({
                 ...opened,
                 setSoundOff: opened.setSoundOff
                   ? (next: boolean) => {
-                      if (next) cancelSystemReplySpeech();
+                      if (next) {
+                        replyWatcher?.clearQueue();
+                        cancelSystemReplySpeech();
+                      }
                       opened.setSoundOff?.(next);
                     }
                   : undefined,
                 cancelReplySpeech: opened.cancelReplySpeech
                   ? (reason?: string) => {
+                      replyWatcher?.clearQueue();
                       cancelSystemReplySpeech();
                       opened.cancelReplySpeech?.(reason);
                     }
                   : undefined,
               }
             : undefined;
-          dictationConnection = wrapped;
+          // Internal engine switches cancel the current player without
+          // dropping the next queued reply. External controls cancel both.
+          dictationConnection = opened;
           onDictationConnection?.(wrapped);
         },
         soundOff: soundOff(),
@@ -538,6 +580,13 @@ export function createVoiceModeSessionEngine({
   const liveView = (): VoiceModeLivePresentation => ({
     soundOff,
     thinking: Boolean(live?.thinking),
+    ...(live?.connection?.voiceSessionId
+      ? { voiceSessionId: live.connection.voiceSessionId }
+      : {}),
+    ...(live?.activeTurnId ? { activeTurnId: live.activeTurnId } : {}),
+    ...(live?.toolActivities?.length
+      ? { toolActivities: live.toolActivities }
+      : {}),
     transcript: live?.transcript ?? [],
     waking: live?.waking ?? true,
   });

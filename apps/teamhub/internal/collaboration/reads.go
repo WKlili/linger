@@ -237,6 +237,11 @@ func (s *Service) ListMessages(ctx context.Context, accountID, roomID string, pa
 	if err != nil {
 		return httpapi.MessagePage{}, internal("hydrate Routine Message names", err)
 	}
+	voiceLiveMeta, err := s.hydrateMessageVoiceLiveMeta(ctx, messageIDs)
+	stages.Stage("voice_live")
+	if err != nil {
+		return httpapi.MessagePage{}, internal("hydrate voice live metadata", err)
+	}
 	models := make([]httpapi.Message, 0, len(items))
 	for _, item := range items {
 		author := store.Actor{
@@ -244,12 +249,15 @@ func (s *Service) ListMessages(ctx context.Context, accountID, roomID string, pa
 			DisplayName: item.AuthorDisplayName, AccountID: item.AuthorAccountID,
 			Handle: item.AuthorHandle, CreatedAt: item.AuthorCreatedAt,
 		}
-		model, err := messageModel(item.ID, item.TenantID, item.RoomID, item.Body, item.Segments, item.MessageKind, item.CardContextMessageID, item.ReplyToMessageID, item.CardTitle, item.CardKind, item.CreatedAt, author)
+		model, err := messageModel(item.ID, item.TenantID, item.RoomID, item.Body, item.Segments, item.MessageKind, item.CardContextMessageID, item.ReplyToMessageID, item.LocalRunID, item.CardTitle, item.CardKind, item.CreatedAt, author)
 		if err == nil {
 			err = ApplyMessageNotice(&model, item.Notice)
 		}
 		if err != nil {
 			return httpapi.MessagePage{}, internal("decode message content", err)
+		}
+		if meta, found := voiceLiveMeta[item.ID]; found {
+			model.VoiceLive = &meta
 		}
 		if name, found := routineNames[item.ID]; found && item.AuthorKind == "agent" {
 			model.RoutineName = &name
@@ -291,12 +299,19 @@ func (s *Service) GetMessage(ctx context.Context, accountID, roomID, messageID s
 		DisplayName: message.AuthorDisplayName, AccountID: message.AuthorAccountID,
 		Handle: message.AuthorHandle, CreatedAt: message.AuthorCreatedAt,
 	}
-	model, err := messageModel(message.ID, message.TenantID, message.RoomID, message.Body, message.Segments, message.MessageKind, message.CardContextMessageID, message.ReplyToMessageID, message.CardTitle, message.CardKind, message.CreatedAt, author)
+	model, err := messageModel(message.ID, message.TenantID, message.RoomID, message.Body, message.Segments, message.MessageKind, message.CardContextMessageID, message.ReplyToMessageID, message.LocalRunID, message.CardTitle, message.CardKind, message.CreatedAt, author)
 	if err == nil {
 		err = ApplyMessageNotice(&model, message.Notice)
 	}
 	if err != nil {
 		return httpapi.Message{}, internal("decode message content", err)
+	}
+	voiceLiveMeta, err := s.hydrateMessageVoiceLiveMeta(ctx, []string{message.ID})
+	if err != nil {
+		return httpapi.Message{}, internal("hydrate voice live metadata", err)
+	}
+	if meta, found := voiceLiveMeta[message.ID]; found {
+		model.VoiceLive = &meta
 	}
 	if message.AuthorKind == "agent" {
 		routineNames, err := s.hydrateRoutineMessageNames(ctx, message.RoomID, []string{message.ID})

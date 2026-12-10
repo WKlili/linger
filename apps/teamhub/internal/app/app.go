@@ -720,10 +720,14 @@ func (a *App) registerAccounts(deps Deps) {
 }
 
 func (a *App) registerVoiceService() {
+	var agentRuns roomagent.RunManagement
+	if gateway, ok := a.agentManagement.(roomagent.RunManagement); ok {
+		agentRuns = gateway
+	}
 	a.voice = voice.New(voice.Deps{
 		Pool: a.pool, Artifacts: a.artifacts, Documents: a.documents, DocumentComments: a.documentComments, Collaboration: a.collaboration,
 		Canvas: a.canvas, AgentConnectedApps: a.agentConnectedApps, Agents: a.agents, Reminders: a.reminders, WorkItems: a.workItems, TypedCards: a.typedCards,
-		Memory: a.memory, LocalComputers: a.localComputers, Answerer: a.voiceCaptureAnswerer, QuickNotes: a.voiceQuickNotes, VoiceMedia: a.voiceMedia, Logger: a.logger,
+		Memory: a.memory, LocalComputers: a.localComputers, AgentRuns: agentRuns, Answerer: a.voiceCaptureAnswerer, QuickNotes: a.voiceQuickNotes, VoiceMedia: a.voiceMedia, Logger: a.logger,
 	})
 }
 

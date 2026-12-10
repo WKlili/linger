@@ -341,6 +341,7 @@ SELECT m.id, m.tenant_id, m.room_id, m.author_actor_id, m.body, m.segments,
        m.card_context_message_id, m.message_kind, m.notice, m.card_title, m.card_kind,
        m.created_at,
        m.reply_to_message_id,
+       m.local_run_id,
        (card.message_id IS NOT NULL)::boolean AS has_card,
        author.kind AS author_kind,author.display_name AS author_display_name,
        author.account_id AS author_account_id,author.handle AS author_handle,
@@ -388,6 +389,7 @@ type GetMessageForAccountRow struct {
 	CardKind             pgtype.Text        `json:"card_kind"`
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
 	ReplyToMessageID     pgtype.Text        `json:"reply_to_message_id"`
+	LocalRunID           pgtype.Text        `json:"local_run_id"`
 	HasCard              bool               `json:"has_card"`
 	AuthorKind           string             `json:"author_kind"`
 	AuthorDisplayName    string             `json:"author_display_name"`
@@ -413,6 +415,7 @@ func (q *Queries) GetMessageForAccount(ctx context.Context, arg GetMessageForAcc
 		&i.CardKind,
 		&i.CreatedAt,
 		&i.ReplyToMessageID,
+		&i.LocalRunID,
 		&i.HasCard,
 		&i.AuthorKind,
 		&i.AuthorDisplayName,
@@ -739,6 +742,7 @@ SELECT m.id, m.tenant_id, m.room_id, m.author_actor_id, m.body, m.segments,
        m.card_context_message_id, m.message_kind, m.notice, m.card_title, m.card_kind,
        m.created_at,
        m.reply_to_message_id,
+       m.local_run_id,
        (card.message_id IS NOT NULL)::boolean AS has_card,
        author.kind AS author_kind,author.display_name AS author_display_name,
        author.account_id AS author_account_id,author.handle AS author_handle,
@@ -771,6 +775,7 @@ type ListMessagesForRoomAccountRow struct {
 	CardKind             pgtype.Text        `json:"card_kind"`
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
 	ReplyToMessageID     pgtype.Text        `json:"reply_to_message_id"`
+	LocalRunID           pgtype.Text        `json:"local_run_id"`
 	HasCard              bool               `json:"has_card"`
 	AuthorKind           string             `json:"author_kind"`
 	AuthorDisplayName    string             `json:"author_display_name"`
@@ -807,6 +812,7 @@ func (q *Queries) ListMessagesForRoomAccount(ctx context.Context, arg ListMessag
 			&i.CardKind,
 			&i.CreatedAt,
 			&i.ReplyToMessageID,
+			&i.LocalRunID,
 			&i.HasCard,
 			&i.AuthorKind,
 			&i.AuthorDisplayName,

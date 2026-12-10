@@ -34,18 +34,22 @@ import (
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
-// voiceLiveRoomProgress reports every Run still working in a Room, the latest
-// finished ones and its background Tasks. The caller checked Room access.
+// voiceLiveRoomProgress reports every Run still working, queued, or waiting in
+// a Room, the latest finished ones, and all visible running Tasks (sharing the
+// exact Room membership with the UI background-tasks indicator).
 func (s *Service) voiceLiveRoomProgress(ctx context.Context, session voicelive.Session, roomID string) (string, error) {
 	now := time.Now()
-	// Background Tasks the Room's Meta delegated run outside Room Runs, so
-	// the report lists them the same way the Room's indicator does.
-	taskRows, err := s.queries.ListRoomBackgroundTasks(ctx, store.ListRoomBackgroundTasksParams{RoomID: roomID, TenantID: session.TenantID})
+	// Include both Meta-delegated background Tasks and Live-started Tasks whose
+	// home Room is roomID, skipping quiet Tasks just like RoomBackgroundTasks.
+	taskRows, err := s.queries.ListRoomRunningTasks(ctx, store.ListRoomRunningTasksParams{RoomID: roomID, TenantID: session.TenantID})
 	if err != nil {
 		return "", err
 	}
 	tasks := make([]voicelive.ProgressTask, 0, len(taskRows))
 	for _, row := range taskRows {
+		if row.Quiet {
+			continue
+		}
 		tasks = append(tasks, voicelive.ProgressTask{Title: row.Title, Status: row.TaskExecutionStatus.String, CreatedAt: row.CreatedAt.Time})
 	}
 	// The report also names what finished lately, so "how is it going" still
@@ -137,6 +141,19 @@ func (s *Service) executeVoiceLiveToolOn(ctx context.Context, session voicelive.
 
 func (s *Service) executeVoiceLiveTool(ctx context.Context, session voicelive.Session, request teamhubinternal.VoiceLiveToolCall) (string, error) {
 	switch request.Name {
+	case "record_page_read":
+		var result struct {
+			Focus  string `json:"focus"`
+			Status string `json:"status"`
+		}
+		if voicelive.DecodeArguments(request.Arguments, &result) != nil {
+			return "", voicelive.ErrInvalid
+		}
+		status := strings.TrimSpace(result.Status)
+		if status == "" {
+			status = "ok"
+		}
+		return voicelive.Output(map[string]string{"status": status}), nil
 	case "complete_page_action":
 		var result struct {
 			CallID string `json:"call_id"`
@@ -1164,9 +1181,27 @@ func buildLiveContextBase(
 	return response
 }
 
-// SaveLiveReply records the live voice's spoken reply as the Agent's Message.
+// SaveLiveReply records the live voice's spoken reply as the Agent's Message
+// (or stages it durably while waiting for the Human turn Message to commit).
 func (s *Service) SaveLiveReply(ctx context.Context, request teamhubinternal.VoiceLiveReply) (voicelive.ReplyResult, error) {
-	return voicelive.SaveReply(ctx, s.pool, request.VoiceSessionId, request.EventId, request.TurnId, request.Text)
+	interrupted := request.Interrupted != nil && *request.Interrupted
+	var update json.RawMessage
+	if request.Update != nil {
+		data, err := json.Marshal(request.Update)
+		if err != nil {
+			return voicelive.ReplyResult{}, err
+		}
+		update = data
+	}
+	return voicelive.SaveReply(ctx, s.pool, voicelive.SaveReplyInput{
+		SpokenUpdate:   update,
+		VoiceSessionID: request.VoiceSessionId,
+		EventID:        request.EventId,
+		TurnID:         request.TurnId,
+		Text:           request.Text,
+		Interrupted:    interrupted,
+		PlayedMs:       request.PlayedMs,
+	})
 }
 
 // ErrCallIDConflict reports a live tool call ID reused with other arguments.
@@ -1186,33 +1221,78 @@ func (s *Service) ExecuteLiveToolCall(ctx context.Context, request teamhubintern
 	if err != nil {
 		return "", fmt.Errorf("check foreground transition: %w", err)
 	}
-	if switching && request.Name != "list_tasks" && request.Name != "check_task" && request.Name != voicelive.ToolSearchMeetings && request.Name != "recall_memory" && request.Name != "read_document" {
+	if switching && request.Name != "list_tasks" && request.Name != "check_task" && request.Name != voicelive.ToolSearchMeetings && request.Name != "recall_memory" && request.Name != "read_document" && request.Name != "record_page_read" {
 		return voicelive.Output(map[string]string{"status": "switching", "detail": "The previous foreground is stopping. This operation was not accepted; retry after the transition."}), nil
 	}
 	digest := sha256.Sum256([]byte(request.TurnId + "\x00" + request.Name + "\x00" + request.Arguments))
 	hash := hex.EncodeToString(digest[:])
-	claimed, err := s.queries.ClaimVoiceLiveToolCall(ctx, store.ClaimVoiceLiveToolCallParams{
+	var (
+		claimed  int64
+		replayed bool
+		output   string
+		handed   bool
+	)
+	claimTx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", fmt.Errorf("begin live tool admission: %w", err)
+	}
+	defer claimTx.Rollback(ctx)
+	if err := voicelive.LockTurn(ctx, claimTx, session.ID, request.TurnId); err != nil {
+		return "", fmt.Errorf("lock live turn: %w", err)
+	}
+	claimQueries := s.queries.WithTx(claimTx)
+	claimed, err = claimQueries.ClaimVoiceLiveToolCall(ctx, store.ClaimVoiceLiveToolCallParams{
 		VoiceSessionID: session.ID, CallID: request.CallId, TurnID: request.TurnId, Name: request.Name, Arguments: request.Arguments, RequestHash: hash,
 	})
 	if err != nil {
 		return "", fmt.Errorf("admit live tool: %w", err)
 	}
 	if claimed == 0 {
-		stored, err := s.queries.GetVoiceLiveToolCall(ctx, store.GetVoiceLiveToolCallParams{VoiceSessionID: session.ID, CallID: request.CallId})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", voicelive.ErrNotFound
+		stored, getErr := claimQueries.GetVoiceLiveToolCall(ctx, store.GetVoiceLiveToolCallParams{VoiceSessionID: session.ID, CallID: request.CallId})
+		if getErr == nil {
+			if stored.RequestHash != hash {
+				return "", ErrCallIDConflict
+			}
+			replayed = true
+			output = stored.Output
+		} else if errors.Is(getErr, pgx.ErrNoRows) {
+			turn, turnErr := claimQueries.LockVoiceLiveTurn(ctx, store.LockVoiceLiveTurnParams{VoiceSessionID: session.ID, TurnID: request.TurnId})
+			if turnErr == nil && turn.Ownership == voicelive.TurnOwnershipRoomFallback {
+				handed = true
+			} else if turnErr != nil && !errors.Is(turnErr, pgx.ErrNoRows) {
+				return "", fmt.Errorf("check live turn ownership: %w", turnErr)
+			} else {
+				return "", voicelive.ErrNotFound
+			}
+		} else {
+			return "", fmt.Errorf("read live tool: %w", getErr)
 		}
-		if err != nil {
-			return "", fmt.Errorf("read live tool: %w", err)
-		}
-		if stored.RequestHash != hash {
-			return "", ErrCallIDConflict
-		}
-		return stored.Output, nil
+	}
+	if err := claimTx.Commit(ctx); err != nil {
+		return "", fmt.Errorf("commit live tool admission: %w", err)
+	}
+	if replayed {
+		return output, nil
+	}
+	if handed {
+		return voicelive.Output(map[string]string{"status": "turn_handed_off", "detail": "This turn was already handed to the Room Agent."}), nil
 	}
 	if request.Name == "page_action" {
-		if refused, err := s.refuseTaskRoomVisit(ctx, request.Arguments); err != nil || refused != "" {
-			return refused, err
+		refused, refuseErr := s.refuseTaskRoomVisit(ctx, request.Arguments)
+		if refuseErr != nil {
+			return "", refuseErr
+		}
+		if refused != "" {
+			// Finalize deterministic refusal immediately so it never lingers as an
+			// uncertain operation in liveHandover.unconfirmed_operations.
+			saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := s.queries.CompleteVoiceLiveToolCall(saveCtx, store.CompleteVoiceLiveToolCallParams{
+				VoiceSessionID: session.ID, CallID: request.CallId, Output: refused, State: "completed",
+			}); err != nil {
+				return "", fmt.Errorf("save refused page action: %w", err)
+			}
+			return refused, nil
 		}
 		return voicelive.Output(map[string]string{"status": "admitted"}), nil
 	}

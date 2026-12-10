@@ -926,7 +926,8 @@ func requestHash(kind string, parts ...string) [sha256.Size]byte {
 func voiceSessionModel(record store.VoiceSession) VoiceSession {
 	model := VoiceSession{
 		ID: record.ID, TenantID: record.TenantID, RoomID: record.RoomID,
-		CreatedByActorID: record.CreatedByActorID, Status: record.Status,
+		CreatedByActorID: record.CreatedByActorID, LiveAgentActorID: record.LiveAgentActorID.String,
+		Status:  record.Status,
 		Purpose: record.Purpose, CredentialGeneration: record.CredentialGeneration,
 		CreatedAt: record.CreatedAt.Time, UpdatedAt: record.UpdatedAt.Time,
 	}

@@ -12,6 +12,14 @@ export const voiceChatMessages = defineMessages("voiceChat", {
   removeSelection: "Remove selection from {title}",
   liveDraft: "Live voice draft",
   liveReply: "Live voice reply",
+  liveReplyInterrupted: "Interrupted",
+  liveReplySaving: "Saving reply…",
+  liveReplySaveFailed: "Reply could not be saved to Room history.",
+  spokenUpdateTask: "Spoken task update · {label}",
+  spokenUpdateHandoff: "Spoken room update · {label}",
+  spokenUpdateAlert: "Spoken update",
+  viewLinkedReport: "View report",
+  viewLinkedTask: "View task",
 
   // Why a selection was not added or sent.
   addFailed: "This selection could not be added. Please try again.",

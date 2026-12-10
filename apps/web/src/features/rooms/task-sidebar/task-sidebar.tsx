@@ -35,6 +35,7 @@ import { AgentLiveActivityPanelTab } from "./adapters/agent-live-activity-panel-
 import { FileLibraryPanelTab } from "./adapters/file-library-panel-tab";
 import { MessageActivitiesPanelTab } from "./adapters/message-activities-panel-tab";
 import { ThreadPanelTab } from "./adapters/thread-panel-tab";
+import { VoiceLiveActivityPanelTab } from "./adapters/voice-live-activity-panel-tab";
 import { PanelEmptyState } from "./panel-empty-state";
 import { PanelResizeHandle } from "./panel-resize-handle";
 import { RoomSettingsPanel } from "../room-settings-panel";
@@ -110,6 +111,8 @@ type AgentActivityChange = (
   next?: {
     activityRoomId?: string;
     messageId?: string;
+    voiceSessionId?: string;
+    voiceTurnId?: string;
     preserveAnchor?: boolean;
     runId?: string;
     runStatusId?: string;
@@ -940,6 +943,22 @@ function AgentActivityTab({
     ? messages.find((item) => item.id === tab.anchorMessageId)
     : undefined;
   const back = () => onChange(actorId, { activityRoomId: targetRoomId });
+  if (tab.voiceSessionId && tab.voiceTurnId)
+    return (
+      <VoiceLiveActivityPanelTab
+        key={`${tab.voiceSessionId}:${tab.voiceTurnId}`}
+        actorId={actorId}
+        actorName={actorName}
+        backLabel={t(m.backToActivity)}
+        hidden={hidden}
+        messages={messages}
+        onBack={back}
+        roomId={targetRoomId}
+        tenantId={tenantId}
+        turnId={tab.voiceTurnId}
+        voiceSessionId={tab.voiceSessionId}
+      />
+    );
   if (tab.activityRunStatusId || tab.activityRunId)
     return (
       <AgentLiveActivityPanelTab
@@ -998,13 +1017,23 @@ function AgentActivityTab({
     >
       <AgentActivityLog
         actorId={actorId}
+        currentActorId={currentActorId}
         agentName={actorName}
         onView={(entry) =>
           onChange(
             actorId,
-            entry.runStatusId
-              ? { runStatusId: entry.runStatusId, activityRoomId: targetRoomId }
-              : { messageId: entry.id, activityRoomId: targetRoomId },
+            entry.voiceSessionId && entry.voiceTurnId
+              ? {
+                  voiceSessionId: entry.voiceSessionId,
+                  voiceTurnId: entry.voiceTurnId,
+                  activityRoomId: targetRoomId,
+                }
+              : entry.runStatusId
+                ? {
+                    runStatusId: entry.runStatusId,
+                    activityRoomId: targetRoomId,
+                  }
+                : { messageId: entry.id, activityRoomId: targetRoomId },
           )
         }
         roomId={targetRoomId}

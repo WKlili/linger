@@ -172,6 +172,7 @@ type RoomRunStatusFields struct {
 	VisibilityKind   string
 	QueueAhead       *int32
 	VisibilityTitle  string
+	SourceMessageIDs []string
 	CreatedAt        pgtype.Timestamptz
 	UpdatedAt        pgtype.Timestamptz
 }
@@ -209,6 +210,10 @@ func RoomRunStatus(fields RoomRunStatusFields) httpapi.RoomRunStatus {
 	if fields.VisibilityTitle != "" {
 		title := fields.VisibilityTitle
 		status.VisibilityTitle = &title
+	}
+	if len(fields.SourceMessageIDs) > 0 {
+		ids := append([]string(nil), fields.SourceMessageIDs...)
+		status.SourceMessageIds = &ids
 	}
 	return status
 }

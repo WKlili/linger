@@ -1639,6 +1639,7 @@ type RoomHandoffReport struct {
 	HandoffID      string             `json:"handoff_id"`
 	VoiceSessionID pgtype.Text        `json:"voice_session_id"`
 	ToldAt         pgtype.Timestamptz `json:"told_at"`
+	HandoffState   pgtype.Text        `json:"handoff_state"`
 }
 
 type RoomHistoryShare struct {
@@ -1988,12 +1989,26 @@ type VoiceLiveConfirmation struct {
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }
 
+type VoiceLivePendingReply struct {
+	VoiceSessionID string             `json:"voice_session_id"`
+	EventID        string             `json:"event_id"`
+	TurnID         string             `json:"turn_id"`
+	Text           string             `json:"text"`
+	SpokenUpdate   []byte             `json:"spoken_update"`
+	Interrupted    bool               `json:"interrupted"`
+	PlayedMs       pgtype.Int4        `json:"played_ms"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
 type VoiceLiveReply struct {
 	VoiceSessionID string             `json:"voice_session_id"`
 	EventID        string             `json:"event_id"`
 	TurnID         string             `json:"turn_id"`
 	MessageID      string             `json:"message_id"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	SpokenUpdate   []byte             `json:"spoken_update"`
+	Interrupted    bool               `json:"interrupted"`
+	PlayedMs       pgtype.Int4        `json:"played_ms"`
 }
 
 type VoiceLiveReportDelivery struct {
@@ -2033,6 +2048,7 @@ type VoiceLiveTurn struct {
 	TurnID         string             `json:"turn_id"`
 	HumanMessageID string             `json:"human_message_id"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	Ownership      string             `json:"ownership"`
 }
 
 type VoiceMediaEpoch struct {

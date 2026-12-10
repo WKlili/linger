@@ -101,6 +101,22 @@ type Draft struct {
 	// Notice is the structured line a room_notice Message announces, and is
 	// set exactly for that kind. A notice has no card, relation or attachment.
 	Notice json.RawMessage
+	// VoiceLive attaches Voice Live session/turn provenance to message.created
+	// payloads for Live-owned Human turns and Live spoken replies.
+	VoiceLive *VoiceLiveMeta
+}
+
+// VoiceLiveMeta is the Voice Live turn provenance carried on message.created.
+type VoiceLiveMeta struct {
+	OwnerActorID   string          `json:"owner_actor_id"`
+	Update         json.RawMessage `json:"update,omitempty"`
+	VoiceSessionID string          `json:"voice_session_id"`
+	TurnID         string          `json:"turn_id"`
+	Role           string          `json:"role"`
+	HumanMessageID string          `json:"human_message_id,omitempty"`
+	Interrupted    bool            `json:"interrupted,omitempty"`
+	PlayedMs       *int            `json:"played_ms,omitempty"`
+	ToolCallCount  *int            `json:"tool_call_count,omitempty"`
 }
 
 // FiredRoutine is the Routine a wake came from and the instruction it fired,
@@ -141,6 +157,7 @@ type Persisted struct {
 	notice                 json.RawMessage
 	cardTitle              string
 	cardKind               string
+	voiceLive              *VoiceLiveMeta
 }
 
 // Create persists and publishes one Message in the caller's transaction.
@@ -279,6 +296,7 @@ func Persist(ctx context.Context, queries *store.Queries, draft Draft) (Persiste
 		notice:    draft.Notice,
 		cardTitle: draft.CardTitle,
 		cardKind:  draft.CardKind,
+		voiceLive: draft.VoiceLive,
 	}, nil
 }
 
@@ -362,6 +380,8 @@ type payloadMessage struct {
 	Notice               json.RawMessage  `json:"notice,omitempty"`
 	CardTitle            string           `json:"card_title,omitempty"`
 	CardKind             string           `json:"card_kind,omitempty"`
+	LocalRunID           string           `json:"local_run_id,omitempty"`
+	VoiceLive            *VoiceLiveMeta   `json:"voice_live,omitempty"`
 	CreatedAt            time.Time        `json:"created_at"`
 }
 
@@ -385,7 +405,8 @@ func (message Persisted) payload() payloadMessage {
 		MessageKind: message.Message.MessageKind, RawMessage: message.body,
 		Segments: message.segments, Attachments: attachments, ContextMessages: message.contexts,
 		ReplyToMessageID: message.Message.ReplyToMessageID, CardContextMessageID: message.cardContextMessageID,
-		Card: message.Card, Notice: message.notice, CardTitle: message.cardTitle, CardKind: message.cardKind, CreatedAt: message.Message.CreatedAt,
+		Card: message.Card, Notice: message.notice, CardTitle: message.cardTitle, CardKind: message.cardKind,
+		LocalRunID: message.Message.LocalRunID, VoiceLive: message.voiceLive, CreatedAt: message.Message.CreatedAt,
 	}
 }
 

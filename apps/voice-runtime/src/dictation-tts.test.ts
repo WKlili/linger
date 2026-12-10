@@ -1672,4 +1672,19 @@ describe("DictationBargeInGate", () => {
       process.off("unhandledRejection", onUnhandled);
     }
   });
+
+  it("publishes idle tts_state when text sanitizes to empty so browser queues do not stall", async () => {
+    const events: Array<{ state: string; message_id?: string }> = [];
+    const controller = new DictationTtsController({
+      synthesize: vi.fn(async () => ({
+        pcm: new Int16Array(480),
+        sampleRate: 24_000,
+      })),
+      publishStatus: (payload) => events.push(payload),
+    });
+    await controller.speak({ messageId: "msg_empty", text: "```\ncode\n```" });
+    expect(events).toEqual([
+      { type: "tts_state", state: "idle", message_id: "msg_empty" },
+    ]);
+  });
 });

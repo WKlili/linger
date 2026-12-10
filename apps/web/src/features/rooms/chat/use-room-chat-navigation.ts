@@ -149,6 +149,50 @@ export function useRoomChatNavigation(
         });
         clearProfileParam();
       },
+      openVoiceActivity(
+        agent: { display_name: string; id: string },
+        voiceSessionId: string,
+        voiceTurnId: string,
+        activityRoomId = roomId,
+      ) {
+        openPanelTab({
+          kind: "agentActivity",
+          actorId: agent.id,
+          activityRoomId,
+          voiceSessionId,
+          voiceTurnId,
+          title: agent.display_name,
+        });
+        clearProfileParam();
+      },
+      openMessageActivity(
+        agent: { display_name: string; id: string },
+        messageId: string,
+        activityRoomId = roomId,
+      ) {
+        openPanelTab({
+          kind: "agentActivity",
+          actorId: agent.id,
+          activityRoomId,
+          anchorMessageId: messageId,
+          title: agent.display_name,
+        });
+        clearProfileParam();
+      },
+      openLinkedMessage(messageId: string) {
+        const next = new URLSearchParams(searchParams);
+        next.set("message", messageId);
+        next.delete("highlight");
+        setSearchParams(next);
+      },
+      openTaskActivity(taskId: string, title?: string) {
+        openPanelTab({
+          kind: "taskActivity",
+          taskId,
+          title: title ?? taskId,
+        });
+        clearProfileParam();
+      },
       openAgentInfo(actor: TeamHubActorRef) {
         openPanelTab({
           kind: "agentInfo",

@@ -27,7 +27,8 @@ func (s *Service) RoomRunStatuses(ctx context.Context, accountID, roomID string)
 			AgentActorID: row.AgentActorID, AgentKind: row.AgentKind, AgentDisplayName: row.AgentDisplayName,
 			EventOrdinal: row.EventOrdinal, StopReason: row.StopReason,
 			VisibilityKind: row.VisibilityKind, QueueAhead: agentruntimestate.OptionalQueueAhead(row.QueueAhead), VisibilityTitle: row.VisibilityTitle,
-			CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+			SourceMessageIDs: row.SourceMessageIds,
+			CreatedAt:        row.CreatedAt, UpdatedAt: row.UpdatedAt,
 		}))
 	}
 	return items, nil
@@ -53,7 +54,8 @@ func (s *Service) RuntimePresentationRuns(ctx context.Context, accountID, roomID
 			AgentActorID: row.AgentActorID, AgentKind: row.AgentKind, AgentDisplayName: row.AgentDisplayName,
 			EventOrdinal: row.EventOrdinal, StopReason: row.StopReason,
 			VisibilityKind: row.VisibilityKind, QueueAhead: agentruntimestate.OptionalQueueAhead(row.QueueAhead), VisibilityTitle: row.VisibilityTitle,
-			CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+			SourceMessageIDs: row.SourceMessageIds,
+			CreatedAt:        row.CreatedAt, UpdatedAt: row.UpdatedAt,
 		}))
 	}
 	return items, nil

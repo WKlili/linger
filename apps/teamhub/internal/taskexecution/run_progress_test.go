@@ -49,3 +49,27 @@ func TestReadRunActivityKeepsTheLatestSteps(t *testing.T) {
 		t.Fatalf("steps = %v", steps)
 	}
 }
+
+func TestReadRunActivityTracksActivityStartedAndFinishedSteps(t *testing.T) {
+	start := time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)
+	at := func(seconds int) time.Time { return start.Add(time.Duration(seconds) * time.Second) }
+	events := []RunEvent{
+		{RunID: "run", Type: "status.changed", At: at(1), Payload: []byte(`{"status":"working","title":"Inspect repository"}`)},
+		{RunID: "run", Type: "activity.started", At: at(2), Payload: []byte(`{"activity_id":"act-1","title":"Search docs"}`)},
+		{RunID: "run", Type: "activity.finished", At: at(3), Payload: []byte(`{"activity_id":"act-1","outcome":"succeeded"}`)},
+		{RunID: "run", Type: "activity.started", At: at(4), Payload: []byte(`{"activity_id":"act-2","title":"Run unit tests"}`)},
+	}
+	activity := ReadRunActivity("run", events)
+	if activity.ActiveStep != "Run unit tests" {
+		t.Fatalf("ActiveStep = %q, want %q", activity.ActiveStep, "Run unit tests")
+	}
+	if len(activity.Steps) != 3 || activity.Steps[1].Title != "Search docs" || activity.Steps[2].Title != "Run unit tests" {
+		t.Fatalf("Steps = %+v", activity.Steps)
+	}
+	finished := ReadRunActivity("run", append(events, RunEvent{
+		RunID: "run", Type: "activity.finished", At: at(5), Payload: []byte(`{"activity_id":"act-2","outcome":"succeeded"}`),
+	}))
+	if finished.ActiveStep != "" {
+		t.Fatalf("ActiveStep after finish = %q, want empty", finished.ActiveStep)
+	}
+}

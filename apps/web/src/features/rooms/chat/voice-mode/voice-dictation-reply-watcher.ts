@@ -13,6 +13,8 @@ import {
   voiceSettingsQueryOptions,
 } from "@/features/voice-settings/voice-settings-queries";
 
+import type { VoiceModeReplyResult } from "./voice-mode-controller";
+
 export interface DictationReplySpeechRequest {
   readonly engine: "local" | "system";
   readonly messageId: string;
@@ -21,6 +23,30 @@ export interface DictationReplySpeechRequest {
   readonly voice?: string;
   readonly speed?: number;
   readonly volume?: number;
+}
+
+/**
+ * Multi-Agent Room dictation playback policy:
+ * - `correlated_queue` (default): in multi-Agent Rooms, correlates replies to
+ *   the active dictated turn (respecting explicit `@mention` targets and
+ *   `reply_to_message_id` when present) and queues all qualifying replies in
+ *   chronological FIFO order so batched arrivals never drop earlier replies.
+ * - `room_queue`: plays every qualifying Agent reply in the Room in FIFO order.
+ */
+export type DictationPlaybackPolicy = "correlated_queue" | "room_queue";
+
+export interface DictationTurnContext {
+  readonly messageId: string;
+  readonly mentionedActorIds?: readonly string[];
+}
+
+export interface DictationReplyWatcherHandle {
+  /** Stop watching and clear any pending speech queue. */
+  readonly stop: () => void;
+  /** Record the latest dictated Human turn for reply correlation and queue reset. */
+  readonly noteUserTurn: (turn: DictationTurnContext) => void;
+  /** Clear pending queued replies (e.g. when the user starts speaking again). */
+  readonly clearQueue: () => void;
 }
 
 function flattenMessages(
@@ -63,9 +89,50 @@ function keysEqual(
   return true;
 }
 
+function extractMentionedAgentIds(message: TeamHubMessage): Set<string> {
+  const ids = new Set<string>();
+  for (const segment of message.segments) {
+    if (
+      segment.type === "reference" &&
+      segment.target_type === "agent" &&
+      segment.target
+    ) {
+      ids.add(segment.target);
+    }
+  }
+  return ids;
+}
+
+function replyMatchesDictationPolicy(
+  message: TeamHubMessage,
+  policy: DictationPlaybackPolicy,
+  activeTurn: {
+    messageId: string;
+    mentionedActorIds: ReadonlySet<string>;
+  } | null,
+  defaultRecipientId?: string,
+): boolean {
+  if (policy === "room_queue") return true;
+  if (activeTurn) {
+    if (message.reply_to_message_id) {
+      return message.reply_to_message_id === activeTurn.messageId;
+    }
+    if (activeTurn.mentionedActorIds.size > 0) {
+      return activeTurn.mentionedActorIds.has(message.author.id);
+    }
+    return true;
+  }
+  // Before a specific dictated turn is registered, only filter when the Room
+  // has a single known direct recipient.
+  if (defaultRecipientId) {
+    return message.author.id === defaultRecipientId;
+  }
+  return true;
+}
+
 /**
  * Watches the active Room's TanStack Query message cache during non-Live Voice
- * Mode and triggers Local TTS playback for newly arriving completed Agent
+ * Mode and triggers sequential TTS playback for newly arriving qualifying Agent
  * replies, ignoring history pagination and messages older than session start.
  */
 export function watchDictationRoomReplies(options: {
@@ -75,8 +142,12 @@ export function watchDictationRoomReplies(options: {
   readonly roomId: string;
   readonly startedAt: string;
   readonly isActive: () => boolean;
-  readonly onReply: (request: DictationReplySpeechRequest) => void;
-}): () => void {
+  readonly onReply: (
+    request: DictationReplySpeechRequest,
+  ) => void | Promise<void | VoiceModeReplyResult>;
+  readonly policy?: DictationPlaybackPolicy;
+  readonly defaultRecipientId?: string;
+}): (() => void) & DictationReplyWatcherHandle {
   const {
     client,
     queryClient,
@@ -85,8 +156,17 @@ export function watchDictationRoomReplies(options: {
     startedAt,
     isActive,
     onReply,
+    policy = "correlated_queue",
+    defaultRecipientId,
   } = options;
-  if (!queryClient) return () => undefined;
+  if (!queryClient) {
+    const noop = () => undefined;
+    return Object.assign(noop, {
+      stop: noop,
+      noteUserTurn: () => undefined,
+      clearQueue: noop,
+    });
+  }
 
   const targetKey = roomMessagesQueryKey(tenantId, roomId);
   const settingsKey = voiceSettingsQueryKey(tenantId);
@@ -99,6 +179,13 @@ export function watchDictationRoomReplies(options: {
   const seen = new Set<string>(initialMessages.map((item) => item.id));
   let tailWatermarkMs = maxTimestampMs(initialMessages, floorMs);
   let disposed = false;
+  let activeTurn: {
+    messageId: string;
+    mentionedActorIds: ReadonlySet<string>;
+  } | null = null;
+  let queueEpoch = 0;
+  const pendingQueue: TeamHubMessage[] = [];
+  let draining = false;
 
   // Prime voice settings once in the background so the first reply has the
   // user's selected model, voice, speed, and volume ready without waiting.
@@ -116,6 +203,70 @@ export function watchDictationRoomReplies(options: {
   };
   void resolveSettings();
 
+  const clearQueue = () => {
+    queueEpoch += 1;
+    pendingQueue.length = 0;
+  };
+
+  const drainQueue = () => {
+    if (draining || disposed || !isActive() || pendingQueue.length === 0) {
+      return;
+    }
+    draining = true;
+    const epoch = queueEpoch;
+    void (async () => {
+      try {
+        while (pendingQueue.length > 0) {
+          if (disposed || !isActive() || epoch !== queueEpoch) return;
+          const reply = pendingQueue.shift()!;
+          const settings = await resolveSettings();
+          if (disposed || !isActive() || epoch !== queueEpoch) return;
+          const engine =
+            settings.tts_engine ?? DEFAULT_VOICE_SETTINGS.tts_engine ?? "local";
+          if (engine !== "local" && engine !== "system") continue;
+          const rawVolume =
+            settings.tts_volume ?? DEFAULT_VOICE_SETTINGS.tts_volume;
+          const volume =
+            typeof rawVolume === "number" && Number.isFinite(rawVolume)
+              ? Math.max(0, Math.min(1, rawVolume / 100))
+              : 1;
+          const result = await onReply({
+            engine,
+            messageId: reply.id,
+            text: reply.raw_message,
+            modelId: settings.tts_model_id ?? undefined,
+            voice: settings.tts_voice ?? undefined,
+            speed: settings.tts_speed ?? DEFAULT_VOICE_SETTINGS.tts_speed,
+            volume,
+          });
+          // A late interruption must not discard replies to a newer turn.
+          if (result === "interrupted" && epoch === queueEpoch) clearQueue();
+        }
+      } finally {
+        draining = false;
+        if (!disposed && isActive() && pendingQueue.length > 0) {
+          drainQueue();
+        }
+      }
+    })();
+  };
+
+  const noteUserTurn = (turn: DictationTurnContext) => {
+    if (disposed) return;
+    let mentioned = new Set(turn.mentionedActorIds ?? []);
+    if (mentioned.size === 0) {
+      const cached = flattenMessages(
+        queryClient.getQueryData<InfiniteData<TeamHubMessagePage>>(targetKey),
+      ).find((item) => item.id === turn.messageId);
+      if (cached) mentioned = extractMentionedAgentIds(cached);
+    }
+    activeTurn = {
+      messageId: turn.messageId,
+      mentionedActorIds: mentioned,
+    };
+    clearQueue();
+  };
+
   const inspect = () => {
     if (disposed || !isActive()) return;
     const messages = flattenMessages(
@@ -131,7 +282,7 @@ export function watchDictationRoomReplies(options: {
       }
     }
 
-    let newestAgentReply: TeamHubMessage | undefined;
+    const qualifyingReplies: TeamHubMessage[] = [];
     for (let i = 0; i < messages.length; i += 1) {
       const message = messages[i]!;
       if (seen.has(message.id)) continue;
@@ -148,35 +299,22 @@ export function watchDictationRoomReplies(options: {
       if (
         message.author.kind === "agent" &&
         message.message_kind !== "room_notice" &&
-        message.raw_message.trim().length > 0
+        !message.voice_live &&
+        message.raw_message.trim().length > 0 &&
+        replyMatchesDictationPolicy(
+          message,
+          policy,
+          activeTurn,
+          defaultRecipientId,
+        )
       ) {
-        newestAgentReply = message;
+        qualifyingReplies.push(message);
       }
     }
 
-    if (!newestAgentReply) return;
-    const reply = newestAgentReply;
-    void resolveSettings().then((settings) => {
-      if (disposed || !isActive()) return;
-      const engine =
-        settings.tts_engine ?? DEFAULT_VOICE_SETTINGS.tts_engine ?? "local";
-      if (engine !== "local" && engine !== "system") return;
-      const rawVolume =
-        settings.tts_volume ?? DEFAULT_VOICE_SETTINGS.tts_volume;
-      const volume =
-        typeof rawVolume === "number" && Number.isFinite(rawVolume)
-          ? Math.max(0, Math.min(1, rawVolume / 100))
-          : 1;
-      onReply({
-        engine,
-        messageId: reply.id,
-        text: reply.raw_message,
-        modelId: settings.tts_model_id ?? undefined,
-        voice: settings.tts_voice ?? undefined,
-        speed: settings.tts_speed ?? DEFAULT_VOICE_SETTINGS.tts_speed,
-        volume,
-      });
-    });
+    if (qualifyingReplies.length === 0) return;
+    pendingQueue.push(...qualifyingReplies);
+    drainQueue();
   };
 
   const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
@@ -186,8 +324,15 @@ export function watchDictationRoomReplies(options: {
     inspect();
   });
 
-  return () => {
+  const stop = () => {
     disposed = true;
+    clearQueue();
     unsubscribe();
   };
+
+  return Object.assign(stop, {
+    stop,
+    noteUserTurn,
+    clearQueue,
+  });
 }

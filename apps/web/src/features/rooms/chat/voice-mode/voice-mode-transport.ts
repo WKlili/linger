@@ -23,6 +23,7 @@ import type {
   VoiceModeConnection,
   VoiceModeEvent,
   VoiceModeMicrophone,
+  VoiceModeReplyResult,
   VoiceModeReplySpeech,
 } from "./voice-mode-controller";
 import {
@@ -117,16 +118,43 @@ export async function openVoiceMode(input: {
       replyAudio = undefined;
     }
   };
-  const publishTtsControl = (payload: Record<string, unknown>) => {
-    if (closed || stopping || signal.aborted || !room?.localParticipant) return;
+  const decoder = new TextDecoder();
+  let activeSpeechWaiter:
+    | {
+        messageId: string;
+        resolve: (result: VoiceModeReplyResult) => void;
+        timer: ReturnType<typeof setTimeout>;
+      }
+    | undefined;
+  const settleActiveSpeech = (
+    messageId?: string,
+    state: VoiceModeReplyResult = "idle",
+  ) => {
+    if (!activeSpeechWaiter) return;
+    if (messageId && activeSpeechWaiter.messageId !== messageId) return;
+    const current = activeSpeechWaiter;
+    activeSpeechWaiter = undefined;
+    clearTimeout(current.timer);
+    current.resolve(state);
+  };
+  const publishTtsControl = (
+    payload: Record<string, unknown>,
+    onFailure?: () => void,
+  ): boolean => {
+    if (closed || stopping || signal.aborted || !room?.localParticipant) {
+      return false;
+    }
     const publishData = room.localParticipant.publishData;
-    if (typeof publishData !== "function") return;
+    if (typeof publishData !== "function") return false;
     void publishData
       .call(room.localParticipant, encoder.encode(JSON.stringify(payload)), {
         reliable: true,
         topic: voiceDictationTtsTopic,
       })
-      .catch(() => undefined);
+      .catch(() => {
+        onFailure?.();
+      });
+    return true;
   };
   let feed: VoiceEventFeed | undefined;
   let turnAcknowledgement: ReturnType<typeof acknowledgement> | undefined;
@@ -147,6 +175,7 @@ export async function openVoiceMode(input: {
     input.receive({ kind: "loading", loading });
   };
   const cutAudio = () => {
+    settleActiveSpeech();
     meter?.();
     meter = undefined;
     track?.stop();
@@ -239,7 +268,62 @@ export async function openVoiceMode(input: {
             if (remote === replyTrack) detachReplyAudio();
           });
         }
+        if (RoomEvent.DataReceived) {
+          created.on(
+            RoomEvent.DataReceived,
+            (payload, participant, _kind, topic) => {
+              if (
+                topic !== voiceDictationTtsTopic ||
+                !participant ||
+                !fromRuntime(participant)
+              ) {
+                return;
+              }
+              let parsed: unknown;
+              try {
+                parsed = JSON.parse(decoder.decode(payload));
+              } catch {
+                return;
+              }
+              if (
+                !parsed ||
+                typeof parsed !== "object" ||
+                Array.isArray(parsed)
+              ) {
+                return;
+              }
+              const record = parsed as {
+                type?: unknown;
+                state?: unknown;
+                message_id?: unknown;
+              };
+              if (record.type !== "tts_state") return;
+              const messageId =
+                typeof record.message_id === "string"
+                  ? record.message_id
+                  : undefined;
+              if (record.state === "speaking") {
+                if (
+                  activeSpeechWaiter &&
+                  (!messageId || messageId === activeSpeechWaiter.messageId)
+                ) {
+                  clearTimeout(activeSpeechWaiter.timer);
+                  const waitingId = activeSpeechWaiter.messageId;
+                  activeSpeechWaiter.timer = setTimeout(
+                    () => settleActiveSpeech(waitingId),
+                    120_000,
+                  );
+                }
+                return;
+              }
+              if (record.state === "idle" || record.state === "interrupted") {
+                settleActiveSpeech(messageId, record.state);
+              }
+            },
+          );
+        }
         created.on(RoomEvent.Disconnected, () => {
+          settleActiveSpeech();
           if (!closed && !stopping)
             input.fail(
               new VoiceModeDisconnectedError(translate(m.connectionLost)),
@@ -488,6 +572,7 @@ export async function openVoiceMode(input: {
         soundOff = next;
         if (replyAudio) replyAudio.muted = next;
         if (next) {
+          settleActiveSpeech();
           publishTtsControl({ type: "tts_cancel", reason: "sound_off" });
         }
       },
@@ -496,7 +581,9 @@ export async function openVoiceMode(input: {
           replyVolume = Math.max(0, Math.min(1, request.volume));
           if (replyAudio) replyAudio.volume = replyVolume;
         }
-        if (soundOff) return;
+        if (soundOff || closed || stopping || signal.aborted) {
+          return Promise.resolve("idle" as const);
+        }
         const packet: Record<string, unknown> = {
           type: "tts_speak",
           message_id: request.messageId,
@@ -505,9 +592,27 @@ export async function openVoiceMode(input: {
         if (request.modelId) packet.model_id = request.modelId;
         if (request.voice) packet.voice = request.voice;
         if (request.speed !== undefined) packet.speed = request.speed;
-        publishTtsControl(packet);
+        settleActiveSpeech();
+        const published = publishTtsControl(packet, () =>
+          settleActiveSpeech(request.messageId),
+        );
+        if (!published) {
+          return Promise.resolve("idle" as const);
+        }
+        return new Promise<VoiceModeReplyResult>((resolve) => {
+          const timer = setTimeout(
+            () => settleActiveSpeech(request.messageId),
+            120_000,
+          );
+          activeSpeechWaiter = {
+            messageId: request.messageId,
+            resolve,
+            timer,
+          };
+        });
       },
       cancelReplySpeech(reason?: string) {
+        settleActiveSpeech();
         publishTtsControl({
           type: "tts_cancel",
           ...(reason ? { reason } : {}),
@@ -515,6 +620,7 @@ export async function openVoiceMode(input: {
       },
       close() {
         if (closing) return closing;
+        settleActiveSpeech();
         publishTtsControl({ type: "tts_cancel", reason: "session_close" });
         stopping = true;
         closing = (async () => {

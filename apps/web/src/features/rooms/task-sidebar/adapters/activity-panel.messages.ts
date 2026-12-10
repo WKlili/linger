@@ -79,4 +79,19 @@ export const activityPanelMessages = defineMessages("activityPanel", {
   agentWorking: "Agent working",
   // The dialog that reads a delegated Task like a conversation.
   taskConversation: "Task conversation",
+  // Direct Voice Live turns.
+  voiceLiveActivity: "Voice Live activity",
+  waitingForVoiceActivity: "Waiting for voice activity",
+  voiceActivityLoadFailedTitle: "Voice activity could not be loaded",
+  voiceActivityLoadFailedDetail:
+    "The full voice activity for this turn could not be read from TeamHub.",
+  noVoiceActivityTitle: "No voice activity yet",
+  noVoiceActivityDetail:
+    "No spoken reply or tool activity is available for this turn yet.",
+  voiceToolWorking: "Working",
+  voiceToolCompleted: "Completed",
+  voiceToolFailed: "Failed",
+  voiceToolUnknown: "Unconfirmed",
+  voiceReplyInterrupted: "Playback interrupted",
+  voiceReplyInterruptedAt: "Playback interrupted after {seconds}s",
 });

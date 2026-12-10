@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -42,25 +43,78 @@ var (
 const (
 	maxTextRunes       = 20000
 	maxHistoryMessages = 20
+
+	// TurnOwnershipLive marks a Human turn owned by the Voice Live session.
+	TurnOwnershipLive = "live"
+	// TurnOwnershipRoomFallback marks a Human turn handed back to ordinary Room routing.
+	TurnOwnershipRoomFallback = "room_fallback"
 )
 
-// RecordHumanTurn runs inside the Human Message transaction after the Message
-// row exists. The marker never grants authority, so it is safe to accept from
-// the browser once it names the caller's own live session in this Room. A
-// turn handed off to the Room Agent is recorded but still routed to Agents.
-func RecordHumanTurn(ctx context.Context, queries *store.Queries, actorID, roomID, sessionID, turnID, messageID string) error {
-	if !idPattern.MatchString(sessionID) || !idPattern.MatchString(turnID) {
-		return ErrInvalidTurn
+// TurnOwnershipResult reports TeamHub's authoritative ownership decision for a
+// Human Message carrying a VoiceLiveTurnMarker.
+type TurnOwnershipResult struct {
+	LiveOwned  bool
+	RecordTurn bool
+	Ownership  string
+}
+
+// LockTurn acquires a transaction-scoped advisory lock serializing Human turn
+// ownership resolution, Live tool admission, and spoken reply reconciliation
+// for one (voice_session_id, turn_id). Acquire it before Room/Task/Document
+// locks to preserve canonical lock order.
+func LockTurn(ctx context.Context, tx pgx.Tx, sessionID, turnID string) error {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(turnID) == "" {
+		return nil
 	}
-	if _, err := queries.GetVoiceLiveSessionForTurn(ctx, store.GetVoiceLiveSessionForTurnParams{
-		VoiceSessionID: sessionID, ActorID: actorID, RoomID: roomID,
-	}); errors.Is(err, pgx.ErrNoRows) {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "voice_live_turn:"+sessionID+":"+turnID)
+	return err
+}
+
+// ResolveTurnOwnership authoritatively determines whether Live owns the turn
+// from durable session and turn-admission state. When fallback is true (exit or
+// dictation fallback), a turn with any durably admitted backend tool call or
+// reply stays Live-owned while a genuinely unanswered turn routes normally.
+func ResolveTurnOwnership(ctx context.Context, queries *store.Queries, actorID, roomID, sessionID, turnID string, fallback bool) (TurnOwnershipResult, error) {
+	if !idPattern.MatchString(sessionID) || !idPattern.MatchString(turnID) {
+		return TurnOwnershipResult{}, ErrInvalidTurn
+	}
+	_, err := queries.GetVoiceLiveSessionForTurn(ctx, store.GetVoiceLiveSessionForTurnParams{
+		VoiceSessionID: sessionID, ActorID: actorID, RoomID: roomID, TurnID: turnID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		if fallback {
+			// The session has already ended with no durable admission for this turn;
+			// route the Human Message normally instead of rejecting it.
+			return TurnOwnershipResult{LiveOwned: false, RecordTurn: false}, nil
+		}
+		return TurnOwnershipResult{}, ErrInvalidTurn
+	}
+	if err != nil {
+		return TurnOwnershipResult{}, err
+	}
+	if !fallback {
+		return TurnOwnershipResult{LiveOwned: true, RecordTurn: true, Ownership: TurnOwnershipLive}, nil
+	}
+	admitted, err := queries.HasVoiceLiveTurnAdmission(ctx, store.HasVoiceLiveTurnAdmissionParams{
+		VoiceSessionID: sessionID, TurnID: turnID,
+	})
+	if err != nil {
+		return TurnOwnershipResult{}, err
+	}
+	if admitted {
+		return TurnOwnershipResult{LiveOwned: true, RecordTurn: true, Ownership: TurnOwnershipLive}, nil
+	}
+	return TurnOwnershipResult{LiveOwned: false, RecordTurn: true, Ownership: TurnOwnershipRoomFallback}, nil
+}
+
+// RecordHumanTurnWithOwnership persists the voice_live_turns record for a
+// resolved turn ownership and cancels Room Agent acceptance when Live owns it.
+func RecordHumanTurnWithOwnership(ctx context.Context, queries *store.Queries, sessionID, turnID, messageID, ownership string) error {
+	if ownership != TurnOwnershipLive && ownership != TurnOwnershipRoomFallback {
 		return ErrInvalidTurn
-	} else if err != nil {
-		return err
 	}
 	created, err := queries.CreateVoiceLiveTurn(ctx, store.CreateVoiceLiveTurnParams{
-		VoiceSessionID: sessionID, TurnID: turnID, HumanMessageID: messageID,
+		VoiceSessionID: sessionID, TurnID: turnID, HumanMessageID: messageID, Ownership: ownership,
 	})
 	if err != nil {
 		return err
@@ -68,7 +122,24 @@ func RecordHumanTurn(ctx context.Context, queries *store.Queries, actorID, roomI
 	if created == 0 {
 		return ErrTurnConflict
 	}
-	return queries.CancelVoiceLiveMessageForRoomAgents(ctx, messageID)
+	if ownership == TurnOwnershipLive {
+		return queries.CancelVoiceLiveMessageForRoomAgents(ctx, messageID)
+	}
+	return nil
+}
+
+// RecordHumanTurn runs inside the Human Message transaction after the Message
+// row exists. The marker never grants authority, so it is safe to accept from
+// the browser once it names the caller's own live session in this Room.
+func RecordHumanTurn(ctx context.Context, queries *store.Queries, actorID, roomID, sessionID, turnID, messageID string) error {
+	ownership, err := ResolveTurnOwnership(ctx, queries, actorID, roomID, sessionID, turnID, false)
+	if err != nil {
+		return err
+	}
+	if !ownership.RecordTurn {
+		return nil
+	}
+	return RecordHumanTurnWithOwnership(ctx, queries, sessionID, turnID, messageID, ownership.Ownership)
 }
 
 // Session binds the active Human, Room and frozen reply Agent.
@@ -162,18 +233,135 @@ func withReplyAgent(ctx context.Context, queries *store.Queries, id, tenantID, r
 	}, nil
 }
 
-// ReplyResult identifies the persisted reply and whether it was replayed.
+// ReplyResult identifies the persisted reply and whether it was replayed or
+// durably staged pending the Human Message commit.
 type ReplyResult struct {
 	MessageID string
 	Replayed  bool
+	Pending   bool
+}
+
+// SaveReplyInput carries one spoken reply to persist for a Live turn.
+type SaveReplyInput struct {
+	SpokenUpdate   json.RawMessage
+	VoiceSessionID string
+	EventID        string
+	TurnID         string
+	Text           string
+	Interrupted    bool
+	PlayedMs       *int
+}
+
+func nullablePlayedMs(playedMs *int) pgtype.Int4 {
+	if playedMs == nil {
+		return pgtype.Int4{}
+	}
+	return pgtype.Int4{Int32: int32(*playedMs), Valid: true}
+}
+
+func optionalPlayedMs(playedMs pgtype.Int4) *int {
+	if !playedMs.Valid {
+		return nil
+	}
+	value := int(playedMs.Int32)
+	return &value
+}
+
+func persistReplyMessageTx(ctx context.Context, queries *store.Queries, session Session, eventID, turnID, humanMessageID, text string, interrupted bool, playedMs pgtype.Int4, update json.RawMessage) (string, error) {
+	content, err := messagecreation.Normalize([]messagecreation.Segment{{Type: "text", Content: text}})
+	if err != nil {
+		return "", ErrInvalid
+	}
+	created, err := messagecreation.Create(ctx, queries, messagecreation.Draft{
+		TenantID:               session.TenantID,
+		RoomID:                 session.RoomID,
+		Author:                 session.Agent,
+		Content:                content,
+		SuppressMentionSignals: true,
+		VoiceLive: &messagecreation.VoiceLiveMeta{
+			OwnerActorID:   session.HumanActorID,
+			Update:         update,
+			VoiceSessionID: session.ID,
+			TurnID:         turnID,
+			Role:           "reply",
+			HumanMessageID: humanMessageID,
+			Interrupted:    interrupted,
+			PlayedMs:       optionalPlayedMs(playedMs),
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if err := queries.CancelVoiceLiveMessageForRoomAgents(ctx, created.Message.ID); err != nil {
+		return "", err
+	}
+	if err := queries.CreateVoiceLiveReply(ctx, store.CreateVoiceLiveReplyParams{
+		VoiceSessionID: session.ID, EventID: eventID, TurnID: turnID, MessageID: created.Message.ID,
+		Interrupted: interrupted, PlayedMs: playedMs, SpokenUpdate: update,
+	}); err != nil {
+		return "", err
+	}
+	return created.Message.ID, nil
+}
+
+// ReconcilePendingReplies flushes any durably staged spoken replies for a Live
+// turn once its Human Message has been published, inside the same transaction
+// so reply messages commit with strictly subsequent Room sequence numbers.
+func ReconcilePendingReplies(ctx context.Context, queries *store.Queries, sessionID, turnID, humanMessageID string) error {
+	pendingRows, err := queries.ListVoiceLivePendingRepliesForTurn(ctx, store.ListVoiceLivePendingRepliesForTurnParams{
+		VoiceSessionID: sessionID, TurnID: turnID,
+	})
+	if err != nil || len(pendingRows) == 0 {
+		return err
+	}
+	// LockTurn fences new arrivals while we reconcile or discard this turn.
+	discard := func() error {
+		return queries.DeleteVoiceLivePendingRepliesForTurn(ctx, store.DeleteVoiceLivePendingRepliesForTurnParams{
+			VoiceSessionID: sessionID, TurnID: turnID,
+		})
+	}
+	voice, err := queries.GetVoiceLiveSessionForPendingReconcile(ctx, sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return discard()
+	}
+	if err != nil {
+		return err
+	}
+	session, err := withReplyAgent(ctx, queries, voice.ID, voice.TenantID, voice.RoomID, voice.CreatedByActorID, voice.AccountID.String)
+	if errors.Is(err, ErrNotFound) {
+		return discard()
+	}
+	if err != nil {
+		return err
+	}
+	if session.Agent.ID != voice.LiveAgentActorID.String {
+		return discard()
+	}
+	for _, pending := range pendingRows {
+		if _, err := queries.GetVoiceLiveReply(ctx, store.GetVoiceLiveReplyParams{
+			VoiceSessionID: session.ID, EventID: pending.EventID,
+		}); err == nil {
+			continue
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if _, err := persistReplyMessageTx(ctx, queries, session, pending.EventID, turnID, humanMessageID, pending.Text, pending.Interrupted, pending.PlayedMs, pending.SpokenUpdate); err != nil {
+			return err
+		}
+	}
+	return discard()
 }
 
 // SaveReply stores one spoken reply of a turn as the reply Agent's
-// conversation Message exactly once per Runtime event. The Message and its
-// Room Event commit with the turn link; no Room Agent accepts it as input.
-func SaveReply(ctx context.Context, pool *pgxpool.Pool, sessionID, eventID, turnID, text string) (ReplyResult, error) {
-	text = strings.TrimSpace(text)
-	if !idPattern.MatchString(turnID) || !idPattern.MatchString(eventID) || text == "" || utf8.RuneCountInString(text) > maxTextRunes {
+// conversation Message exactly once per Runtime event. When the Human Message
+// has not committed yet, the reply is durably staged in
+// voice_live_pending_replies and reconciled atomically once the Human turn lands.
+func SaveReply(ctx context.Context, pool *pgxpool.Pool, input SaveReplyInput) (ReplyResult, error) {
+	text := strings.TrimSpace(input.Text)
+	if !idPattern.MatchString(input.TurnID) || !idPattern.MatchString(input.EventID) || text == "" || utf8.RuneCountInString(text) > maxTextRunes {
+		return ReplyResult{}, ErrInvalid
+	}
+	if input.PlayedMs != nil && *input.PlayedMs < 0 {
 		return ReplyResult{}, ErrInvalid
 	}
 	tx, err := pool.Begin(ctx)
@@ -181,43 +369,54 @@ func SaveReply(ctx context.Context, pool *pgxpool.Pool, sessionID, eventID, turn
 		return ReplyResult{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := LockTurn(ctx, tx, input.VoiceSessionID, input.TurnID); err != nil {
+		return ReplyResult{}, err
+	}
 	queries := store.New(tx)
-	session, err := ReplySession(ctx, queries, sessionID)
+	session, err := ReplySession(ctx, queries, input.VoiceSessionID)
 	if err != nil {
 		return ReplyResult{}, err
 	}
-	if _, err := queries.LockVoiceLiveTurn(ctx, store.LockVoiceLiveTurnParams{VoiceSessionID: session.ID, TurnID: turnID}); errors.Is(err, pgx.ErrNoRows) {
-		return ReplyResult{}, ErrTurnPending
-	} else if err != nil {
-		return ReplyResult{}, err
-	}
-	saved, err := queries.GetVoiceLiveReply(ctx, store.GetVoiceLiveReplyParams{VoiceSessionID: session.ID, EventID: eventID})
+	saved, err := queries.GetVoiceLiveReply(ctx, store.GetVoiceLiveReplyParams{VoiceSessionID: session.ID, EventID: input.EventID})
 	if err == nil {
 		return ReplyResult{MessageID: saved, Replayed: true}, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return ReplyResult{}, err
 	}
-	content, err := messagecreation.Normalize([]messagecreation.Segment{{Type: "text", Content: text}})
-	if err != nil {
-		return ReplyResult{}, ErrInvalid
+	playedMs := nullablePlayedMs(input.PlayedMs)
+	turn, err := queries.LockVoiceLiveTurn(ctx, store.LockVoiceLiveTurnParams{VoiceSessionID: session.ID, TurnID: input.TurnID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		if err := queries.UpsertVoiceLivePendingReply(ctx, store.UpsertVoiceLivePendingReplyParams{
+			VoiceSessionID: session.ID, EventID: input.EventID, TurnID: input.TurnID,
+			Text: text, Interrupted: input.Interrupted, PlayedMs: playedMs, SpokenUpdate: input.SpokenUpdate,
+		}); err != nil {
+			return ReplyResult{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return ReplyResult{}, err
+		}
+		return ReplyResult{Pending: true}, nil
 	}
-	created, err := messagecreation.Create(ctx, queries, messagecreation.Draft{TenantID: session.TenantID, RoomID: session.RoomID, Author: session.Agent, Content: content, SuppressMentionSignals: true})
 	if err != nil {
 		return ReplyResult{}, err
 	}
-	if err := queries.CancelVoiceLiveMessageForRoomAgents(ctx, created.Message.ID); err != nil {
+	if turn.Ownership != TurnOwnershipLive {
+		return ReplyResult{}, ErrNotFound
+	}
+	messageID, err := persistReplyMessageTx(ctx, queries, session, input.EventID, input.TurnID, turn.HumanMessageID, text, input.Interrupted, playedMs, input.SpokenUpdate)
+	if err != nil {
 		return ReplyResult{}, err
 	}
-	if err := queries.CreateVoiceLiveReply(ctx, store.CreateVoiceLiveReplyParams{
-		VoiceSessionID: session.ID, EventID: eventID, TurnID: turnID, MessageID: created.Message.ID,
+	if err := queries.DeleteVoiceLivePendingReply(ctx, store.DeleteVoiceLivePendingReplyParams{
+		VoiceSessionID: session.ID, EventID: input.EventID,
 	}); err != nil {
 		return ReplyResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return ReplyResult{}, err
 	}
-	return ReplyResult{MessageID: created.Message.ID}, nil
+	return ReplyResult{MessageID: messageID}, nil
 }
 
 // HistoryMessage is one bounded conversation message supplied at handover.

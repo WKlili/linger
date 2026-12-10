@@ -131,6 +131,25 @@ export function RoomChatTimelineSection({
           else navigation.openAgentActivity(actor);
         }
       }}
+      onOpenMessageActivity={(actorId, messageId) => {
+        const actor = actorItems.find((candidate) => candidate.id === actorId);
+        if (actor) {
+          navigation.openMessageActivity(actor, messageId);
+        }
+      }}
+      onOpenVoiceActivity={(actorId, voiceSessionId, voiceTurnId) => {
+        const actor = actorItems.find((candidate) => candidate.id === actorId);
+        if (actor) {
+          navigation.openVoiceActivity(actor, voiceSessionId, voiceTurnId);
+        }
+      }}
+      onOpenLinkedMessage={(messageId) => {
+        navigation.openLinkedMessage(messageId);
+      }}
+      onOpenLinkedTask={(taskId) => {
+        const task = state.backgroundTasks.find((item) => item.id === taskId);
+        navigation.openTaskActivity(taskId, task?.title);
+      }}
       onOpenDirectChat={actions.openDirectChat}
       onOpenUrl={actions.timelineActions.onOpenUrl}
       onOpenThread={isChannelRoom ? undefined : navigation.openThread}

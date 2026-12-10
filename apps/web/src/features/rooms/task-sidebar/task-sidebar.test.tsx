@@ -974,6 +974,71 @@ describe("TaskSidebar", () => {
     expect(within(info).queryByText("No recent activity")).toBeNull();
   });
 
+  it("reads a paged-out spoken prompt and opens its turn without requesting Run history", async () => {
+    const runtime = createDocumentTestRuntime();
+    const runs = vi.spyOn(runtime.client, "listRoomRuntimePresentationRuns");
+    const tab: PanelTab = {
+      actorId: codex.id,
+      id: panelTabKey("agentActivity", { actorId: codex.id }),
+      kind: "agentActivity",
+      lastActivatedAt: 1,
+      title: "Activity",
+    };
+    const prompt = {
+      ...message("prompt", "  Say hello  "),
+      author: { ...codex, id: "human-1", kind: "human" as const },
+    };
+    runtime.server.on(
+      "GET",
+      "/v0/rooms/{roomId}/messages/{messageId}",
+      () => prompt,
+    );
+    const onAgentActivityChange = vi.fn();
+    renderSidebar({
+      runtime,
+      roomMessages: [
+        {
+          ...message("other-reply", "Private activity."),
+          voice_live: {
+            role: "reply",
+            owner_actor_id: "human-2",
+            human_message_id: "other-prompt",
+            turn_id: "lt_private",
+            voice_session_id: "vs-2",
+          },
+        },
+        {
+          ...message("reply", "Hello there, friend."),
+          voice_live: {
+            role: "reply",
+            owner_actor_id: "human-1",
+            human_message_id: prompt.id,
+            turn_id: "lt_hello",
+            voice_session_id: "vs-1",
+            tool_call_count: 0,
+          },
+        },
+      ],
+      tabs: [tab],
+      activeTabId: tab.id,
+      onAgentActivityChange,
+    });
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "View Codex activity: Say hello",
+      }),
+    );
+    expect(
+      screen.getAllByRole("button", { name: /^View Codex activity:/ }),
+    ).toHaveLength(1);
+    expect(onAgentActivityChange).toHaveBeenCalledWith(codex.id, {
+      activityRoomId: "room-1",
+      voiceSessionId: "vs-1",
+      voiceTurnId: "lt_hello",
+    });
+    expect(runs).not.toHaveBeenCalled();
+  });
+
   it("paginates a long Activity list without mixing Runtime settings", async () => {
     const runtime = createDocumentTestRuntime();
     acceptRoomMessages(runtime);
@@ -1902,6 +1967,7 @@ function renderSidebar({
     <TaskSidebar
       accountId="account-1"
       activeTabId={activeTabId}
+      currentActorId="human-1"
       actors={[codexActor]}
       directPeer={directPeer}
       documents={documents}

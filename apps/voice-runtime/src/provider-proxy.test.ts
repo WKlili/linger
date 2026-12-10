@@ -1,7 +1,8 @@
+import dns from "node:dns";
 import { once } from "node:events";
 import net from "node:net";
 import { WebSocketServer } from "ws";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { voiceTrackFailureCode } from "./livekit-worker.js";
 import { providerAgent, providerProxy } from "./provider-proxy.js";
@@ -112,9 +113,25 @@ describe("Soniox through HTTPS_PROXY", () => {
       (error: unknown) => voiceTrackFailureCode(error),
     );
 
-  // The reserved .invalid domain never resolves, so a direct attempt fails
-  // with network_dns while a tunneled one reaches the proxy.
   const soniox = "wss://stt-rt.soniox.invalid/transcribe-websocket";
+
+  // A DNS proxy can synthesize addresses even for .invalid. Only a direct
+  // connection should resolve the provider locally. CONNECT uses its name.
+  function failProviderLookup() {
+    const lookup = vi
+      .spyOn(dns, "lookup")
+      .mockImplementation((host, ...args) => {
+        expect(host).toBe(new URL(soniox).hostname);
+        const callback = args.at(-1);
+        if (typeof callback !== "function")
+          throw new Error("missing DNS callback");
+        const error = Object.assign(new Error("provider lookup failed"), {
+          code: "ENOTFOUND",
+        });
+        queueMicrotask(() => callback(error, "", 0));
+      });
+    onTestFinished(() => lookup.mockRestore());
+  }
 
   it("tunnels the Soniox websocket through the proxy", async () => {
     const proxy = await connectProxy();
@@ -130,6 +147,7 @@ describe("Soniox through HTTPS_PROXY", () => {
     "connects directly when NO_PROXY is %s",
     async (noProxy) => {
       const proxy = await connectProxy();
+      failProviderLookup();
       await expect(connectFailure(soniox, proxy.url, noProxy)).resolves.toBe(
         "network_dns",
       );
@@ -170,6 +188,7 @@ describe("Soniox through HTTPS_PROXY", () => {
 
   it("connects directly when the proxy is not an HTTP proxy", async () => {
     const proxy = await connectProxy();
+    failProviderLookup();
     const socks = proxy.url.replace("http:", "socks5:");
     await expect(connectFailure(soniox, socks)).resolves.toBe("network_dns");
     expect(proxy.requests).toEqual([]);

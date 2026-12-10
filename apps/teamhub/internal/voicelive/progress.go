@@ -24,25 +24,43 @@ type ProgressArguments struct {
 // RecentRunWindow is how far back a Room report looks for finished Runs.
 const RecentRunWindow = 24 * time.Hour
 
-// RoomProgress reports every Agent still working in a Room and the latest
-// two Runs that finished, newest first.
+// RoomProgress reports queued, executing, and waiting Runs in a Room alongside
+// the latest two Runs that finished, newest first.
 func RoomProgress(now time.Time, runs []ProgressRun, events []taskexecution.RunEvent) map[string]any {
-	working, finished := []map[string]any{}, []map[string]any{}
+	working, queued, waiting, finished := []map[string]any{}, []map[string]any{}, []map[string]any{}, []map[string]any{}
 	for index := len(runs) - 1; index >= 0; index-- {
 		run := runs[index]
 		if run.FinishedAt == nil {
-			working = append(working, RunProgress(now, run, events))
+			report := RunProgress(now, run, events)
+			switch {
+			case run.Status == "queued":
+				queued = append(queued, report)
+			case isWaitingProgressStatus(report["now"]):
+				waiting = append(waiting, report)
+			default:
+				working = append(working, report)
+			}
 		} else if len(finished) < 2 {
 			report := RunProgress(now, run, events)
 			report["finished_ago"] = SpokenDuration(now.Sub(*run.FinishedAt))
 			finished = append(finished, report)
 		}
 	}
-	return map[string]any{"working_agents": working, "recent_finished": finished}
+	return map[string]any{
+		"working_agents":  working,
+		"queued_agents":   queued,
+		"waiting_agents":  waiting,
+		"recent_finished": finished,
+	}
 }
 
-// ProgressTask is one background Task the Room's Meta delegated that is still
-// running or waiting for an approval.
+func isWaitingProgressStatus(raw any) bool {
+	status, _ := raw.(string)
+	return status == "waiting" || status == "waiting_background" || status == "waiting_for_approval" || status == "waiting_for_input"
+}
+
+// ProgressTask is one background Task running for the Room (either delegated by
+// its Meta or started by Live with this Room as its home Room).
 type ProgressTask struct {
 	Title, Status string
 	CreatedAt     time.Time
@@ -72,6 +90,8 @@ func RunProgress(now time.Time, run ProgressRun, events []taskexecution.RunEvent
 	report := map[string]any{"agent": run.Agent, "state": run.Status}
 	if run.FinishedAt != nil {
 		report["took"] = SpokenDuration(run.FinishedAt.Sub(run.CreatedAt))
+	} else if run.Status == "queued" {
+		report["queued_for"] = SpokenDuration(now.Sub(run.CreatedAt))
 	} else {
 		report["running_for"] = SpokenDuration(now.Sub(run.CreatedAt))
 	}
@@ -86,10 +106,13 @@ func RunProgress(now time.Time, run ProgressRun, events []taskexecution.RunEvent
 		report["now"] = activity.Status
 		report["now_for"] = SpokenDuration(now.Sub(activity.StatusSince))
 	}
+	if run.FinishedAt == nil && activity.ActiveStep != "" {
+		report["active_step"] = truncateRunes(Snippet(activity.ActiveStep), 120)
+	}
 	if len(activity.Steps) > 0 {
 		titles := make([]string, 0, len(activity.Steps))
 		for _, step := range activity.Steps {
-			titles = append(titles, step.Title)
+			titles = append(titles, truncateRunes(Snippet(step.Title), 120))
 		}
 		report["recent_steps"] = titles
 	}

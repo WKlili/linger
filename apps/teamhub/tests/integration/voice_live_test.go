@@ -165,7 +165,10 @@ func TestVoiceLiveTurnsAreWithheldFromAgentsAndRepliesSavedOnce(t *testing.T) {
 		}
 		return receipt
 	}
-	reply("reply-early", "lt_2", http.StatusConflict)
+	early := reply("reply-early", "lt_2", http.StatusAccepted)
+	if early.Status != teamhubinternal.VoiceLiveReplyReceiptStatusPending || early.MessageId != nil {
+		t.Fatalf("early live reply before human commit=%+v, want pending without message_id", early)
+	}
 	first := reply("reply-1", "lt_1", http.StatusAccepted)
 	again := reply("reply-1", "lt_1", http.StatusAccepted)
 	if first.Status != teamhubinternal.VoiceLiveReplyReceiptStatusAccepted || again.Status != teamhubinternal.VoiceLiveReplyReceiptStatusReplayed ||
@@ -553,7 +556,7 @@ func TestVoiceLiveProgressAndTodayRecallReadOnlyWhatTheHumanCanSee(t *testing.T)
 	}
 	// Another Room is reported to its members only.
 	travel := env.createRoom(alice, acmeTenant, "Travel plan", "voice-progress-travel")
-	if other := call("progress-other", `{"room_id":"`+travel+`"}`); other != `{"background_tasks":[],"recent_finished":[],"working_agents":[]}` {
+	if other := call("progress-other", `{"room_id":"`+travel+`"}`); other != `{"background_tasks":[],"queued_agents":[],"recent_finished":[],"waiting_agents":[],"working_agents":[]}` {
 		t.Fatalf("other Room=%s", other)
 	}
 	if denied := call("progress-foreign", `{"room_id":"room_missing"}`); denied != `{"error":"room_not_found"}` {

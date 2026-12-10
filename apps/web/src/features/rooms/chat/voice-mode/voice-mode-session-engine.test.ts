@@ -1,11 +1,20 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { QueryClient } from "@tanstack/react-query";
+import { roomMessagesQueryKey } from "@/features/rooms/room-queries";
+import { voiceSettingsQueryKey } from "@/features/voice-settings/voice-settings-queries";
 import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubVoiceLiveRuntimeEvent } from "@/features/teamhub/teamhub-types";
-import type { VoiceModeEvent } from "./voice-mode-controller";
+import type {
+  VoiceModeConnection,
+  VoiceModeEvent,
+} from "./voice-mode-controller";
 import type { VoiceModeSession } from "./voice-mode-session";
-import { createVoiceModeSessionEngine } from "./voice-mode-session-engine";
+import {
+  createVoiceModeSessionEngine,
+  runVoiceModeSession,
+} from "./voice-mode-session-engine";
 
 interface Opened {
   receive: (event: VoiceModeEvent) => void;
@@ -134,6 +143,7 @@ describe("Voice Mode session engine live mode", () => {
       soundOff: false,
       thinking: false,
       transcript: [],
+      voiceSessionId: "live-session",
       waking: false,
     });
 
@@ -159,12 +169,17 @@ describe("Voice Mode session engine live mode", () => {
     await vi.waitFor(() =>
       expect(sender.sendVoiceTurnToRoom).toHaveBeenCalledOnce(),
     );
-    // An ordinary Message the Agent answers: no live marker.
+    // Fallback marks the turn with fallback: true so TeamHub resolves ownership
+    // authoritatively (waking Room Agents if unanswered, fencing late tools).
     expect(sender.sendVoiceTurnToRoom).toHaveBeenCalledWith(
       expect.objectContaining({
         eventId: "lt_1",
         text: "Summarize it for me",
-        voiceLiveTurn: undefined,
+        voiceLiveTurn: {
+          voice_session_id: "live-session",
+          turn_id: "lt_1",
+          fallback: true,
+        },
       }),
     );
     // The words still being spoken carry over into dictation.
@@ -197,6 +212,7 @@ describe("Voice Mode session engine live mode", () => {
           soundOff: true,
           thinking: false,
           transcript: [],
+          voiceSessionId: "live-session",
           waking: false,
         },
         muted: false,
@@ -208,6 +224,43 @@ describe("Voice Mode session engine live mode", () => {
     expect(live.connection.setMuted).toHaveBeenCalledWith(true);
     expect(session()?.live?.soundOff).toBe(true);
     expect(live.connection.setSoundOff).toHaveBeenCalledOnce();
+    engine.dispose();
+  });
+
+  it("opens the current thinking turn even when an older tool finishes late", async () => {
+    const { engine, session } = start();
+    await vi.waitFor(() => expect(session()?.state.status).toBe("listening"));
+    const tool = {
+      turn_id: "lt_1",
+      call_id: "call-1",
+      tool_name: "list_tasks",
+    };
+    live.opened!.receive({
+      kind: "turn",
+      id: "lt_1",
+      text: "Check tasks",
+      endOffsetMs: 1,
+    });
+    live.opened!.runtime!({ type: "tool_started", ...tool });
+    live.opened!.runtime!({
+      type: "reply_done",
+      turn_id: "lt_1",
+      text: "Done",
+    });
+    live.opened!.receive({
+      kind: "turn",
+      id: "lt_2",
+      text: "Say hello",
+      endOffsetMs: 2,
+    });
+    live.opened!.runtime!({ type: "tool_finished", ...tool });
+    expect(session()?.live?.activeTurnId).toBe("lt_2");
+    live.opened!.runtime!({
+      type: "reply_done",
+      turn_id: "lt_2",
+      text: "Hello",
+    });
+    expect(session()?.live?.activeTurnId).toBeUndefined();
     engine.dispose();
   });
 
@@ -329,6 +382,81 @@ describe("Voice Mode session engine live mode", () => {
     expect(dictation.cancelReplySpeech).toHaveBeenCalledWith("user_turn");
     engine.dispose();
   });
+
+  it.each(["soundOff", "cancelReplySpeech"])(
+    "clears the pending dictation queue on %s",
+    async (action) => {
+      const queryClient = new QueryClient();
+      queryClient.setQueryData(voiceSettingsQueryKey(target.tenantId), {
+        tts_engine: "local",
+      });
+      let connection: VoiceModeConnection | undefined;
+      let finishFirst!: () => void;
+      const first = new Promise<"idle">((resolve) => {
+        finishFirst = () => resolve("idle");
+      });
+      dictation.speakReply.mockReturnValueOnce(first);
+      const stop = runVoiceModeSession({
+        abortRef: { current: undefined },
+        binding: () => undefined,
+        entered: () => true,
+        exitByVoice: vi.fn(),
+        hardware: () => null,
+        modes: { dictation: true, live: false },
+        onDictationConnection: (opened) => {
+          connection = opened;
+        },
+        onLevel: vi.fn(),
+        onLive: vi.fn(),
+        onState: vi.fn(),
+        prefix,
+        present: vi.fn(),
+        queryClient,
+        runtime: {
+          client: {},
+          composition: { kind: "plain" },
+        } as unknown as TeamHubRuntime,
+        setController: vi.fn(),
+        soundOff: () => false,
+        startedAt: "2026-12-02T10:00:00Z",
+        target,
+      });
+      await vi.waitFor(() => expect(connection).toBeDefined());
+      const append = (ids: string[]) =>
+        queryClient.setQueryData(
+          roomMessagesQueryKey(target.tenantId, target.roomId),
+          {
+            pageParams: [undefined],
+            pages: [
+              {
+                items: ids.map((id, index) => ({
+                  id,
+                  author: { kind: "agent", id: "agent-" + id },
+                  raw_message: id,
+                  created_at: `2026-12-02T10:00:0${index + 1}Z`,
+                })),
+              },
+            ],
+          },
+        );
+      append(["first", "second"]);
+      await vi.waitFor(() =>
+        expect(dictation.speakReply).toHaveBeenCalledOnce(),
+      );
+      if (action === "soundOff") {
+        connection?.setSoundOff?.(true);
+        connection?.setSoundOff?.(false);
+      } else connection?.cancelReplySpeech?.("user_turn");
+      finishFirst();
+      append(["first", "second", "next"]);
+      await vi.waitFor(() =>
+        expect(
+          dictation.speakReply.mock.calls.map(([reply]) => reply.messageId),
+        ).toEqual(["first", "next"]),
+      );
+      stop();
+    },
+  );
 
   it("exposes replySoundOff in non-Live Voice Mode and forwards setSoundOff without muting the microphone", async () => {
     let session: VoiceModeSession | undefined;

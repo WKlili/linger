@@ -21,7 +21,10 @@ import {
   closeRecordingWindow,
   isRecordingWindowOpen,
 } from "@/features/rooms/voice-control/recording-window-store";
-import type { VoiceLiveLine } from "./live/voice-live-arbiter";
+import type {
+  VoiceLiveLine,
+  VoiceLiveToolActivity,
+} from "./live/voice-live-arbiter";
 import type { VoiceModeState } from "./voice-mode-controller";
 import type { VoiceModePresentation } from "./voice-mode-presentation";
 import type { VoiceTurnPrefix } from "./voice-mode-room-sender";
@@ -69,6 +72,12 @@ export interface VoiceModeLivePresentation {
   soundOff: boolean;
   /** True while the live model is preparing a reply to the latest user turn. */
   thinking?: boolean;
+  /** Authoritative TeamHub VoiceSession ID once the Live channel opened. */
+  voiceSessionId?: string;
+  /** User turn awaiting its first reply, even before any tool starts. */
+  activeTurnId?: string;
+  /** Sanitized direct Voice Live tool operations observed in this call. */
+  toolActivities?: readonly VoiceLiveToolActivity[];
   /** This call's exchanges in the order they were said. */
   transcript: readonly VoiceLiveLine[];
   /**

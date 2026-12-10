@@ -84,6 +84,12 @@ components:
         reply_to_message_id:
           $ref: "./common.yaml#/components/schemas/Id"
           description: Formal Message in this Room that this Message directly answers.
+        local_run_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+          description: Local Agent Run that produced this Message, when persisted under a Run claim.
+        voice_live:
+          $ref: "#/components/schemas/MessageVoiceLiveMeta"
+          description: Voice Live turn provenance when this Message is a Live-owned Human turn or Live spoken reply.
         thread:
           $ref: "#/components/schemas/MessageThreadSummary"
           description: Shared Thread rooted at this parent-timeline Message. Omitted until the Thread room exists.
@@ -97,6 +103,37 @@ components:
             $ref: "#/components/schemas/MessageReaction"
         created_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
+    MessageVoiceLiveMeta:
+      type: object
+      additionalProperties: false
+      required: [voice_session_id, turn_id, role]
+      description: Voice Live session and turn provenance attached to a persisted Room Message. Only the owner can open turn activity.
+      properties:
+        owner_actor_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        voice_session_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        turn_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+        role:
+          type: string
+          enum: [human, reply]
+          x-enum-varnames:
+            [MessageVoiceLiveRoleHuman, MessageVoiceLiveRoleReply]
+        human_message_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        update:
+          $ref: "./voice-media.yaml#/components/schemas/VoiceLiveSpokenUpdate"
+        interrupted:
+          type: boolean
+        played_ms:
+          type: integer
+          minimum: 0
+        tool_call_count:
+          type: integer
+          minimum: 0
     MessageNotice:
       description: >-
         Structured Room notice. Actor display names are snapshots taken when the notice was written; raw_message carries

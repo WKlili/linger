@@ -51,6 +51,8 @@ export function openPanelTab(
     activityRunStatusId?: string;
     activityRunId?: string;
     activityRoomId?: string;
+    voiceSessionId?: string;
+    voiceTurnId?: string;
     taskId?: string;
     actorId?: string;
     anchorMessageId?: string;
@@ -92,6 +94,14 @@ export function openPanelTab(
         ? (input.activityRunStatusId ??
           (preserveActivity ? existing.activityRunStatusId : undefined))
         : undefined,
+      voiceSessionId: storesActivity
+        ? (input.voiceSessionId ??
+          (preserveActivity ? existing.voiceSessionId : undefined))
+        : undefined,
+      voiceTurnId: storesActivity
+        ? (input.voiceTurnId ??
+          (preserveActivity ? existing.voiceTurnId : undefined))
+        : undefined,
       actorId: ownedByAgent ? input.actorId : undefined,
       taskId: input.kind === "taskActivity" ? input.taskId : undefined,
       anchorMessageId: storesActivity
@@ -119,6 +129,8 @@ export function openPanelTab(
       activityRunStatusId: storesActivity
         ? input.activityRunStatusId
         : undefined,
+      voiceSessionId: storesActivity ? input.voiceSessionId : undefined,
+      voiceTurnId: storesActivity ? input.voiceTurnId : undefined,
       actorId: ownedByAgent ? input.actorId : undefined,
       taskId: input.kind === "taskActivity" ? input.taskId : undefined,
       anchorMessageId:
@@ -232,6 +244,8 @@ export function restoreClosedPanelTab(scope: PanelTabScope) {
     activityRunStatusId: tab.activityRunStatusId,
     activityRunId: tab.activityRunId,
     activityRoomId: tab.activityRoomId,
+    voiceSessionId: tab.voiceSessionId,
+    voiceTurnId: tab.voiceTurnId,
     actorId: tab.actorId,
     anchorMessageId: tab.anchorMessageId,
     documentId: tab.documentId,

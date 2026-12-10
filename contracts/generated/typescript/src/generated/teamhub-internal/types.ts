@@ -1769,13 +1769,15 @@ export interface components {
       voice_session_id: components["schemas"]["VoiceId"];
       turn_id: components["schemas"]["VoiceId"];
       text: string;
+      update?: components["schemas"]["VoiceLiveSpokenUpdate"];
       interrupted?: boolean;
+      played_ms?: number;
     };
     VoiceLiveReplyReceipt: {
       event_id: components["schemas"]["VoiceId"];
       message_id?: components["schemas"]["VoiceId"];
       /** @enum {string} */
-      status: "accepted" | "replayed";
+      status: "accepted" | "replayed" | "pending";
     };
     VoiceLiveToolCall: {
       voice_session_id: components["schemas"]["VoiceId"];
@@ -1800,6 +1802,7 @@ export interface components {
     VoiceLiveTask: {
       /** @description The short handle the live model uses, such as t1. */
       task_id: string;
+      work_item_id?: components["schemas"]["VoiceId"];
       /** @description Whether this call started the task. Tasks from earlier calls are background, not news, even after Voice Runtime restarts mid-call. */
       started_in_this_call: boolean;
       goal: string;
@@ -1844,7 +1847,7 @@ export interface components {
       /** @description Events from the user's connected apps that proactive reminders judged worth telling now and that wait for this call to end; the live voice tells them during the call. */
       alerts?: components["schemas"]["VoiceLiveAlert"][];
     };
-    /** @description Reliable LiveKit data packet on topic linger.voice.live sent by Voice Runtime to the VoiceSession publisher. user_partial and user_turn carry the Human's transcript; reply_delta and reply_done carry the live reply text for subtitles; reply_done also means the turn's whole reply, including its tool rounds, has finished, so the browser saves the turn after it; reply_interrupted stops playback of that turn; tool_request asks the browser to read or operate the page it shows, or to end Voice Mode; speech_started opens the bubble of a background update the runtime started saying, identified by speech_id, whose reply_delta/reply_done carry its actual spoken words without touching the turn's own reply. playout_done says the turn's reply audio has finished playing on the reply track. session_failure asks the browser to fall back to dictation. */
+    /** @description Reliable LiveKit data packet on topic linger.voice.live sent by Voice Runtime to the VoiceSession publisher. user_partial and user_turn carry the Human's transcript; reply_delta and reply_done carry the live reply text for subtitles; reply_done also means the turn's whole reply, including its tool rounds, has finished, so the browser saves the turn after it; reply_interrupted stops playback of that turn; tool_request asks the browser to read or operate the page it shows, or to end Voice Mode; tool_started and tool_finished report sanitized live tool progress for backend and page tools; reply_saved and reply_save_failed report TeamHub persistence receipts for spoken replies; speech_started opens the bubble of a background update the runtime started saying, identified by speech_id, whose reply_delta/reply_done carry its actual spoken words without touching the turn's own reply. playout_done says the turn's reply audio has finished playing on the reply track. session_failure asks the browser to fall back to dictation. */
     VoiceLiveRuntimeEvent: {
       /** @enum {string} */
       type:
@@ -1853,18 +1856,38 @@ export interface components {
         | "reply_delta"
         | "reply_done"
         | "reply_interrupted"
+        | "reply_saved"
+        | "reply_save_failed"
         | "tool_request"
+        | "tool_started"
+        | "tool_finished"
         | "speech_started"
         | "playout_done"
         | "session_failure";
       turn_id?: components["schemas"]["Id"];
+      event_id?: string;
+      message_id?: components["schemas"]["Id"];
+      /** @enum {string} */
+      save_status?: "accepted" | "replayed" | "pending";
       /** @description Identifies one background update the runtime said, for its own subtitle bubble. */
       speech_id?: string;
       call_id?: string;
       /** @enum {string} */
       tool?: "read_page" | "page_action" | "end_voice_mode";
+      tool_name?: string;
+      /** @enum {string} */
+      tool_status?: "running" | "completed" | "failed" | "unknown";
+      summary?: string;
       text?: string;
       interrupted?: boolean;
+      played_ms?: number;
+      /** @enum {string} */
+      source_kind?: "task" | "handoff" | "alert";
+      task_id?: components["schemas"]["Id"];
+      source_room_id?: components["schemas"]["Id"];
+      source_message_id?: components["schemas"]["Id"];
+      source_label?: string;
+      sources?: components["schemas"]["VoiceLiveUpdateSource"][];
       code?: string;
     };
     /** @description Reliable LiveKit data packet on topic linger.voice.live sent by the VoiceSession publisher to Voice Runtime. tool_result answers one tool_request; context silently tells the live model where the Human is, such as the page they opened; audio_stats reports how the browser received the reply audio and sent the microphone since its previous report, only for Voice Runtime to log. These packets only steer the conversation and never authorize writes. */
@@ -4320,6 +4343,19 @@ export interface components {
       agent_id: string;
       context: components["schemas"]["McpContextReference"];
       document_comment_runtime?: components["schemas"]["McpDocumentCommentRuntimeProjection"];
+    };
+    /** @description A spoken update source. For tasks, task_id identifies the Work Item in the Room. */
+    VoiceLiveUpdateSource: {
+      /** @enum {string} */
+      source_kind: "task" | "handoff" | "alert";
+      task_id?: components["schemas"]["Id"];
+      source_room_id?: components["schemas"]["Id"];
+      source_message_id?: components["schemas"]["Id"];
+      source_label?: string;
+    };
+    VoiceLiveSpokenUpdate: {
+      speech_id: string;
+      sources: components["schemas"]["VoiceLiveUpdateSource"][];
     };
     /**
      * @description Network IM channel provider identifier.

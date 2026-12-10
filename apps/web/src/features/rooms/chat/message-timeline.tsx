@@ -11,6 +11,7 @@ import {
   timeStartsConversation,
 } from "./message-grouping";
 import { Icon } from "@/components/ui/icon";
+import { canViewVoiceLiveActivity } from "../voice-live-activity";
 import { useRoomRenderTiming } from "../room-render-timing";
 import {
   activityStatusLine,
@@ -80,9 +81,14 @@ import {
   type AgentStatusLineShown,
 } from "./agent-status-line";
 import {
+  voiceLiveLineSource,
+  voiceLiveSourceLinks,
+} from "./voice-mode/live/voice-live-source";
+import {
   buildVoiceLiveTimelineEntries,
   VoiceLiveDraftRow,
   VoiceLiveReplyRow,
+  VoiceLiveSourceLinks,
   type VoiceLiveDraft,
   type VoiceLiveReply,
 } from "./voice-mode/voice-live-draft";
@@ -91,6 +97,7 @@ import type { RoomCardDecision } from "../cards/room-message-card-contract";
 import { displayAgentOpeningGreeting } from "../cards/agent-opening";
 import type { DocumentCardMetadata } from "../files/document-card-metadata";
 import { ActorAvatar } from "../members/actor-avatar";
+import { formatVoiceLiveToolName } from "./voice-mode/live/voice-live-tool-name";
 import { isRunWorking } from "@/features/teamhub/run-status";
 import {
   MessageRow,
@@ -171,6 +178,14 @@ interface MessageTimelineProps {
     runStatusId?: string,
     runId?: string,
   ) => void;
+  onOpenMessageActivity?: (actorId: string, messageId: string) => void;
+  onOpenVoiceActivity?: (
+    actorId: string,
+    voiceSessionId: string,
+    voiceTurnId: string,
+  ) => void;
+  onOpenLinkedMessage?: (messageId: string) => void;
+  onOpenLinkedTask?: (taskId: string) => void;
   onOpenDirectChat?: (actorId: string) => void;
   onOpenUrl?: (url: string) => void;
   onMentionAuthor?: (actor: TeamHubActorRef) => void;
@@ -227,6 +242,10 @@ export function MessageTimeline({
   onOpenThread,
   onOpenProfile,
   onOpenAgentActivity,
+  onOpenMessageActivity,
+  onOpenVoiceActivity,
+  onOpenLinkedMessage,
+  onOpenLinkedTask,
   onOpenDirectChat,
   onOpenUrl,
   onMentionAuthor,
@@ -334,6 +353,7 @@ export function MessageTimeline({
   const hasReplyAction = Boolean(onReply);
   const avatarContext = useMemo(
     () => ({
+      currentActorId,
       statuses: new Map(
         runtimeStatusViews.flatMap((row) =>
           isLiveAgentRunStatus(row)
@@ -342,7 +362,38 @@ export function MessageTimeline({
         ),
       ),
       onOpenProfile,
-      onOpenActivityLog: (actorId: string) => {
+      onOpenActivityLog: (actorId: string, message?: TeamHubMessage) => {
+        if (message?.voice_live) {
+          if (canViewVoiceLiveActivity(message.voice_live, currentActorId)) {
+            onOpenVoiceActivity?.(
+              actorId,
+              message.voice_live.voice_session_id,
+              message.voice_live.turn_id,
+            );
+          }
+          return;
+        }
+        if (message?.local_run_id) {
+          const matchedRun = runStatuses.find(
+            (item) => item.run_id === message.local_run_id,
+          );
+          if (matchedRun) {
+            onOpenAgentActivity?.(actorId, matchedRun.id, matchedRun.run_id);
+          } else if (onOpenMessageActivity) {
+            onOpenMessageActivity(actorId, message.id);
+          } else {
+            onOpenAgentActivity?.(
+              actorId,
+              message.local_run_id,
+              message.local_run_id,
+            );
+          }
+          return;
+        }
+        if (message && onOpenMessageActivity) {
+          onOpenMessageActivity(actorId, message.id);
+          return;
+        }
         const active = runtimeStatusViews.find(
           (row) =>
             row.runStatus.agent.id === actorId && isLiveAgentRunStatus(row),
@@ -354,7 +405,20 @@ export function MessageTimeline({
         );
       },
     }),
-    [onOpenProfile, onOpenAgentActivity, runtimeStatusViews, t],
+    [
+      currentActorId,
+      onOpenProfile,
+      onOpenAgentActivity,
+      onOpenMessageActivity,
+      onOpenVoiceActivity,
+      runStatuses,
+      runtimeStatusViews,
+      t,
+    ],
+  );
+  const messageIds = useMemo(
+    () => new Set(candidateMessages.map((message) => message.id)),
+    [candidateMessages],
   );
   const renderMessage = (message: TeamHubMessage, index: number) => {
     const previous = candidateMessages[index - 1];
@@ -376,6 +440,8 @@ export function MessageTimeline({
           showAuthor={
             startsConversation ||
             previous?.author.id !== message.author.id ||
+            message.voice_live?.role === "reply" ||
+            previous?.voice_live?.role === "reply" ||
             isRoomNotice(previous)
           }
           actorDisplayNames={actorDisplayNames}
@@ -384,6 +450,18 @@ export function MessageTimeline({
           documentMetadata={documentMetadata}
           loadingDocumentIds={loadingDocumentIds}
           message={message}
+          voiceSourceLinks={
+            message.voice_live?.update ? (
+              <VoiceLiveSourceLinks
+                links={voiceLiveSourceLinks(
+                  message.voice_live.update.sources.map(voiceLiveLineSource),
+                  messageIds,
+                )}
+                onOpenLinkedMessage={onOpenLinkedMessage}
+                onOpenLinkedTask={onOpenLinkedTask}
+              />
+            ) : undefined
+          }
           openingGreeting={displayAgentOpeningGreeting(
             message,
             candidateMessages[index + 1],
@@ -519,6 +597,7 @@ export function MessageTimeline({
               return voiceLiveEntries.map((entry) => {
                 if (entry.kind === "reply") {
                   const startsGroup =
+                    Boolean(entry.reply.voiceSessionId) ||
                     previousAuthorId !== entry.reply.actor.id ||
                     previousIsNotice;
                   previousAuthorId = entry.reply.actor.id;
@@ -527,6 +606,9 @@ export function MessageTimeline({
                     <VoiceLiveReplyRow
                       hasReply={hasReplyAction}
                       key={entry.key}
+                      onOpenLinkedMessage={onOpenLinkedMessage}
+                      onOpenLinkedTask={onOpenLinkedTask}
+                      onOpenVoiceActivity={onOpenVoiceActivity}
                       reply={entry.reply}
                       startsGroup={startsGroup}
                     />
@@ -1246,11 +1328,29 @@ interface AgentStreamingDockEntry {
     kind: "agent";
   };
   key: string;
-  /** The Run the entry shows; a local typing entry has none. */
+  /** The Run the entry shows; a local typing or Voice Live entry has none. */
   runKey?: string;
   runId?: string;
   runtimeStatus?: AgentRunStatusView;
   waitingForDecision?: boolean;
+  voiceLiveActivity?: AgentStreamingVoiceLiveActivity;
+}
+
+/** An Agent's direct Voice Live turn progress shown independently of Room Runs. */
+export interface AgentStreamingVoiceLiveActivity {
+  agent: {
+    display_name: string;
+    id: string;
+    kind: "agent";
+  };
+  voiceSessionId: string;
+  turnId: string;
+  active: boolean;
+  activeTool?: {
+    callId: string;
+    toolName: string;
+    summary?: string;
+  };
 }
 
 /** An Agent the Dock shows as starting without a Run, such as paced setup. */
@@ -1268,6 +1368,7 @@ export function hasAgentStreamingStatusDockEntries({
   runtimePresentationEventsByRunStatusId = EMPTY_RUNTIME_EVENTS,
   t,
   typingAgent,
+  voiceLiveActivity,
   waitingDecisionSince,
 }: {
   agentRuntimeUpdatedAtByActorId?: Readonly<Record<string, string>>;
@@ -1277,9 +1378,10 @@ export function hasAgentStreamingStatusDockEntries({
   >;
   t: Translate;
   typingAgent?: AgentStreamingTypingAgent;
+  voiceLiveActivity?: AgentStreamingVoiceLiveActivity;
   waitingDecisionSince?: ReadonlyMap<string, string>;
 }): boolean {
-  if (typingAgent) return true;
+  if (typingAgent || voiceLiveActivity?.active) return true;
   return (
     dockRuntimeStatuses(
       runStatuses,
@@ -1423,9 +1525,11 @@ export function AgentStreamingStatusDock({
   cancelRoomRun,
   runStatuses = EMPTY_RUN_STATUSES,
   onViewActivity,
+  onViewVoiceActivity,
   runtimePresentationEventsByRunStatusId = EMPTY_RUNTIME_EVENTS,
   scopeKey = EMPTY_SCOPE_KEY,
   typingAgent,
+  voiceLiveActivity,
   waitingDecisionSince,
 }: {
   /** Timestamp when each Agent's runtime config changed; stale Failed/Stopped dock entries older than this are omitted. */
@@ -1446,6 +1550,15 @@ export function AgentStreamingStatusDock({
     },
     runId?: string,
   ) => void;
+  onViewVoiceActivity?: (
+    voiceSessionId: string,
+    voiceTurnId: string,
+    agent: {
+      display_name: string;
+      id: string;
+      kind: "agent";
+    },
+  ) => void;
   runtimePresentationEventsByRunStatusId?: Readonly<
     Record<string, readonly TeamHubRuntimePresentationEventRecord[]>
   >;
@@ -1453,6 +1566,8 @@ export function AgentStreamingStatusDock({
   scopeKey?: readonly string[];
   /** Shown only while that Agent has no Run status; it offers no Stop. */
   typingAgent?: AgentStreamingTypingAgent;
+  /** Shown alongside any same-Agent Room Run without offering Stop. */
+  voiceLiveActivity?: AgentStreamingVoiceLiveActivity;
   /**
    * For each Agent with a decision card still waiting on the current Human,
    * when its newest one was posted.
@@ -1493,6 +1608,15 @@ export function AgentStreamingStatusDock({
         waitingForDecision,
       }),
     );
+    if (voiceLiveActivity?.active) {
+      // Direct Voice Live activity uses its own key so it cleanly coexists
+      // with any active Room Run for the same Agent and never mounts Stop.
+      next.push({
+        agent: voiceLiveActivity.agent,
+        key: `voice:${voiceLiveActivity.voiceSessionId}:${voiceLiveActivity.turnId}`,
+        voiceLiveActivity,
+      });
+    }
     if (!typingAgent) return next;
     // A new request replaces the Agent's old failure, but never a live Run.
     const existing = next.findIndex((entry) => entry.key === typingAgent.id);
@@ -1503,11 +1627,12 @@ export function AgentStreamingStatusDock({
     if (existing < 0) next.push(typing);
     else if (
       !next[existing]!.waitingForDecision &&
-      !isLiveAgentRunStatus(next[existing]!.runtimeStatus!)
+      next[existing]!.runtimeStatus &&
+      !isLiveAgentRunStatus(next[existing]!.runtimeStatus)
     )
       next[existing] = typing;
     return next;
-  }, [runtimeStatuses, typingAgent]);
+  }, [runtimeStatuses, typingAgent, voiceLiveActivity]);
   const workingEntries = entries.filter(
     (entry) =>
       !entry.waitingForDecision &&
@@ -1530,6 +1655,7 @@ export function AgentStreamingStatusDock({
       cancelRoomRun={cancelRoomRun}
       entries={entries}
       onViewActivity={onViewActivity}
+      onViewVoiceActivity={onViewVoiceActivity}
       scopeKey={scopeKey}
       t={t}
     />
@@ -1540,6 +1666,7 @@ function AgentStreamingStatusDockBody({
   cancelRoomRun,
   entries,
   onViewActivity,
+  onViewVoiceActivity,
   scopeKey,
   t,
 }: {
@@ -1556,6 +1683,15 @@ function AgentStreamingStatusDockBody({
       kind: "agent";
     },
     runId?: string,
+  ) => void;
+  onViewVoiceActivity?: (
+    voiceSessionId: string,
+    voiceTurnId: string,
+    agent: {
+      display_name: string;
+      id: string;
+      kind: "agent";
+    },
   ) => void;
   scopeKey: readonly string[];
   t: Translate;
@@ -1591,10 +1727,17 @@ function AgentStreamingStatusDockBody({
   );
   const shownActivity = shownEntry?.runtimeStatus
     ? {
+        kind: "run" as const,
         runStatusId: shownEntry.runtimeStatus.runStatus.id,
         runId: shownEntry.runtimeStatus.runStatus.run_id,
       }
-    : undefined;
+    : shownEntry?.voiceLiveActivity && onViewVoiceActivity
+      ? {
+          kind: "voice" as const,
+          voiceSessionId: shownEntry.voiceLiveActivity.voiceSessionId,
+          turnId: shownEntry.voiceLiveActivity.turnId,
+        }
+      : undefined;
 
   return (
     // Sits directly above the composer in document flow so it never paints a
@@ -1618,6 +1761,14 @@ function AgentStreamingStatusDockBody({
           onClick={() => {
             // The status line opens the shown Agent's Activity panel.
             if (!shownActivity || !shownEntry) return;
+            if (shownActivity.kind === "voice") {
+              onViewVoiceActivity?.(
+                shownActivity.voiceSessionId,
+                shownActivity.turnId,
+                shownEntry.agent,
+              );
+              return;
+            }
             if (shownActivity.runId)
               onViewActivity?.(
                 shownActivity.runStatusId,
@@ -1645,7 +1796,7 @@ function AgentStreamingStatusDockBody({
               const entry = entries.find((item) => item.key === shown.id);
               return (
                 <ActorAvatar
-                  actorId={shown.id}
+                  actorId={entry?.agent.id ?? shown.id}
                   kind="agent"
                   name={entry?.agent.display_name ?? ""}
                   size="xxs"
@@ -1840,6 +1991,19 @@ function dockEntryLine(
   entry: AgentStreamingDockEntry,
   t: Translate,
 ): AgentStatusLineContent {
+  if (entry.voiceLiveActivity) {
+    const activeTool = entry.voiceLiveActivity.activeTool;
+    if (activeTool) {
+      return {
+        tone: "live",
+        text:
+          activeTool.summary && activeTool.summary !== activeTool.toolName
+            ? activeTool.summary
+            : formatVoiceLiveToolName(activeTool.toolName, t),
+      };
+    }
+    return { tone: "wait" };
+  }
   if (entry.waitingForDecision) {
     return { tone: "waiting", text: t(m.waitingForDecision) };
   }

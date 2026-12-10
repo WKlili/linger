@@ -59,6 +59,12 @@ FROM voice_sessions voice
 WHERE voice.id=$6::text AND voice.purpose='chat_live'
  AND voice.status IN ('provisioning','connected','reconnecting')
  AND voice.live_lease_until>clock_timestamp()
+ AND NOT EXISTS (
+   SELECT 1 FROM voice_live_turns turn
+   WHERE turn.voice_session_id=voice.id
+     AND turn.turn_id=$2::text
+     AND turn.ownership='room_fallback'
+ )
 ON CONFLICT DO NOTHING
 `
 
@@ -72,6 +78,7 @@ type ClaimVoiceLiveToolCallParams struct {
 }
 
 // Admission commits before external effects. Retries never execute a sent call twice.
+// A turn already handed back to ordinary Room routing ('room_fallback') cannot admit Live tools.
 func (q *Queries) ClaimVoiceLiveToolCall(ctx context.Context, arg ClaimVoiceLiveToolCallParams) (int64, error) {
 	result, err := q.db.Exec(ctx, claimVoiceLiveToolCall,
 		arg.CallID,
@@ -151,15 +158,18 @@ func (q *Queries) CountVoiceLiveTurnToolCalls(ctx context.Context, arg CountVoic
 }
 
 const createVoiceLiveReply = `-- name: CreateVoiceLiveReply :exec
-INSERT INTO voice_live_replies(voice_session_id,event_id,turn_id,message_id)
-VALUES ($1::text,$2::text,$3::text,$4::text)
+INSERT INTO voice_live_replies(voice_session_id,event_id,turn_id,message_id,interrupted,played_ms,spoken_update)
+VALUES ($1::text,$2::text,$3::text,$4::text,$5::boolean,$6::integer,$7::jsonb)
 `
 
 type CreateVoiceLiveReplyParams struct {
-	VoiceSessionID string `json:"voice_session_id"`
-	EventID        string `json:"event_id"`
-	TurnID         string `json:"turn_id"`
-	MessageID      string `json:"message_id"`
+	VoiceSessionID string      `json:"voice_session_id"`
+	EventID        string      `json:"event_id"`
+	TurnID         string      `json:"turn_id"`
+	MessageID      string      `json:"message_id"`
+	Interrupted    bool        `json:"interrupted"`
+	PlayedMs       pgtype.Int4 `json:"played_ms"`
+	SpokenUpdate   []byte      `json:"spoken_update"`
 }
 
 func (q *Queries) CreateVoiceLiveReply(ctx context.Context, arg CreateVoiceLiveReplyParams) error {
@@ -168,6 +178,9 @@ func (q *Queries) CreateVoiceLiveReply(ctx context.Context, arg CreateVoiceLiveR
 		arg.EventID,
 		arg.TurnID,
 		arg.MessageID,
+		arg.Interrupted,
+		arg.PlayedMs,
+		arg.SpokenUpdate,
 	)
 	return err
 }
@@ -191,8 +204,8 @@ func (q *Queries) CreateVoiceLiveReportDelivery(ctx context.Context, arg CreateV
 }
 
 const createVoiceLiveTurn = `-- name: CreateVoiceLiveTurn :execrows
-INSERT INTO voice_live_turns(voice_session_id,turn_id,human_message_id)
-VALUES ($1::text,$2::text,$3::text)
+INSERT INTO voice_live_turns(voice_session_id,turn_id,human_message_id,ownership)
+VALUES ($1::text,$2::text,$3::text,$4::text)
 ON CONFLICT DO NOTHING
 `
 
@@ -200,14 +213,50 @@ type CreateVoiceLiveTurnParams struct {
 	VoiceSessionID string `json:"voice_session_id"`
 	TurnID         string `json:"turn_id"`
 	HumanMessageID string `json:"human_message_id"`
+	Ownership      string `json:"ownership"`
 }
 
 func (q *Queries) CreateVoiceLiveTurn(ctx context.Context, arg CreateVoiceLiveTurnParams) (int64, error) {
-	result, err := q.db.Exec(ctx, createVoiceLiveTurn, arg.VoiceSessionID, arg.TurnID, arg.HumanMessageID)
+	result, err := q.db.Exec(ctx, createVoiceLiveTurn,
+		arg.VoiceSessionID,
+		arg.TurnID,
+		arg.HumanMessageID,
+		arg.Ownership,
+	)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteVoiceLivePendingRepliesForTurn = `-- name: DeleteVoiceLivePendingRepliesForTurn :exec
+DELETE FROM voice_live_pending_replies
+WHERE voice_session_id=$1::text AND turn_id=$2::text
+`
+
+type DeleteVoiceLivePendingRepliesForTurnParams struct {
+	VoiceSessionID string `json:"voice_session_id"`
+	TurnID         string `json:"turn_id"`
+}
+
+func (q *Queries) DeleteVoiceLivePendingRepliesForTurn(ctx context.Context, arg DeleteVoiceLivePendingRepliesForTurnParams) error {
+	_, err := q.db.Exec(ctx, deleteVoiceLivePendingRepliesForTurn, arg.VoiceSessionID, arg.TurnID)
+	return err
+}
+
+const deleteVoiceLivePendingReply = `-- name: DeleteVoiceLivePendingReply :exec
+DELETE FROM voice_live_pending_replies
+WHERE voice_session_id=$1::text AND event_id=$2::text
+`
+
+type DeleteVoiceLivePendingReplyParams struct {
+	VoiceSessionID string `json:"voice_session_id"`
+	EventID        string `json:"event_id"`
+}
+
+func (q *Queries) DeleteVoiceLivePendingReply(ctx context.Context, arg DeleteVoiceLivePendingReplyParams) error {
+	_, err := q.db.Exec(ctx, deleteVoiceLivePendingReply, arg.VoiceSessionID, arg.EventID)
+	return err
 }
 
 const findVoiceLiveRoomsForAccount = `-- name: FindVoiceLiveRoomsForAccount :many
@@ -561,27 +610,180 @@ func (q *Queries) GetVoiceLiveRoomLabel(ctx context.Context, roomID string) (str
 	return label, err
 }
 
+const getVoiceLiveSessionForActivity = `-- name: GetVoiceLiveSessionForActivity :one
+SELECT voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id
+FROM voice_sessions voice
+JOIN rooms room ON room.id=voice.room_id AND room.deleted_at IS NULL
+JOIN actors caller
+  ON caller.tenant_id=room.tenant_id
+ AND caller.account_id=$1::text
+ AND caller.kind='human'
+ AND caller.id=voice.created_by_actor_id
+JOIN active_room_members membership
+  ON membership.room_id=collaboration_membership_room_id(room.id)
+ AND membership.actor_id=caller.id
+WHERE voice.id=$2::text
+  AND voice.room_id=$3::text
+  AND voice.purpose='chat_live'
+`
+
+type GetVoiceLiveSessionForActivityParams struct {
+	AccountID      string `json:"account_id"`
+	VoiceSessionID string `json:"voice_session_id"`
+	RoomID         string `json:"room_id"`
+}
+
+type GetVoiceLiveSessionForActivityRow struct {
+	ID               string `json:"id"`
+	TenantID         string `json:"tenant_id"`
+	RoomID           string `json:"room_id"`
+	CreatedByActorID string `json:"created_by_actor_id"`
+}
+
+// Authorizes reading sanitized direct Live tool operations for a turn: the
+// caller must be the Human who owned the VoiceSession and still have Room access.
+func (q *Queries) GetVoiceLiveSessionForActivity(ctx context.Context, arg GetVoiceLiveSessionForActivityParams) (GetVoiceLiveSessionForActivityRow, error) {
+	row := q.db.QueryRow(ctx, getVoiceLiveSessionForActivity, arg.AccountID, arg.VoiceSessionID, arg.RoomID)
+	var i GetVoiceLiveSessionForActivityRow
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.RoomID,
+		&i.CreatedByActorID,
+	)
+	return i, err
+}
+
+const getVoiceLiveSessionForPendingReconcile = `-- name: GetVoiceLiveSessionForPendingReconcile :one
+SELECT voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id, voice.status, voice.provider_room_name, voice.participant_identity, voice.credential_generation, voice.last_failure_code, voice.created_at, voice.updated_at, voice.closed_at, voice.latest_partial_text, voice.latest_partial_start_offset_ms, voice.latest_partial_end_offset_ms, voice.latest_partial_updated_at, voice.last_input_started_ms, voice.last_input_ended_ms, voice.purpose, voice.auth_session_id, voice.live_agent_actor_id, voice.live_lease_until, voice.next_media_epoch, voice.speech_config, voice.client, voice.status_changed_at,actor.account_id
+FROM voice_sessions voice
+JOIN actors actor
+  ON actor.id=voice.created_by_actor_id AND actor.tenant_id=voice.tenant_id AND actor.kind='human'
+JOIN active_room_members member ON member.room_id=voice.room_id AND member.actor_id=actor.id
+JOIN rooms room ON room.id=voice.room_id AND room.deleted_at IS NULL
+WHERE voice.id=$1::text AND voice.purpose='chat_live'
+`
+
+type GetVoiceLiveSessionForPendingReconcileRow struct {
+	ID                         string             `json:"id"`
+	TenantID                   string             `json:"tenant_id"`
+	RoomID                     string             `json:"room_id"`
+	CreatedByActorID           string             `json:"created_by_actor_id"`
+	Status                     string             `json:"status"`
+	ProviderRoomName           string             `json:"provider_room_name"`
+	ParticipantIdentity        string             `json:"participant_identity"`
+	CredentialGeneration       int64              `json:"credential_generation"`
+	LastFailureCode            pgtype.Text        `json:"last_failure_code"`
+	CreatedAt                  pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt                  pgtype.Timestamptz `json:"updated_at"`
+	ClosedAt                   pgtype.Timestamptz `json:"closed_at"`
+	LatestPartialText          pgtype.Text        `json:"latest_partial_text"`
+	LatestPartialStartOffsetMs pgtype.Int8        `json:"latest_partial_start_offset_ms"`
+	LatestPartialEndOffsetMs   pgtype.Int8        `json:"latest_partial_end_offset_ms"`
+	LatestPartialUpdatedAt     pgtype.Timestamptz `json:"latest_partial_updated_at"`
+	LastInputStartedMs         pgtype.Int8        `json:"last_input_started_ms"`
+	LastInputEndedMs           pgtype.Int8        `json:"last_input_ended_ms"`
+	Purpose                    string             `json:"purpose"`
+	AuthSessionID              pgtype.Text        `json:"auth_session_id"`
+	LiveAgentActorID           pgtype.Text        `json:"live_agent_actor_id"`
+	LiveLeaseUntil             pgtype.Timestamptz `json:"live_lease_until"`
+	NextMediaEpoch             int32              `json:"next_media_epoch"`
+	SpeechConfig               []byte             `json:"speech_config"`
+	Client                     string             `json:"client"`
+	StatusChangedAt            pgtype.Timestamptz `json:"status_changed_at"`
+	AccountID                  pgtype.Text        `json:"account_id"`
+}
+
+// Loads the session for reconciling a reply that was already durably persisted
+// in voice_live_pending_replies when its Human turn arrives later (even after
+// the 60s close grace window). Active Room membership is still required.
+func (q *Queries) GetVoiceLiveSessionForPendingReconcile(ctx context.Context, voiceSessionID string) (GetVoiceLiveSessionForPendingReconcileRow, error) {
+	row := q.db.QueryRow(ctx, getVoiceLiveSessionForPendingReconcile, voiceSessionID)
+	var i GetVoiceLiveSessionForPendingReconcileRow
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.RoomID,
+		&i.CreatedByActorID,
+		&i.Status,
+		&i.ProviderRoomName,
+		&i.ParticipantIdentity,
+		&i.CredentialGeneration,
+		&i.LastFailureCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ClosedAt,
+		&i.LatestPartialText,
+		&i.LatestPartialStartOffsetMs,
+		&i.LatestPartialEndOffsetMs,
+		&i.LatestPartialUpdatedAt,
+		&i.LastInputStartedMs,
+		&i.LastInputEndedMs,
+		&i.Purpose,
+		&i.AuthSessionID,
+		&i.LiveAgentActorID,
+		&i.LiveLeaseUntil,
+		&i.NextMediaEpoch,
+		&i.SpeechConfig,
+		&i.Client,
+		&i.StatusChangedAt,
+		&i.AccountID,
+	)
+	return i, err
+}
+
 const getVoiceLiveSessionForTurn = `-- name: GetVoiceLiveSessionForTurn :one
-SELECT voice.id
+SELECT voice.id, voice.status, voice.live_lease_until
 FROM voice_sessions voice
 WHERE voice.id=$1::text
   AND voice.created_by_actor_id=$2::text
   AND voice.room_id=$3::text
   AND voice.purpose='chat_live'
-  AND voice.status IN ('provisioning','connected','reconnecting') AND voice.live_lease_until>clock_timestamp()
+  AND (
+    (voice.status IN ('provisioning','connected','reconnecting') AND voice.live_lease_until>clock_timestamp())
+    OR voice.status='closing'
+    OR (voice.status='closed' AND voice.closed_at > now() - interval '60 seconds')
+    OR EXISTS (
+      SELECT 1 FROM voice_live_tool_calls call
+      WHERE call.voice_session_id=voice.id AND call.turn_id=$4::text
+    )
+    OR EXISTS (
+      SELECT 1 FROM voice_live_pending_replies pending
+      WHERE pending.voice_session_id=voice.id AND pending.turn_id=$4::text
+    )
+    OR EXISTS (
+      SELECT 1 FROM voice_live_replies reply
+      WHERE reply.voice_session_id=voice.id AND reply.turn_id=$4::text
+    )
+  )
 `
 
 type GetVoiceLiveSessionForTurnParams struct {
 	VoiceSessionID string `json:"voice_session_id"`
 	ActorID        string `json:"actor_id"`
 	RoomID         string `json:"room_id"`
+	TurnID         string `json:"turn_id"`
 }
 
-func (q *Queries) GetVoiceLiveSessionForTurn(ctx context.Context, arg GetVoiceLiveSessionForTurnParams) (string, error) {
-	row := q.db.QueryRow(ctx, getVoiceLiveSessionForTurn, arg.VoiceSessionID, arg.ActorID, arg.RoomID)
-	var id string
-	err := row.Scan(&id)
-	return id, err
+type GetVoiceLiveSessionForTurnRow struct {
+	ID             string             `json:"id"`
+	Status         string             `json:"status"`
+	LiveLeaseUntil pgtype.Timestamptz `json:"live_lease_until"`
+}
+
+// Accepts an active chat_live session, a session closing or closed within the
+// post-close grace window, or a closed session that already durably admitted a
+// tool call or pending reply for this turn so delayed Human commits reconcile.
+func (q *Queries) GetVoiceLiveSessionForTurn(ctx context.Context, arg GetVoiceLiveSessionForTurnParams) (GetVoiceLiveSessionForTurnRow, error) {
+	row := q.db.QueryRow(ctx, getVoiceLiveSessionForTurn,
+		arg.VoiceSessionID,
+		arg.ActorID,
+		arg.RoomID,
+		arg.TurnID,
+	)
+	var i GetVoiceLiveSessionForTurnRow
+	err := row.Scan(&i.ID, &i.Status, &i.LiveLeaseUntil)
+	return i, err
 }
 
 const getVoiceLiveSlackUser = `-- name: GetVoiceLiveSlackUser :one
@@ -650,6 +852,51 @@ func (q *Queries) GetVoiceLiveToolCall(ctx context.Context, arg GetVoiceLiveTool
 	return i, err
 }
 
+const getVoiceLiveTurnActivityLinks = `-- name: GetVoiceLiveTurnActivityLinks :one
+SELECT coalesce(turn.human_message_id,'')::text AS human_message_id,
+       coalesce(reply.message_id,'')::text AS reply_message_id,
+       coalesce(reply.interrupted,false)::boolean AS interrupted,
+       reply.played_ms
+FROM (SELECT 1) AS anchor
+LEFT JOIN voice_live_turns turn
+  ON turn.voice_session_id=$1::text
+ AND turn.turn_id=$2::text
+ AND turn.ownership='live'
+LEFT JOIN LATERAL (
+  SELECT r.message_id, r.interrupted, r.played_ms
+  FROM voice_live_replies r
+  WHERE r.voice_session_id=$1::text
+    AND r.turn_id=$2::text
+    AND r.spoken_update IS NULL
+  ORDER BY r.created_at DESC, r.event_id DESC
+  LIMIT 1
+) reply ON true
+`
+
+type GetVoiceLiveTurnActivityLinksParams struct {
+	VoiceSessionID string `json:"voice_session_id"`
+	TurnID         string `json:"turn_id"`
+}
+
+type GetVoiceLiveTurnActivityLinksRow struct {
+	HumanMessageID string      `json:"human_message_id"`
+	ReplyMessageID string      `json:"reply_message_id"`
+	Interrupted    bool        `json:"interrupted"`
+	PlayedMs       pgtype.Int4 `json:"played_ms"`
+}
+
+func (q *Queries) GetVoiceLiveTurnActivityLinks(ctx context.Context, arg GetVoiceLiveTurnActivityLinksParams) (GetVoiceLiveTurnActivityLinksRow, error) {
+	row := q.db.QueryRow(ctx, getVoiceLiveTurnActivityLinks, arg.VoiceSessionID, arg.TurnID)
+	var i GetVoiceLiveTurnActivityLinksRow
+	err := row.Scan(
+		&i.HumanMessageID,
+		&i.ReplyMessageID,
+		&i.Interrupted,
+		&i.PlayedMs,
+	)
+	return i, err
+}
+
 const getVoiceLiveUserMemory = `-- name: GetVoiceLiveUserMemory :one
 SELECT actor.display_name,
   coalesce(memory.markdown,'')::text AS markdown
@@ -681,6 +928,42 @@ func (q *Queries) GetVoiceLiveUserMemory(ctx context.Context, arg GetVoiceLiveUs
 	return i, err
 }
 
+const hasVoiceLiveTurnAdmission = `-- name: HasVoiceLiveTurnAdmission :one
+SELECT (
+  EXISTS (
+    SELECT 1 FROM voice_live_tool_calls call
+    WHERE call.voice_session_id=$1::text
+      AND call.turn_id=$2::text
+      AND call.name<>'complete_page_action'
+      AND call.name<>'ack_room_reports'
+  )
+  OR EXISTS (
+    SELECT 1 FROM voice_live_replies reply
+    WHERE reply.voice_session_id=$1::text
+      AND reply.turn_id=$2::text
+  )
+  OR EXISTS (
+    SELECT 1 FROM voice_live_pending_replies pending
+    WHERE pending.voice_session_id=$1::text
+      AND pending.turn_id=$2::text
+  )
+)::boolean AS admitted
+`
+
+type HasVoiceLiveTurnAdmissionParams struct {
+	VoiceSessionID string `json:"voice_session_id"`
+	TurnID         string `json:"turn_id"`
+}
+
+// Authoritative durable check for whether Live already admitted work or a reply
+// for this turn (used to resolve fallback ownership on exit/dictation fallback).
+func (q *Queries) HasVoiceLiveTurnAdmission(ctx context.Context, arg HasVoiceLiveTurnAdmissionParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasVoiceLiveTurnAdmission, arg.VoiceSessionID, arg.TurnID)
+	var admitted bool
+	err := row.Scan(&admitted)
+	return admitted, err
+}
+
 const isVoiceLiveTaskWorkRoom = `-- name: IsVoiceLiveTaskWorkRoom :one
 SELECT EXISTS(
   SELECT 1 FROM work_item_room_links
@@ -695,6 +978,157 @@ func (q *Queries) IsVoiceLiveTaskWorkRoom(ctx context.Context, roomID string) (b
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const listMessageVoiceLiveMeta = `-- name: ListMessageVoiceLiveMeta :many
+SELECT turn.human_message_id AS message_id,
+       turn.voice_session_id,
+       turn.turn_id,
+       voice.created_by_actor_id AS owner_actor_id,
+       'human'::text AS role,
+       turn.human_message_id,
+       false::boolean AS interrupted,
+       NULL::integer AS played_ms,
+       NULL::jsonb AS spoken_update,
+       (SELECT count(*)::integer FROM voice_live_tool_calls call
+        WHERE call.voice_session_id=turn.voice_session_id
+          AND call.turn_id=turn.turn_id
+          AND call.name<>'complete_page_action'
+          AND call.name<>'ack_room_reports') AS tool_call_count
+FROM voice_live_turns turn
+JOIN voice_sessions voice ON voice.id=turn.voice_session_id
+WHERE turn.human_message_id=ANY($1::text[])
+  AND turn.ownership='live'
+UNION ALL
+SELECT reply.message_id,
+       reply.voice_session_id,
+       reply.turn_id,
+       voice.created_by_actor_id AS owner_actor_id,
+       'reply'::text AS role,
+       turn.human_message_id,
+       reply.interrupted,
+       reply.played_ms,
+       reply.spoken_update,
+       (SELECT count(*)::integer FROM voice_live_tool_calls call
+        WHERE call.voice_session_id=reply.voice_session_id
+          AND call.turn_id=reply.turn_id
+          AND call.name<>'complete_page_action'
+          AND call.name<>'ack_room_reports') AS tool_call_count
+FROM voice_live_replies reply
+JOIN voice_live_turns turn
+  ON turn.voice_session_id=reply.voice_session_id AND turn.turn_id=reply.turn_id
+JOIN voice_sessions voice ON voice.id=reply.voice_session_id
+WHERE reply.message_id=ANY($1::text[])
+`
+
+type ListMessageVoiceLiveMetaRow struct {
+	MessageID      string      `json:"message_id"`
+	VoiceSessionID string      `json:"voice_session_id"`
+	TurnID         string      `json:"turn_id"`
+	OwnerActorID   string      `json:"owner_actor_id"`
+	Role           string      `json:"role"`
+	HumanMessageID string      `json:"human_message_id"`
+	Interrupted    bool        `json:"interrupted"`
+	PlayedMs       pgtype.Int4 `json:"played_ms"`
+	SpokenUpdate   []byte      `json:"spoken_update"`
+	ToolCallCount  int32       `json:"tool_call_count"`
+}
+
+func (q *Queries) ListMessageVoiceLiveMeta(ctx context.Context, messageIds []string) ([]ListMessageVoiceLiveMetaRow, error) {
+	rows, err := q.db.Query(ctx, listMessageVoiceLiveMeta, messageIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMessageVoiceLiveMetaRow{}
+	for rows.Next() {
+		var i ListMessageVoiceLiveMetaRow
+		if err := rows.Scan(
+			&i.MessageID,
+			&i.VoiceSessionID,
+			&i.TurnID,
+			&i.OwnerActorID,
+			&i.Role,
+			&i.HumanMessageID,
+			&i.Interrupted,
+			&i.PlayedMs,
+			&i.SpokenUpdate,
+			&i.ToolCallCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunningMetaRunsForLiveTakeover = `-- name: ListRunningMetaRunsForLiveTakeover :many
+SELECT run.run_id, registration.agent_management_id, context.room_id
+FROM agent_local_runs run
+JOIN agent_execution_contexts context ON context.context_key=run.context_key
+JOIN agent_registrations registration
+  ON registration.actor_id=context.agent_actor_id
+ AND registration.tenant_id=context.tenant_id
+ AND registration.status='active'
+WHERE context.tenant_id=$1::text
+  AND context.agent_actor_id=$2::text
+  AND (
+    context.room_id=$3::text
+    OR (
+      $4::text<>''
+      AND EXISTS (
+        SELECT 1 FROM voice_live_tasks task
+        WHERE task.room_id=$3::text
+          AND task.owner_actor_id=$4::text
+          AND task.home_room_id=context.room_id
+      )
+    )
+  )
+  AND context.context_kind='meta'
+  AND run.status='running'
+  AND run.cancellation_requested
+ORDER BY run.created_at, run.run_id
+`
+
+type ListRunningMetaRunsForLiveTakeoverParams struct {
+	TenantID     string `json:"tenant_id"`
+	AgentActorID string `json:"agent_actor_id"`
+	RoomID       string `json:"room_id"`
+	OwnerActorID string `json:"owner_actor_id"`
+}
+
+type ListRunningMetaRunsForLiveTakeoverRow struct {
+	RunID             string      `json:"run_id"`
+	AgentManagementID pgtype.Text `json:"agent_management_id"`
+	RoomID            pgtype.Text `json:"room_id"`
+}
+
+func (q *Queries) ListRunningMetaRunsForLiveTakeover(ctx context.Context, arg ListRunningMetaRunsForLiveTakeoverParams) ([]ListRunningMetaRunsForLiveTakeoverRow, error) {
+	rows, err := q.db.Query(ctx, listRunningMetaRunsForLiveTakeover,
+		arg.TenantID,
+		arg.AgentActorID,
+		arg.RoomID,
+		arg.OwnerActorID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRunningMetaRunsForLiveTakeoverRow{}
+	for rows.Next() {
+		var i ListRunningMetaRunsForLiveTakeoverRow
+		if err := rows.Scan(&i.RunID, &i.AgentManagementID, &i.RoomID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listVoiceLiveDocumentImages = `-- name: ListVoiceLiveDocumentImages :many
@@ -927,6 +1361,59 @@ func (q *Queries) ListVoiceLiveKnownAddresses(ctx context.Context, arg ListVoice
 	for rows.Next() {
 		var i ListVoiceLiveKnownAddressesRow
 		if err := rows.Scan(&i.Kind, &i.Text); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVoiceLivePendingRepliesForTurn = `-- name: ListVoiceLivePendingRepliesForTurn :many
+SELECT voice_session_id,event_id,turn_id,text,interrupted,played_ms,spoken_update,created_at
+FROM voice_live_pending_replies
+WHERE voice_session_id=$1::text AND turn_id=$2::text
+ORDER BY created_at, event_id
+FOR UPDATE
+`
+
+type ListVoiceLivePendingRepliesForTurnParams struct {
+	VoiceSessionID string `json:"voice_session_id"`
+	TurnID         string `json:"turn_id"`
+}
+
+type ListVoiceLivePendingRepliesForTurnRow struct {
+	VoiceSessionID string             `json:"voice_session_id"`
+	EventID        string             `json:"event_id"`
+	TurnID         string             `json:"turn_id"`
+	Text           string             `json:"text"`
+	Interrupted    bool               `json:"interrupted"`
+	PlayedMs       pgtype.Int4        `json:"played_ms"`
+	SpokenUpdate   []byte             `json:"spoken_update"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
+func (q *Queries) ListVoiceLivePendingRepliesForTurn(ctx context.Context, arg ListVoiceLivePendingRepliesForTurnParams) ([]ListVoiceLivePendingRepliesForTurnRow, error) {
+	rows, err := q.db.Query(ctx, listVoiceLivePendingRepliesForTurn, arg.VoiceSessionID, arg.TurnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListVoiceLivePendingRepliesForTurnRow{}
+	for rows.Next() {
+		var i ListVoiceLivePendingRepliesForTurnRow
+		if err := rows.Scan(
+			&i.VoiceSessionID,
+			&i.EventID,
+			&i.TurnID,
+			&i.Text,
+			&i.Interrupted,
+			&i.PlayedMs,
+			&i.SpokenUpdate,
+			&i.CreatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1224,6 +1711,62 @@ func (q *Queries) ListVoiceLiveTodayMessages(ctx context.Context, arg ListVoiceL
 	return items, nil
 }
 
+const listVoiceLiveTurnToolCalls = `-- name: ListVoiceLiveTurnToolCalls :many
+SELECT call_id, turn_id, name, arguments, state, output, created_at
+FROM voice_live_tool_calls
+WHERE voice_session_id=$1::text
+  AND turn_id=$2::text
+  AND name<>'complete_page_action'
+  AND name<>'ack_room_reports'
+  AND ($3::text='' OR call_id=$3::text)
+ORDER BY created_at, call_id
+LIMIT 100
+`
+
+type ListVoiceLiveTurnToolCallsParams struct {
+	VoiceSessionID string `json:"voice_session_id"`
+	TurnID         string `json:"turn_id"`
+	CallID         string `json:"call_id"`
+}
+
+type ListVoiceLiveTurnToolCallsRow struct {
+	CallID    string             `json:"call_id"`
+	TurnID    string             `json:"turn_id"`
+	Name      string             `json:"name"`
+	Arguments string             `json:"arguments"`
+	State     string             `json:"state"`
+	Output    string             `json:"output"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+func (q *Queries) ListVoiceLiveTurnToolCalls(ctx context.Context, arg ListVoiceLiveTurnToolCallsParams) ([]ListVoiceLiveTurnToolCallsRow, error) {
+	rows, err := q.db.Query(ctx, listVoiceLiveTurnToolCalls, arg.VoiceSessionID, arg.TurnID, arg.CallID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListVoiceLiveTurnToolCallsRow{}
+	for rows.Next() {
+		var i ListVoiceLiveTurnToolCallsRow
+		if err := rows.Scan(
+			&i.CallID,
+			&i.TurnID,
+			&i.Name,
+			&i.Arguments,
+			&i.State,
+			&i.Output,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVoiceLiveUncertainOperations = `-- name: ListVoiceLiveUncertainOperations :many
 SELECT call_id,name,arguments,state,created_at FROM voice_live_tool_calls
 WHERE voice_session_id=$1::text AND state<>'completed'
@@ -1266,11 +1809,13 @@ func (q *Queries) ListVoiceLiveUncertainOperations(ctx context.Context, voiceSes
 
 const lockVoiceLiveSessionCurrent = `-- name: LockVoiceLiveSessionCurrent :one
 SELECT (status IN ('provisioning','connected','reconnecting') AND live_lease_until>clock_timestamp())::boolean
-FROM voice_sessions WHERE id=$1::text FOR UPDATE
+FROM voice_sessions WHERE id=$1::text FOR NO KEY UPDATE
 `
 
 // Locks the VoiceSession so close and lease loss serialize against a
-// publication, and reports whether it still holds the live lease.
+// publication without conflicting with foreign-key KEY SHARE locks taken by
+// concurrent Live turn/reply inserts, and reports whether it still holds the
+// live lease.
 func (q *Queries) LockVoiceLiveSessionCurrent(ctx context.Context, id string) (bool, error) {
 	row := q.db.QueryRow(ctx, lockVoiceLiveSessionCurrent, id)
 	var column_1 bool
@@ -1279,7 +1824,7 @@ func (q *Queries) LockVoiceLiveSessionCurrent(ctx context.Context, id string) (b
 }
 
 const lockVoiceLiveTurn = `-- name: LockVoiceLiveTurn :one
-SELECT voice_session_id, turn_id, human_message_id, created_at FROM voice_live_turns
+SELECT voice_session_id, turn_id, human_message_id, created_at, ownership FROM voice_live_turns
 WHERE voice_session_id=$1::text AND turn_id=$2::text
 FOR UPDATE
 `
@@ -1297,6 +1842,7 @@ func (q *Queries) LockVoiceLiveTurn(ctx context.Context, arg LockVoiceLiveTurnPa
 		&i.TurnID,
 		&i.HumanMessageID,
 		&i.CreatedAt,
+		&i.Ownership,
 	)
 	return i, err
 }
@@ -1617,6 +2163,35 @@ func (q *Queries) SnapshotVoiceLiveCanvasRevision(ctx context.Context, arg Snaps
 	var column_1 string
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const upsertVoiceLivePendingReply = `-- name: UpsertVoiceLivePendingReply :exec
+INSERT INTO voice_live_pending_replies(voice_session_id,event_id,turn_id,text,interrupted,played_ms,spoken_update)
+VALUES ($1::text,$2::text,$3::text,$4::text,$5::boolean,$6::integer,$7::jsonb)
+ON CONFLICT (voice_session_id, event_id) DO NOTHING
+`
+
+type UpsertVoiceLivePendingReplyParams struct {
+	VoiceSessionID string      `json:"voice_session_id"`
+	EventID        string      `json:"event_id"`
+	TurnID         string      `json:"turn_id"`
+	Text           string      `json:"text"`
+	Interrupted    bool        `json:"interrupted"`
+	PlayedMs       pgtype.Int4 `json:"played_ms"`
+	SpokenUpdate   []byte      `json:"spoken_update"`
+}
+
+func (q *Queries) UpsertVoiceLivePendingReply(ctx context.Context, arg UpsertVoiceLivePendingReplyParams) error {
+	_, err := q.db.Exec(ctx, upsertVoiceLivePendingReply,
+		arg.VoiceSessionID,
+		arg.EventID,
+		arg.TurnID,
+		arg.Text,
+		arg.Interrupted,
+		arg.PlayedMs,
+		arg.SpokenUpdate,
+	)
+	return err
 }
 
 const voiceLiveForegroundSwitching = `-- name: VoiceLiveForegroundSwitching :one

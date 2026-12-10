@@ -4106,6 +4106,24 @@ func (e MessageKind) Valid() bool {
 	}
 }
 
+// Defines values for MessageVoiceLiveMetaRole.
+const (
+	MessageVoiceLiveRoleHuman MessageVoiceLiveMetaRole = "human"
+	MessageVoiceLiveRoleReply MessageVoiceLiveMetaRole = "reply"
+)
+
+// Valid indicates whether the value is a known member of the MessageVoiceLiveMetaRole enum.
+func (e MessageVoiceLiveMetaRole) Valid() bool {
+	switch e {
+	case MessageVoiceLiveRoleHuman:
+		return true
+	case MessageVoiceLiveRoleReply:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MobileRelayNodeKind.
 const (
 	Custom   MobileRelayNodeKind = "custom"
@@ -5492,6 +5510,48 @@ func (e VoiceLiveEngine) Valid() bool {
 	}
 }
 
+// Defines values for VoiceLiveToolOperationState.
+const (
+	Completed VoiceLiveToolOperationState = "completed"
+	Running   VoiceLiveToolOperationState = "running"
+	Unknown   VoiceLiveToolOperationState = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the VoiceLiveToolOperationState enum.
+func (e VoiceLiveToolOperationState) Valid() bool {
+	switch e {
+	case Completed:
+		return true
+	case Running:
+		return true
+	case Unknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for VoiceLiveUpdateSourceSourceKind.
+const (
+	VoiceLiveUpdateSourceSourceKindAlert   VoiceLiveUpdateSourceSourceKind = "alert"
+	VoiceLiveUpdateSourceSourceKindHandoff VoiceLiveUpdateSourceSourceKind = "handoff"
+	VoiceLiveUpdateSourceSourceKindTask    VoiceLiveUpdateSourceSourceKind = "task"
+)
+
+// Valid indicates whether the value is a known member of the VoiceLiveUpdateSourceSourceKind enum.
+func (e VoiceLiveUpdateSourceSourceKind) Valid() bool {
+	switch e {
+	case VoiceLiveUpdateSourceSourceKindAlert:
+		return true
+	case VoiceLiveUpdateSourceSourceKindHandoff:
+		return true
+	case VoiceLiveUpdateSourceSourceKindTask:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for VoiceMediaPolicyActiveSpeechProvider.
 const (
 	VoiceMediaActiveSpeechProviderCloud VoiceMediaPolicyActiveSpeechProvider = "cloud"
@@ -6070,16 +6130,16 @@ func (e WorkItemActivityKind) Valid() bool {
 
 // Defines values for WorkItemKind.
 const (
-	WorkItemKindIssue WorkItemKind = "issue"
-	WorkItemKindTask  WorkItemKind = "task"
+	Issue WorkItemKind = "issue"
+	Task  WorkItemKind = "task"
 )
 
 // Valid indicates whether the value is a known member of the WorkItemKind enum.
 func (e WorkItemKind) Valid() bool {
 	switch e {
-	case WorkItemKindIssue:
+	case Issue:
 		return true
-	case WorkItemKindTask:
+	case Task:
 		return true
 	default:
 		return false
@@ -9956,6 +10016,9 @@ type Message struct {
 	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	Id Id `json:"id"`
 
+	// LocalRunId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	LocalRunId *Id `json:"local_run_id,omitempty"`
+
 	// MessageKind Product-level Message rendering and behavior category. conversation is Human-visible and Agent-inbox material. agent_runtime is Agent Inbox material and must not appear in the Human timeline, unread, latest_message, or room summary. room_notice is a Human-only timeline line about an Agent creation, a new member, or an Agent identity change; it never reaches an Agent and is not counted as unread or shown as latest_message.
 	MessageKind MessageKind `json:"message_kind"`
 
@@ -9981,6 +10044,9 @@ type Message struct {
 	// TenantId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	TenantId Id                    `json:"tenant_id"`
 	Thread   *MessageThreadSummary `json:"thread,omitempty"`
+
+	// VoiceLive Voice Live session and turn provenance attached to a persisted Room Message. Only the owner can open turn activity.
+	VoiceLive *MessageVoiceLiveMeta `json:"voice_live,omitempty"`
 }
 
 // MessageCardKind Present only with card_title. profile marks the Agent's delivery of the Human's Personal Profile; Web shows the Wiki Profile entry only for it.
@@ -10130,7 +10196,7 @@ type MessageCreateRequest struct {
 	RawMessage  string           `json:"raw_message"`
 	Segments    []MessageSegment `json:"segments"`
 
-	// VoiceLiveTurn Marks a Human Message as a turn the caller's own active chat_live VoiceSession answers. TeamHub records it once for that turn. A turn the live model handed to a live task (start_task or reply_to_task) is routed to Room Agents as usual; any other turn does not wake them. The marker never grants authority.
+	// VoiceLiveTurn Marks a Human Message as a turn heard by the caller's own chat_live VoiceSession. TeamHub resolves Live ownership authoritatively and records it once for that turn. Live-owned turns do not wake Room Agents or auto-steer running Task Work Rooms; fallback turns with no durable Live admission route normally. The marker never grants authority.
 	VoiceLiveTurn *VoiceLiveTurnMarker `json:"voice_live_turn,omitempty"`
 }
 
@@ -10262,6 +10328,27 @@ type MessageThreadSummaryUpdatedPayload struct {
 	MessageId Id                   `json:"message_id"`
 	Thread    MessageThreadSummary `json:"thread"`
 }
+
+// MessageVoiceLiveMeta Voice Live session and turn provenance attached to a persisted Room Message. Only the owner can open turn activity.
+type MessageVoiceLiveMeta struct {
+	// HumanMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	HumanMessageId *Id   `json:"human_message_id,omitempty"`
+	Interrupted    *bool `json:"interrupted,omitempty"`
+
+	// OwnerActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	OwnerActorId  *Id                      `json:"owner_actor_id,omitempty"`
+	PlayedMs      *int                     `json:"played_ms,omitempty"`
+	Role          MessageVoiceLiveMetaRole `json:"role"`
+	ToolCallCount *int                     `json:"tool_call_count,omitempty"`
+	TurnId        string                   `json:"turn_id"`
+	Update        *VoiceLiveSpokenUpdate   `json:"update,omitempty"`
+
+	// VoiceSessionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	VoiceSessionId Id `json:"voice_session_id"`
+}
+
+// MessageVoiceLiveMetaRole defines model for MessageVoiceLiveMeta.Role.
+type MessageVoiceLiveMetaRole string
 
 // MobileRelayEndpoint A Relay node a phone may reach this computer through.
 type MobileRelayEndpoint struct {
@@ -11243,6 +11330,9 @@ type RoomRunStatus struct {
 
 	// RunId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	RunId Id `json:"run_id"`
+
+	// SourceMessageIds Explicit Room Message IDs that triggered this Run, for exact prompt attribution without timestamp guessing.
+	SourceMessageIds *[]Id `json:"source_message_ids,omitempty"`
 
 	// Status active while the Run is queued or running, completed once it succeeded, aborted once it failed or was canceled.
 	Status RoomRunStatusState `json:"status"`
@@ -12363,14 +12453,76 @@ type VoiceEventPage struct {
 // VoiceLiveEngine Live voice backend engine; xai uses native xAI Realtime and cascaded uses streaming ASR + low-reasoning LLM + streaming TTS.
 type VoiceLiveEngine string
 
-// VoiceLiveTurnMarker Marks a Human Message as a turn the caller's own active chat_live VoiceSession answers. TeamHub records it once for that turn. A turn the live model handed to a live task (start_task or reply_to_task) is routed to Room Agents as usual; any other turn does not wake them. The marker never grants authority.
+// VoiceLiveSpokenUpdate defines model for VoiceLiveSpokenUpdate.
+type VoiceLiveSpokenUpdate struct {
+	Sources  []VoiceLiveUpdateSource `json:"sources"`
+	SpeechId string                  `json:"speech_id"`
+}
+
+// VoiceLiveToolOperation Sanitized view of one direct Voice Live tool operation. Separate from Pipeline A and Pipeline B.
+type VoiceLiveToolOperation struct {
+	CallId string `json:"call_id"`
+
+	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	CreatedAt Timestamp                   `json:"created_at"`
+	State     VoiceLiveToolOperationState `json:"state"`
+	Status    *string                     `json:"status,omitempty"`
+	Summary   *string                     `json:"summary,omitempty"`
+	ToolName  string                      `json:"tool_name"`
+	TurnId    string                      `json:"turn_id"`
+}
+
+// VoiceLiveToolOperationState defines model for VoiceLiveToolOperation.State.
+type VoiceLiveToolOperationState string
+
+// VoiceLiveTurnActivity Sanitized direct Voice Live tool operations for a session turn, indexed by session, turn, and call.
+type VoiceLiveTurnActivity struct {
+	// HumanMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	HumanMessageId *Id                      `json:"human_message_id,omitempty"`
+	Interrupted    *bool                    `json:"interrupted,omitempty"`
+	Operations     []VoiceLiveToolOperation `json:"operations"`
+	PlayedMs       *int                     `json:"played_ms,omitempty"`
+
+	// ReplyMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ReplyMessageId *Id `json:"reply_message_id,omitempty"`
+
+	// RoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RoomId Id     `json:"room_id"`
+	TurnId string `json:"turn_id"`
+
+	// VoiceSessionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	VoiceSessionId Id `json:"voice_session_id"`
+}
+
+// VoiceLiveTurnMarker Marks a Human Message as a turn heard by the caller's own chat_live VoiceSession. TeamHub resolves Live ownership authoritatively and records it once for that turn. Live-owned turns do not wake Room Agents or auto-steer running Task Work Rooms; fallback turns with no durable Live admission route normally. The marker never grants authority.
 type VoiceLiveTurnMarker struct {
+	// Fallback When true, the browser exited or fell back before seeing a reply and asks TeamHub to decide ownership authoritatively from durable turn admission (admitted backend tools or replies stay Live-owned; genuinely unanswered turns route normally to Room Agents).
+	Fallback *bool `json:"fallback,omitempty"`
+
 	// TurnId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	TurnId Id `json:"turn_id"`
 
 	// VoiceSessionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	VoiceSessionId Id `json:"voice_session_id"`
 }
+
+// VoiceLiveUpdateSource A spoken update source. For tasks, task_id identifies the Work Item in the Room.
+type VoiceLiveUpdateSource struct {
+	SourceKind  VoiceLiveUpdateSourceSourceKind `json:"source_kind"`
+	SourceLabel *string                         `json:"source_label,omitempty"`
+
+	// SourceMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	SourceMessageId *Id `json:"source_message_id,omitempty"`
+
+	// SourceRoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	SourceRoomId *Id `json:"source_room_id,omitempty"`
+
+	// TaskId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	TaskId *Id `json:"task_id,omitempty"`
+}
+
+// VoiceLiveUpdateSourceSourceKind defines model for VoiceLiveUpdateSource.SourceKind.
+type VoiceLiveUpdateSourceSourceKind string
 
 // VoiceMediaPolicy defines model for VoiceMediaPolicy.
 type VoiceMediaPolicy struct {
@@ -13303,6 +13455,13 @@ type ListRoomRuntimePresentationRunsParams struct {
 
 	// MessageId Loaded Room Message IDs that bound finished Run recovery.
 	MessageId *[]Id `form:"message_id,omitempty" json:"message_id,omitempty"`
+}
+
+// GetRoomVoiceLiveTurnActivityParams defines parameters for GetRoomVoiceLiveTurnActivity.
+type GetRoomVoiceLiveTurnActivityParams struct {
+	VoiceSessionId Id      `form:"voice_session_id" json:"voice_session_id"`
+	TurnId         string  `form:"turn_id" json:"turn_id"`
+	CallId         *string `form:"call_id,omitempty" json:"call_id,omitempty"`
 }
 
 // DeleteRoutineParams defines parameters for DeleteRoutine.

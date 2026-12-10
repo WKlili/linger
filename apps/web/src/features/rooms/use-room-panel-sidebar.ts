@@ -45,6 +45,8 @@ export function useRoomPanelSidebar({
         activityRunStatusId: input.activityRunStatusId,
         activityRunId: input.activityRunId,
         activityRoomId: input.activityRoomId,
+        voiceSessionId: input.voiceSessionId,
+        voiceTurnId: input.voiceTurnId,
         taskId: input.taskId,
         actorId: input.actorId,
         anchorMessageId: input.anchorMessageId,

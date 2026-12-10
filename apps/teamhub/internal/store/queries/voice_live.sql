@@ -19,17 +19,59 @@ WHERE agent.kind='agent'
   );
 
 -- name: GetVoiceLiveSessionForTurn :one
-SELECT voice.id
+-- Accepts an active chat_live session, a session closing or closed within the
+-- post-close grace window, or a closed session that already durably admitted a
+-- tool call or pending reply for this turn so delayed Human commits reconcile.
+SELECT voice.id, voice.status, voice.live_lease_until
 FROM voice_sessions voice
 WHERE voice.id=sqlc.arg(voice_session_id)::text
   AND voice.created_by_actor_id=sqlc.arg(actor_id)::text
   AND voice.room_id=sqlc.arg(room_id)::text
   AND voice.purpose='chat_live'
-  AND voice.status IN ('provisioning','connected','reconnecting') AND voice.live_lease_until>clock_timestamp();
+  AND (
+    (voice.status IN ('provisioning','connected','reconnecting') AND voice.live_lease_until>clock_timestamp())
+    OR voice.status='closing'
+    OR (voice.status='closed' AND voice.closed_at > now() - interval '60 seconds')
+    OR EXISTS (
+      SELECT 1 FROM voice_live_tool_calls call
+      WHERE call.voice_session_id=voice.id AND call.turn_id=sqlc.arg(turn_id)::text
+    )
+    OR EXISTS (
+      SELECT 1 FROM voice_live_pending_replies pending
+      WHERE pending.voice_session_id=voice.id AND pending.turn_id=sqlc.arg(turn_id)::text
+    )
+    OR EXISTS (
+      SELECT 1 FROM voice_live_replies reply
+      WHERE reply.voice_session_id=voice.id AND reply.turn_id=sqlc.arg(turn_id)::text
+    )
+  );
+
+-- name: HasVoiceLiveTurnAdmission :one
+-- Authoritative durable check for whether Live already admitted work or a reply
+-- for this turn (used to resolve fallback ownership on exit/dictation fallback).
+SELECT (
+  EXISTS (
+    SELECT 1 FROM voice_live_tool_calls call
+    WHERE call.voice_session_id=sqlc.arg(voice_session_id)::text
+      AND call.turn_id=sqlc.arg(turn_id)::text
+      AND call.name<>'complete_page_action'
+      AND call.name<>'ack_room_reports'
+  )
+  OR EXISTS (
+    SELECT 1 FROM voice_live_replies reply
+    WHERE reply.voice_session_id=sqlc.arg(voice_session_id)::text
+      AND reply.turn_id=sqlc.arg(turn_id)::text
+  )
+  OR EXISTS (
+    SELECT 1 FROM voice_live_pending_replies pending
+    WHERE pending.voice_session_id=sqlc.arg(voice_session_id)::text
+      AND pending.turn_id=sqlc.arg(turn_id)::text
+  )
+)::boolean AS admitted;
 
 -- name: CreateVoiceLiveTurn :execrows
-INSERT INTO voice_live_turns(voice_session_id,turn_id,human_message_id)
-VALUES (sqlc.arg(voice_session_id)::text,sqlc.arg(turn_id)::text,sqlc.arg(human_message_id)::text)
+INSERT INTO voice_live_turns(voice_session_id,turn_id,human_message_id,ownership)
+VALUES (sqlc.arg(voice_session_id)::text,sqlc.arg(turn_id)::text,sqlc.arg(human_message_id)::text,sqlc.arg(ownership)::text)
 ON CONFLICT DO NOTHING;
 
 -- name: LockVoiceLiveTurn :one
@@ -42,8 +84,144 @@ SELECT message_id FROM voice_live_replies
 WHERE voice_session_id=sqlc.arg(voice_session_id)::text AND event_id=sqlc.arg(event_id)::text;
 
 -- name: CreateVoiceLiveReply :exec
-INSERT INTO voice_live_replies(voice_session_id,event_id,turn_id,message_id)
-VALUES (sqlc.arg(voice_session_id)::text,sqlc.arg(event_id)::text,sqlc.arg(turn_id)::text,sqlc.arg(message_id)::text);
+INSERT INTO voice_live_replies(voice_session_id,event_id,turn_id,message_id,interrupted,played_ms,spoken_update)
+VALUES (sqlc.arg(voice_session_id)::text,sqlc.arg(event_id)::text,sqlc.arg(turn_id)::text,sqlc.arg(message_id)::text,sqlc.arg(interrupted)::boolean,sqlc.narg(played_ms)::integer,sqlc.narg(spoken_update)::jsonb);
+
+-- name: UpsertVoiceLivePendingReply :exec
+INSERT INTO voice_live_pending_replies(voice_session_id,event_id,turn_id,text,interrupted,played_ms,spoken_update)
+VALUES (sqlc.arg(voice_session_id)::text,sqlc.arg(event_id)::text,sqlc.arg(turn_id)::text,sqlc.arg(text)::text,sqlc.arg(interrupted)::boolean,sqlc.narg(played_ms)::integer,sqlc.narg(spoken_update)::jsonb)
+ON CONFLICT (voice_session_id, event_id) DO NOTHING;
+
+-- name: ListVoiceLivePendingRepliesForTurn :many
+SELECT voice_session_id,event_id,turn_id,text,interrupted,played_ms,spoken_update,created_at
+FROM voice_live_pending_replies
+WHERE voice_session_id=sqlc.arg(voice_session_id)::text AND turn_id=sqlc.arg(turn_id)::text
+ORDER BY created_at, event_id
+FOR UPDATE;
+
+-- name: DeleteVoiceLivePendingReply :exec
+DELETE FROM voice_live_pending_replies
+WHERE voice_session_id=sqlc.arg(voice_session_id)::text AND event_id=sqlc.arg(event_id)::text;
+
+-- name: DeleteVoiceLivePendingRepliesForTurn :exec
+DELETE FROM voice_live_pending_replies
+WHERE voice_session_id=sqlc.arg(voice_session_id)::text AND turn_id=sqlc.arg(turn_id)::text;
+
+-- name: GetVoiceLiveSessionForActivity :one
+-- Authorizes reading sanitized direct Live tool operations for a turn: the
+-- caller must be the Human who owned the VoiceSession and still have Room access.
+SELECT voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id
+FROM voice_sessions voice
+JOIN rooms room ON room.id=voice.room_id AND room.deleted_at IS NULL
+JOIN actors caller
+  ON caller.tenant_id=room.tenant_id
+ AND caller.account_id=sqlc.arg(account_id)::text
+ AND caller.kind='human'
+ AND caller.id=voice.created_by_actor_id
+JOIN active_room_members membership
+  ON membership.room_id=collaboration_membership_room_id(room.id)
+ AND membership.actor_id=caller.id
+WHERE voice.id=sqlc.arg(voice_session_id)::text
+  AND voice.room_id=sqlc.arg(room_id)::text
+  AND voice.purpose='chat_live';
+
+-- name: ListVoiceLiveTurnToolCalls :many
+SELECT call_id, turn_id, name, arguments, state, output, created_at
+FROM voice_live_tool_calls
+WHERE voice_session_id=sqlc.arg(voice_session_id)::text
+  AND turn_id=sqlc.arg(turn_id)::text
+  AND name<>'complete_page_action'
+  AND name<>'ack_room_reports'
+  AND (sqlc.arg(call_id)::text='' OR call_id=sqlc.arg(call_id)::text)
+ORDER BY created_at, call_id
+LIMIT 100;
+
+-- name: GetVoiceLiveTurnActivityLinks :one
+SELECT coalesce(turn.human_message_id,'')::text AS human_message_id,
+       coalesce(reply.message_id,'')::text AS reply_message_id,
+       coalesce(reply.interrupted,false)::boolean AS interrupted,
+       reply.played_ms
+FROM (SELECT 1) AS anchor
+LEFT JOIN voice_live_turns turn
+  ON turn.voice_session_id=sqlc.arg(voice_session_id)::text
+ AND turn.turn_id=sqlc.arg(turn_id)::text
+ AND turn.ownership='live'
+LEFT JOIN LATERAL (
+  SELECT r.message_id, r.interrupted, r.played_ms
+  FROM voice_live_replies r
+  WHERE r.voice_session_id=sqlc.arg(voice_session_id)::text
+    AND r.turn_id=sqlc.arg(turn_id)::text
+    AND r.spoken_update IS NULL
+  ORDER BY r.created_at DESC, r.event_id DESC
+  LIMIT 1
+) reply ON true;
+
+-- name: ListMessageVoiceLiveMeta :many
+SELECT turn.human_message_id AS message_id,
+       turn.voice_session_id,
+       turn.turn_id,
+       voice.created_by_actor_id AS owner_actor_id,
+       'human'::text AS role,
+       turn.human_message_id,
+       false::boolean AS interrupted,
+       NULL::integer AS played_ms,
+       NULL::jsonb AS spoken_update,
+       (SELECT count(*)::integer FROM voice_live_tool_calls call
+        WHERE call.voice_session_id=turn.voice_session_id
+          AND call.turn_id=turn.turn_id
+          AND call.name<>'complete_page_action'
+          AND call.name<>'ack_room_reports') AS tool_call_count
+FROM voice_live_turns turn
+JOIN voice_sessions voice ON voice.id=turn.voice_session_id
+WHERE turn.human_message_id=ANY(sqlc.arg(message_ids)::text[])
+  AND turn.ownership='live'
+UNION ALL
+SELECT reply.message_id,
+       reply.voice_session_id,
+       reply.turn_id,
+       voice.created_by_actor_id AS owner_actor_id,
+       'reply'::text AS role,
+       turn.human_message_id,
+       reply.interrupted,
+       reply.played_ms,
+       reply.spoken_update,
+       (SELECT count(*)::integer FROM voice_live_tool_calls call
+        WHERE call.voice_session_id=reply.voice_session_id
+          AND call.turn_id=reply.turn_id
+          AND call.name<>'complete_page_action'
+          AND call.name<>'ack_room_reports') AS tool_call_count
+FROM voice_live_replies reply
+JOIN voice_live_turns turn
+  ON turn.voice_session_id=reply.voice_session_id AND turn.turn_id=reply.turn_id
+JOIN voice_sessions voice ON voice.id=reply.voice_session_id
+WHERE reply.message_id=ANY(sqlc.arg(message_ids)::text[]);
+
+-- name: ListRunningMetaRunsForLiveTakeover :many
+SELECT run.run_id, registration.agent_management_id, context.room_id
+FROM agent_local_runs run
+JOIN agent_execution_contexts context ON context.context_key=run.context_key
+JOIN agent_registrations registration
+  ON registration.actor_id=context.agent_actor_id
+ AND registration.tenant_id=context.tenant_id
+ AND registration.status='active'
+WHERE context.tenant_id=sqlc.arg(tenant_id)::text
+  AND context.agent_actor_id=sqlc.arg(agent_actor_id)::text
+  AND (
+    context.room_id=sqlc.arg(room_id)::text
+    OR (
+      sqlc.arg(owner_actor_id)::text<>''
+      AND EXISTS (
+        SELECT 1 FROM voice_live_tasks task
+        WHERE task.room_id=sqlc.arg(room_id)::text
+          AND task.owner_actor_id=sqlc.arg(owner_actor_id)::text
+          AND task.home_room_id=context.room_id
+      )
+    )
+  )
+  AND context.context_kind='meta'
+  AND run.status='running'
+  AND run.cancellation_requested
+ORDER BY run.created_at, run.run_id;
 
 -- name: CancelVoiceLiveMessageForRoomAgents :exec
 -- A live turn is answered by the live model; reuse Stop's cancellation fact so
@@ -63,6 +241,7 @@ WHERE voice_session_id=sqlc.arg(voice_session_id)::text AND call_id=sqlc.arg(cal
 
 -- name: ClaimVoiceLiveToolCall :execrows
 -- Admission commits before external effects. Retries never execute a sent call twice.
+-- A turn already handed back to ordinary Room routing ('room_fallback') cannot admit Live tools.
 INSERT INTO voice_live_tool_calls(voice_session_id,call_id,turn_id,name,arguments,request_hash)
 SELECT voice.id,sqlc.arg(call_id)::text,sqlc.arg(turn_id)::text,sqlc.arg(name)::text,
  sqlc.arg(arguments)::text,sqlc.arg(request_hash)::text
@@ -70,6 +249,12 @@ FROM voice_sessions voice
 WHERE voice.id=sqlc.arg(voice_session_id)::text AND voice.purpose='chat_live'
  AND voice.status IN ('provisioning','connected','reconnecting')
  AND voice.live_lease_until>clock_timestamp()
+ AND NOT EXISTS (
+   SELECT 1 FROM voice_live_turns turn
+   WHERE turn.voice_session_id=voice.id
+     AND turn.turn_id=sqlc.arg(turn_id)::text
+     AND turn.ownership='room_fallback'
+ )
 ON CONFLICT DO NOTHING;
 
 -- name: CompleteVoiceLiveToolCall :exec
@@ -115,6 +300,18 @@ JOIN rooms room ON room.id=voice.room_id AND room.deleted_at IS NULL
 WHERE voice.id=sqlc.arg(voice_session_id)::text AND voice.purpose='chat_live'
   AND (voice.status IN ('provisioning','connected','reconnecting','closing')
     OR (voice.status='closed' AND voice.closed_at > now() - interval '60 seconds'));
+
+-- name: GetVoiceLiveSessionForPendingReconcile :one
+-- Loads the session for reconciling a reply that was already durably persisted
+-- in voice_live_pending_replies when its Human turn arrives later (even after
+-- the 60s close grace window). Active Room membership is still required.
+SELECT voice.*,actor.account_id
+FROM voice_sessions voice
+JOIN actors actor
+  ON actor.id=voice.created_by_actor_id AND actor.tenant_id=voice.tenant_id AND actor.kind='human'
+JOIN active_room_members member ON member.room_id=voice.room_id AND member.actor_id=actor.id
+JOIN rooms room ON room.id=voice.room_id AND room.deleted_at IS NULL
+WHERE voice.id=sqlc.arg(voice_session_id)::text AND voice.purpose='chat_live';
 
 -- name: ListVoiceLiveRoomRuns :many
 -- Room Agent Runs of this Room that are unfinished or started since the given time.
@@ -450,9 +647,11 @@ SELECT EXISTS(
 
 -- name: LockVoiceLiveSessionCurrent :one
 -- Locks the VoiceSession so close and lease loss serialize against a
--- publication, and reports whether it still holds the live lease.
+-- publication without conflicting with foreign-key KEY SHARE locks taken by
+-- concurrent Live turn/reply inserts, and reports whether it still holds the
+-- live lease.
 SELECT (status IN ('provisioning','connected','reconnecting') AND live_lease_until>clock_timestamp())::boolean
-FROM voice_sessions WHERE id=sqlc.arg(id)::text FOR UPDATE;
+FROM voice_sessions WHERE id=sqlc.arg(id)::text FOR NO KEY UPDATE;
 
 -- name: VoiceLiveTaskCoordinatedBy :one
 SELECT EXISTS(

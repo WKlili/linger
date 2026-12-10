@@ -3,11 +3,12 @@ package taskexecution
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 )
 
 // RunEvent is one event a Run reported about how its work goes: a status
-// change, a plan update, or an output Message.
+// change, a plan update, a sanitized tool/activity step, or an output Message.
 type RunEvent struct {
 	RunID, Type string
 	Payload     []byte
@@ -26,10 +27,12 @@ type RunStep struct {
 type RunActivity struct {
 	// Steps are the latest distinct step titles, oldest first.
 	Steps []RunStep
-	// Status is the latest reported status (working, thinking), held since
-	// StatusSince.
+	// Status is the latest reported status (working, thinking, waiting), held
+	// since StatusSince.
 	Status      string
 	StatusSince time.Time
+	// ActiveStep is the latest sanitized tool/activity step still running, if any.
+	ActiveStep string
 	// PlanDone of PlanTotal steps of the latest plan are completed; both are
 	// zero without a plan.
 	PlanDone, PlanTotal int
@@ -45,6 +48,16 @@ const RecentRunSteps = 8
 // of other Runs are ignored.
 func ReadRunActivity(runID string, events []RunEvent) RunActivity {
 	var activity RunActivity
+	activeByID := make(map[string]string)
+	appendStep := func(title string, at time.Time) {
+		title = strings.TrimSpace(title)
+		if title == "" {
+			return
+		}
+		if !slices.ContainsFunc(activity.Steps, func(step RunStep) bool { return step.Title == title }) {
+			activity.Steps = append(activity.Steps, RunStep{Title: title, At: at})
+		}
+	}
 	for _, event := range events {
 		if event.RunID != runID {
 			continue
@@ -56,8 +69,38 @@ func ReadRunActivity(runID string, events []RunEvent) RunActivity {
 				continue
 			}
 			activity.Status, activity.StatusSince = payload.Status, event.At
-			if payload.Title != "" && !slices.ContainsFunc(activity.Steps, func(step RunStep) bool { return step.Title == payload.Title }) {
-				activity.Steps = append(activity.Steps, RunStep{Title: payload.Title, At: event.At})
+			appendStep(payload.Title, event.At)
+		case "activity.started":
+			var payload struct {
+				ActivityID string `json:"activity_id"`
+				Title      string `json:"title"`
+			}
+			if json.Unmarshal(event.Payload, &payload) != nil {
+				continue
+			}
+			title := strings.TrimSpace(payload.Title)
+			if title == "" {
+				continue
+			}
+			if payload.ActivityID != "" {
+				activeByID[payload.ActivityID] = title
+			}
+			activity.ActiveStep = title
+			appendStep(title, event.At)
+		case "activity.finished":
+			var payload struct {
+				ActivityID string `json:"activity_id"`
+				Outcome    string `json:"outcome"`
+			}
+			if json.Unmarshal(event.Payload, &payload) != nil {
+				continue
+			}
+			if payload.ActivityID != "" {
+				finishedTitle := activeByID[payload.ActivityID]
+				delete(activeByID, payload.ActivityID)
+				if finishedTitle != "" && activity.ActiveStep == finishedTitle {
+					activity.ActiveStep = ""
+				}
 			}
 		case "plan.updated":
 			var payload struct{ Steps []struct{ Status string } }

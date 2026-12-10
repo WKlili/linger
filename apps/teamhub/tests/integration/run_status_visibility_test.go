@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
@@ -159,4 +160,45 @@ func TestSQLVisibilityClassificationAndOpenPromotion(t *testing.T) {
 	if err != nil || len(statuses) != 1 || statuses[0].VisibilityKind != "foreground" {
 		t.Fatalf("after working: statuses=%+v err=%v, want foreground", statuses, err)
 	}
+}
+
+func TestRunStatusSourceMessageIDs(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	ctx := t.Context()
+	const roomID = "room_status_sources"
+	insertRuntimeRoomMembership(t, env.pool, roomID)
+	env = useRuntimeRoomContext(t, env, roomID)
+	primary := createAgentMentionRequest(t, env.pool, roomID, "actor_acme_alice")
+	submitted := acceptPresentationInboxMessage(t, env, roomID, primary)
+	var accountID string
+	if err := env.pool.QueryRow(ctx, `SELECT account_id FROM actors WHERE id='actor_acme_alice'`).Scan(&accountID); err != nil {
+		t.Fatal(err)
+	}
+	queries := store.New(env.pool)
+	check := func(want ...string) {
+		t.Helper()
+		slices.Sort(want)
+		statuses, err := queries.ListVisibleRoomRunStatusesForAccount(ctx, store.ListVisibleRoomRunStatusesForAccountParams{AccountID: accountID, RoomID: roomID})
+		if err != nil || len(statuses) != 1 || !slices.Equal(statuses[0].SourceMessageIds, want) {
+			t.Fatalf("visible sources: %+v err=%v want=%v", statuses, err, want)
+		}
+		runs, err := queries.ListRuntimePresentationRunsForAccountByRoom(ctx, store.ListRuntimePresentationRunsForAccountByRoomParams{AccountID: accountID, RoomID: roomID, RunID: submitted.RunID})
+		if err != nil || len(runs) != 1 || !slices.Equal(runs[0].SourceMessageIds, want) {
+			t.Fatalf("presentation sources: %+v err=%v want=%v", runs, err, want)
+		}
+	}
+	check(primary)
+	if _, err := env.pool.Exec(ctx, `UPDATE agent_runtime_inputs SET source_message_id=NULL,
+        payload=jsonb_set(payload,'{invocationMessageIds}',jsonb_build_array($3::text,$3::text,'missing'))
+        WHERE context_key=$1 AND input_id=$2`, env.contextKey, submitted.InputID, primary); err != nil {
+		t.Fatal(err)
+	}
+	check(primary)
+	if _, err := env.pool.Exec(ctx, `UPDATE agent_runtime_inputs SET source_message_id=$3,
+        payload=jsonb_set(payload,'{invocationMessageIds}','{}'::jsonb)
+        WHERE context_key=$1 AND input_id=$2`, env.contextKey, submitted.InputID, primary); err != nil {
+		t.Fatal(err)
+	}
+	check(primary)
 }

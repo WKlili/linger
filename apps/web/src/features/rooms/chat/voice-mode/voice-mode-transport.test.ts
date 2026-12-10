@@ -40,9 +40,14 @@ const media = vi.hoisted(() => ({
   hiddenRuntime: false,
   asrLoading: "",
   attributes: undefined as undefined | ((...args: unknown[]) => void),
+  dataReceived: undefined as undefined | ((...args: unknown[]) => void),
+  publishData: undefined as
+    | undefined
+    | ReturnType<typeof vi.fn<(...args: unknown[]) => Promise<void>>>,
 }));
 vi.mock("livekit-client", () => ({
   RoomEvent: {
+    DataReceived: "data-received",
     Disconnected: "disconnected",
     MediaDevicesError: "media-error",
     ParticipantAttributesChanged: "attributes",
@@ -64,15 +69,25 @@ vi.mock("livekit-client", () => ({
     remoteParticipants = new Map(
       media.hiddenRuntime ? [] : [["trusted-runtime", this.runtime]],
     );
-    localParticipant = {
+    localParticipant: {
+      publishTrack: typeof media.publish;
+      unpublishTrack: () => Promise<void>;
+      publishData?: (...args: unknown[]) => Promise<void>;
+    } = {
       publishTrack: media.publish,
       unpublishTrack: async () => {
         await media.unpublish();
       },
+      ...(media.publishData
+        ? {
+            publishData: (...args: unknown[]) => media.publishData!(...args),
+          }
+        : {}),
     };
     on(name: string, listener: (...args: unknown[]) => void) {
       this.listeners.set(name, listener);
       if (name === "attributes") media.attributes = listener;
+      if (name === "data-received") media.dataReceived = listener;
     }
     async connect() {
       if (media.failBeforeReadyAttributes)
@@ -239,6 +254,8 @@ beforeEach(() => {
   media.failBeforeReadyAttributes = undefined;
   media.hiddenRuntime = false;
   media.asrLoading = "";
+  media.dataReceived = undefined;
+  media.publishData = undefined;
   vi.stubGlobal("AudioContext", undefined);
 });
 afterEach(() => {
@@ -962,5 +979,84 @@ describe("Voice Mode transport boundaries", () => {
     );
     expect(f.release).toHaveBeenCalledOnce();
     expect(media.publish).not.toHaveBeenCalled();
+  });
+
+  it.each(["idle", "interrupted"] as const)(
+    "returns the matching %s state for a dictation reply",
+    async (state) => {
+      media.publishData = vi.fn(async () => undefined);
+      const f = fixture();
+      const connection = await openVoiceMode(f.options);
+      const speech = connection.speakReply?.({
+        messageId: "current",
+        text: "Hello",
+      });
+      for (const messageId of ["previous", "current"]) {
+        media.dataReceived?.(
+          new TextEncoder().encode(
+            JSON.stringify({
+              type: "tts_state",
+              state: messageId === "current" ? state : "interrupted",
+              message_id: messageId,
+            }),
+          ),
+          { identity: "trusted-runtime", isAgent: true },
+          undefined,
+          "linger.voice.dictation.tts",
+        );
+      }
+      await expect(speech).resolves.toBe(state);
+    },
+  );
+
+  it("awaits runtime tts_state idle before resolving speakReply so sequential dictation replies do not cut each other off", async () => {
+    media.publishData = vi.fn(async () => undefined);
+    const f = fixture();
+    const connection = await openVoiceMode(f.options);
+    const runtimeParticipant = { identity: "trusted-runtime", isAgent: true };
+    const encode = (obj: unknown) =>
+      new TextEncoder().encode(JSON.stringify(obj));
+
+    let firstDone = false;
+    const firstPromise = Promise.resolve(
+      connection.speakReply?.({ messageId: "msg-1", text: "First reply" }),
+    ).then(() => {
+      firstDone = true;
+    });
+    await Promise.resolve();
+    expect(media.publishData).toHaveBeenCalledTimes(1);
+    expect(firstDone).toBe(false);
+
+    // Speaking keeps waiting until idle arrives.
+    media.dataReceived?.(
+      encode({ type: "tts_state", state: "speaking", message_id: "msg-1" }),
+      runtimeParticipant,
+      undefined,
+      "linger.voice.dictation.tts",
+    );
+    await Promise.resolve();
+    expect(firstDone).toBe(false);
+
+    media.dataReceived?.(
+      encode({ type: "tts_state", state: "idle", message_id: "msg-1" }),
+      runtimeParticipant,
+      undefined,
+      "linger.voice.dictation.tts",
+    );
+    await firstPromise;
+    expect(firstDone).toBe(true);
+
+    // cancelReplySpeech immediately unblocks a waiting speakReply.
+    let secondDone = false;
+    const secondPromise = Promise.resolve(
+      connection.speakReply?.({ messageId: "msg-2", text: "Second reply" }),
+    ).then(() => {
+      secondDone = true;
+    });
+    await Promise.resolve();
+    expect(secondDone).toBe(false);
+    connection.cancelReplySpeech?.("user_turn");
+    await secondPromise;
+    expect(secondDone).toBe(true);
   });
 });

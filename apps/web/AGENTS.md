@@ -42,6 +42,14 @@ tool completions and the next call, until a narrative beat or Run stop.
 - `src/features/desktop-update`: lazy-loaded v12 bottom-left porcelain update orb and centered luminous porcelain macOS-style single-version Software Update sheet (plus `openDesktopUpdatePanel()` / `linger:open-desktop-update-panel` bridge for `AccountMenu`). Mounted only when `window.lingerDesktop.update` is present so browsers pay zero JS/CSS beyond the entry gate.
 - `src/features/teamhub`: Human API, Session, error, and realtime adapters.
 - `src/features/rooms`: Room routes, Chat, Timeline, the right sidebar (Agent Info, Activity, Thread, Document) and membership UI. External IM Channel Rooms (`room.channel` such as `wechat` or `imessage`) group under the sidebar `Channels` section with `<ChannelBrandIcon>`, render strictly view-only in Web (`ChannelViewOnlyBanner` in place of the composer, with threads, quote replies, `@` mentions, emoji reactions, forwarding into Channel Rooms, and Voice Mode disabled), and omit the top room header chip and Room Settings entry (all channel configuration lives under `Settings › Channels`).
+  Voice Live history groups direct replies by spoken user input. Each session
+  and turn identifies one Human Message, including replies with no tools and
+  interrupted playback. The Dock and reply avatars open that turn's sanitized
+  voice operations and spoken output independently of Runtime Runs and native
+  Message logs. Only the session owner sees View activity and Recent activity
+  entries for a spoken turn. Shared Room events and history carry the same
+  `voice_live.owner_actor_id`. Missing ownership hides the activity link.
+  Proactive announcements link to their sources and do not add prompts. Chat and Activity retain the interruption when the reply settles.
   The Dock and Activity Sidebar localize tool steps from the same action IDs,
   with a compatibility parser for English steps from older Computers. The
   Sidebar shows untitled thinking, queued and background waits only at the
@@ -389,7 +397,9 @@ computer` group. An absent model is downloadable unless the Computer refuses
      (preserving native WebRTC AEC for spoken barge-in), streams newly arriving
      Agent replies via `voice-dictation-reply-watcher.ts` and
      `linger.voice.dictation.tts`, and exposes the reply `soundOff` mute toggle
-     in both `VoiceModeControls` and `VoiceModeMiniWindow`.
+     in both `VoiceModeControls` and `VoiceModeMiniWindow`. Dictation plays
+     correlated replies in order. Barge-in, muting reply audio, or canceling
+     speech discards the remaining replies for that turn.
 - `src/features/settings`: Settings shell (`SettingsLayout`) and sections,
   including Settings › Phones (`settings/phones`, `PhonesSettingsPage`) for
   one-time QR phone pairing, paired phone approval and removal, same-Wi-Fi and

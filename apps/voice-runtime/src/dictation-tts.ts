@@ -397,7 +397,14 @@ export class DictationTtsController {
   }): Promise<void> {
     if (this.#closed) return Promise.resolve();
     const spoken = sanitizeTextForSpeech(request.text);
-    if (!spoken) return Promise.resolve();
+    if (!spoken) {
+      this.#publishStatus?.({
+        type: "tts_state",
+        state: "idle",
+        message_id: request.messageId,
+      });
+      return Promise.resolve();
+    }
     const speed = request.speed ?? this.#defaults.speed;
 
     const generation = ++this.#generation;

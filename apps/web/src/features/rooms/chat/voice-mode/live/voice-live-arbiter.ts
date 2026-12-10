@@ -9,12 +9,25 @@ import {
   readPageTargets,
   runPageAction,
 } from "./voice-live-page-tools";
+import {
+  voiceLiveLineSource,
+  type VoiceLiveLineSource,
+} from "./voice-live-source";
 import { readVoicePage, type VoicePageState } from "./voice-page-reader";
 
 const voiceLivePageTools = { pageReady, readPageTargets, runPageAction };
 
 /** The voice window keeps this many exchanges of the call. */
 const transcriptLines = 200;
+
+/** One sanitized direct Voice Live tool operation observed in this call. */
+export interface VoiceLiveToolActivity {
+  callId: string;
+  turnId: string;
+  toolName: string;
+  state: "running" | "completed" | "failed" | "unknown";
+  summary?: string;
+}
 
 /** One thing said in the call, by the Human or by the assistant's voice. */
 export interface VoiceLiveLine {
@@ -23,6 +36,18 @@ export interface VoiceLiveLine {
   text: string;
   /** Still being said. */
   pending?: boolean;
+  /** Authoritative TeamHub Message ID returned when the reply persisted. */
+  messageId?: string;
+  /** Persistence status reported by Voice Runtime. */
+  saveState?: "pending" | "saved" | "failed";
+  /** True when barge-in cut playback short before the full reply finished. */
+  interrupted?: boolean;
+  /** Audio played before interruption, in milliseconds. */
+  playedMs?: number;
+  /** Source linkage for a background Task or Handoff announcement. */
+  source?: VoiceLiveLineSource;
+  /** All distinct sources announced together in one background update bubble. */
+  sources?: readonly VoiceLiveLineSource[];
 }
 
 /**
@@ -72,6 +97,9 @@ interface LiveTurn {
   receivedAt: number;
   reply: string;
   interrupted: boolean;
+  playedMs?: number;
+  replyMessageId?: string;
+  replySaveState?: "pending" | "saved" | "failed";
   /** The reply text was first shown. */
   shown: boolean;
   heard: boolean;
@@ -113,7 +141,9 @@ export function createVoiceLiveArbiter(options: {
   /** This call's exchanges, in the order they were said. */
   onTranscript: (lines: readonly VoiceLiveLine[]) => void;
   /** True while the latest user turn is waiting for the live model's reply. */
-  onThinking?: (thinking: boolean) => void;
+  onThinking?: (thinking: boolean, turnId?: string) => void;
+  /** Sanitized real-time direct tool operations. */
+  onToolActivity?: (activities: readonly VoiceLiveToolActivity[]) => void;
   /** The page the Human sees; when given, where they are is kept in sync. */
   page?: VoicePageSource;
   /** The page tools the live model calls; defaults to this page's. */
@@ -165,7 +195,7 @@ export function createVoiceLiveArbiter(options: {
     const next = computeThinking();
     if (next === lastThinking) return;
     lastThinking = next;
-    options.onThinking?.(next);
+    options.onThinking?.(next, latestTurnId);
   };
   // Captions and speech may precede the final user turn. Creating this display
   // state does not save anything.
@@ -220,12 +250,24 @@ export function createVoiceLiveArbiter(options: {
     options.onTranscript([...transcript]);
   };
   const showReply = (turnId: string, turn: LiveTurn, saying: boolean) => {
-    if (!turn.reply) return;
+    const lineId = `${turnId}:reply`;
+    if (!turn.reply.trim()) {
+      const index = transcript.findIndex((item) => item.id === lineId);
+      if (index >= 0) {
+        transcript.splice(index, 1);
+        options.onTranscript([...transcript]);
+      }
+      return;
+    }
     writeLine({
-      id: `${turnId}:reply`,
+      id: lineId,
       speaker: "live",
       text: turn.reply,
       ...(saying ? { pending: true } : {}),
+      ...(turn.replyMessageId ? { messageId: turn.replyMessageId } : {}),
+      ...(turn.replySaveState ? { saveState: turn.replySaveState } : {}),
+      ...(turn.interrupted ? { interrupted: true } : {}),
+      ...(turn.playedMs !== undefined ? { playedMs: turn.playedMs } : {}),
     });
     if (turn.shown) return;
     turn.shown = true;
@@ -234,6 +276,20 @@ export function createVoiceLiveArbiter(options: {
   };
   /** Background updates the runtime said, by their speech ID. */
   const updates = new Map<string, string>();
+  const updateSources = new Map<string, readonly VoiceLiveLineSource[]>();
+  /** Sanitized direct Live tool operations in this session, newest last. */
+  const toolActivities: VoiceLiveToolActivity[] = [];
+  const upsertToolActivity = (next: VoiceLiveToolActivity) => {
+    const index = toolActivities.findIndex(
+      (item) => item.callId === next.callId,
+    );
+    if (index >= 0) toolActivities[index] = next;
+    else {
+      toolActivities.push(next);
+      if (toolActivities.length > 50) toolActivities.shift();
+    }
+    options.onToolActivity?.([...toolActivities]);
+  };
 
   let endAfterTurn: string | undefined;
   let endTimer: ReturnType<typeof setTimeout> | undefined;
@@ -311,20 +367,19 @@ export function createVoiceLiveArbiter(options: {
       if (
         previous &&
         !previous.posted &&
+        !previous.answered &&
         previous.text !== undefined &&
         (continuesTurn(previous.text, text) ||
-          (!previous.shown && repeatsUnansweredTurn(previous.text, text)))
+          repeatsUnansweredTurn(previous.text, text))
       ) {
         previous.continued = true;
         previous.settle();
         // Replace the un-replied bubble in the voice window too so merged
         // continuations and identical re-commits never render twice while saving once.
-        if (!previous.shown) {
-          const previousIndex = transcript.findIndex(
-            (item) => item.id === previousId,
-          );
-          if (previousIndex >= 0) transcript.splice(previousIndex, 1);
-        }
+        const previousIndex = transcript.findIndex(
+          (item) => item.id === previousId,
+        );
+        if (previousIndex >= 0) transcript.splice(previousIndex, 1);
       } else if (previous && !previous.posted) {
         previous.superseded = true;
         // Settle the superseded turn immediately so it saves in chronological
@@ -339,7 +394,7 @@ export function createVoiceLiveArbiter(options: {
       const turn = ensureTurn(turnId);
       turn.text = text;
       syncThinking();
-      const heardBy = options.active() ? options.voiceSessionId() : undefined;
+      const heardBy = options.voiceSessionId();
       const sendHeardTurn = (onQueued?: () => void) =>
         track(
           (async () => {
@@ -358,16 +413,23 @@ export function createVoiceLiveArbiter(options: {
             if (turn.continued) return;
             turn.posted = true;
             // A turn belongs to the live call while the session is still live
-            // or once the live model answered or superseded it; only an
-            // unanswered turn left behind by exit or fallback goes to the Room
-            // Agent as an ordinary Message.
+            // or once the live model answered or superseded it; when leaving or
+            // falling back before an answer reaches the browser, still pass the
+            // session/turn marker with fallback=true so TeamHub can resolve
+            // ownership authoritatively from durable backend tool admission.
             const liveOwned =
               turn.answered ||
               turn.superseded ||
               (!disposed && options.active());
             await sendTurn(
-              heardBy && liveOwned
-                ? { voice_session_id: heardBy, turn_id: turnId }
+              heardBy
+                ? liveOwned
+                  ? { voice_session_id: heardBy, turn_id: turnId }
+                  : {
+                      voice_session_id: heardBy,
+                      turn_id: turnId,
+                      fallback: true,
+                    }
                 : undefined,
               onQueued,
             );
@@ -383,19 +445,92 @@ export function createVoiceLiveArbiter(options: {
     receive(event: TeamHubVoiceLiveRuntimeEvent) {
       if (disposed || !options.active()) return;
       // A background update the runtime said has its own bubble, filled with
-      // the words actually spoken.
+      // the words actually spoken and source linkage back to the Task/Handoff.
       if (event.speech_id) {
         const id = event.speech_id;
-        if (event.type === "speech_started") updates.set(id, event.text ?? "");
-        if (!updates.has(id)) return;
+        if (
+          event.type === "reply_saved" ||
+          event.type === "reply_save_failed"
+        ) {
+          const line = transcript.find((entry) => entry.id === id);
+          if (!line) return;
+          writeLine({
+            ...line,
+            ...(event.message_id ? { messageId: event.message_id } : {}),
+            saveState:
+              event.type === "reply_save_failed"
+                ? "failed"
+                : event.save_status === "pending"
+                  ? "pending"
+                  : "saved",
+          });
+          return;
+        }
+        if (event.type === "speech_started") {
+          updates.set(id, event.text ?? "");
+          const parsedSources: VoiceLiveLineSource[] = [];
+          if (Array.isArray(event.sources) && event.sources.length > 0) {
+            for (const entry of event.sources) {
+              parsedSources.push(voiceLiveLineSource(entry));
+            }
+          } else if (event.source_kind) {
+            parsedSources.push({
+              kind: event.source_kind,
+              ...(event.task_id ? { taskId: event.task_id } : {}),
+              ...(event.source_room_id ? { roomId: event.source_room_id } : {}),
+              ...(event.source_message_id
+                ? { messageId: event.source_message_id }
+                : {}),
+              ...(event.source_label ? { label: event.source_label } : {}),
+            });
+          }
+          if (parsedSources.length > 0) {
+            updateSources.set(id, parsedSources);
+          }
+        }
+        const previous = transcript.find((entry) => entry.id === id);
+        if (
+          !updates.has(id) &&
+          !(event.type === "reply_interrupted" && previous)
+        )
+          return;
         if (event.type === "reply_delta")
           updates.set(id, updates.get(id)! + (event.text ?? ""));
         else if (event.type === "reply_done" && event.text)
           updates.set(id, event.text);
-        const words = updates.get(id)!;
-        if (words) writeLine({ id, speaker: "live", text: words });
-        if (event.type === "reply_done" || event.type === "reply_interrupted")
+        const words =
+          (event.type === "reply_interrupted" ? event.text : undefined) ??
+          updates.get(id) ??
+          previous?.text ??
+          "";
+        const sources = updateSources.get(id);
+        const source = sources?.[0];
+        const pendingSpeech =
+          event.type !== "reply_done" && event.type !== "reply_interrupted";
+        if (words)
+          writeLine({
+            ...previous,
+            id,
+            speaker: "live",
+            text: words,
+            pending: pendingSpeech || undefined,
+            ...(event.played_ms !== undefined
+              ? { playedMs: event.played_ms }
+              : {}),
+            ...(event.type === "reply_interrupted"
+              ? { interrupted: true }
+              : {}),
+            ...(source ? { source } : {}),
+            ...(sources && sources.length > 0 ? { sources } : {}),
+          });
+        if (event.type === "reply_interrupted" && !words && previous) {
+          transcript.splice(transcript.indexOf(previous), 1);
+          options.onTranscript([...transcript]);
+        }
+        if (event.type === "reply_done" || event.type === "reply_interrupted") {
+          updateSources.delete(id);
           updates.delete(id);
+        }
         return;
       }
       if (event.type === "user_partial") {
@@ -416,6 +551,39 @@ export function createVoiceLiveArbiter(options: {
         if (!event.text?.trim() && activePartialTurnId !== undefined) {
           activePartialTurnId = undefined;
           syncThinking();
+        }
+        return;
+      }
+      if (event.type === "tool_started" || event.type === "tool_finished") {
+        if (event.turn_id) ensureTurn(event.turn_id).answered = true;
+        if (event.call_id && event.tool_name) {
+          upsertToolActivity({
+            callId: event.call_id,
+            turnId: event.turn_id ?? latestTurnId ?? "",
+            toolName: event.tool_name,
+            state:
+              event.tool_status ??
+              (event.type === "tool_started" ? "running" : "completed"),
+            ...(event.summary ? { summary: event.summary } : {}),
+          });
+        }
+        return;
+      }
+      if (event.type === "reply_saved" && event.turn_id) {
+        const turn = turns.get(event.turn_id);
+        if (turn) {
+          if (event.message_id) turn.replyMessageId = event.message_id;
+          turn.replySaveState =
+            event.save_status === "pending" ? "pending" : "saved";
+          showReply(event.turn_id, turn, false);
+        }
+        return;
+      }
+      if (event.type === "reply_save_failed" && event.turn_id) {
+        const turn = turns.get(event.turn_id);
+        if (turn) {
+          turn.replySaveState = "failed";
+          showReply(event.turn_id, turn, false);
         }
         return;
       }
@@ -450,6 +618,8 @@ export function createVoiceLiveArbiter(options: {
       }
       if (event.type === "reply_interrupted") {
         turn.interrupted = true;
+        if (event.played_ms !== undefined) turn.playedMs = event.played_ms;
+        if (event.text !== undefined) turn.reply = event.text;
         turn.settle();
         showReply(event.turn_id, turn, false);
         return;

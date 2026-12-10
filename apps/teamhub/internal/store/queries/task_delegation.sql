@@ -122,6 +122,7 @@ LIMIT 50;
 -- marks the latter, which have no Meta. quiet marks a Task started during a
 -- proactive wake or a Routine that serves a Tracking Item.
 SELECT item.id, item.title, item.description, item.created_at, item.quiet,
+       item.task_execution_status,
        EXISTS (SELECT 1 FROM voice_live_tasks voice WHERE voice.work_item_id=item.id)::boolean AS live
 FROM work_items item
 WHERE item.id IN (

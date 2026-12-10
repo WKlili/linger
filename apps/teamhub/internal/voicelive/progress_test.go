@@ -45,6 +45,35 @@ func TestRoomProgressListsWorkingAgentsAndTheLatestTwoFinished(t *testing.T) {
 	}
 }
 
+func TestRoomProgressDistinguishesQueuedWaitingAndWorkingRunsWithActivitySteps(t *testing.T) {
+	start := time.Date(2026, 10, 18, 9, 0, 0, 0, time.UTC)
+	runs := []ProgressRun{
+		{ID: "run-queued", Status: "queued", Agent: "Planner", CreatedAt: start},
+		{ID: "run-waiting", Status: "running", Agent: "Approver", CreatedAt: start.Add(time.Minute)},
+		{ID: "run-waiting-bg", Status: "running", Agent: "Coordinator", CreatedAt: start.Add(90 * time.Second)},
+		{ID: "run-working", Status: "running", Agent: "Builder", CreatedAt: start.Add(2 * time.Minute)},
+	}
+	events := []taskexecution.RunEvent{
+		{RunID: "run-waiting", Type: "status.changed", At: start.Add(90 * time.Second), Payload: []byte(`{"status":"waiting","title":"Waiting for approval"}`)},
+		{RunID: "run-waiting-bg", Type: "status.changed", At: start.Add(100 * time.Second), Payload: []byte(`{"status":"waiting_background"}`)},
+		{RunID: "run-working", Type: "status.changed", At: start.Add(2 * time.Minute), Payload: []byte(`{"status":"working","title":"Running checks"}`)},
+		{RunID: "run-working", Type: "activity.started", At: start.Add(150 * time.Second), Payload: []byte(`{"activity_id":"act-1","title":"Check calendar"}`)},
+	}
+	report := RoomProgress(start.Add(5*time.Minute), runs, events)
+	queued, _ := report["queued_agents"].([]map[string]any)
+	waiting, _ := report["waiting_agents"].([]map[string]any)
+	working, _ := report["working_agents"].([]map[string]any)
+	if len(queued) != 1 || queued[0]["agent"] != "Planner" || queued[0]["queued_for"] != "5m0s" {
+		t.Fatalf("queued=%v", queued)
+	}
+	if len(waiting) != 2 || waiting[0]["agent"] != "Coordinator" || waiting[0]["now"] != "waiting_background" || waiting[1]["agent"] != "Approver" || waiting[1]["now"] != "waiting" {
+		t.Fatalf("waiting=%v", waiting)
+	}
+	if len(working) != 1 || working[0]["agent"] != "Builder" || working[0]["active_step"] != "Check calendar" {
+		t.Fatalf("working=%v", working)
+	}
+}
+
 func TestTaskProgressReportsEachBackgroundTaskWithItsStateAndAge(t *testing.T) {
 	start := time.Date(2026, 10, 18, 9, 0, 0, 0, time.UTC)
 	report := TaskProgress(start.Add(10*time.Minute), []ProgressTask{

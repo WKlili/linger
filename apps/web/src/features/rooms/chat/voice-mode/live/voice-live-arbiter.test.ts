@@ -8,6 +8,7 @@ import {
   endVoiceModeTailMs,
   voiceLiveTurnSettleMs,
   type VoiceLiveLine,
+  type VoiceLiveToolActivity,
   type VoicePageSource,
 } from "./voice-live-arbiter";
 
@@ -32,6 +33,8 @@ function fixture(page?: VoicePageSource, isActive: () => boolean = () => true) {
   const exits: number[] = [];
   const thinkingHistory: boolean[] = [];
   let transcript: readonly VoiceLiveLine[] = [];
+  let toolActivities: readonly VoiceLiveToolActivity[] = [];
+  let activeTurnId: string | undefined;
   const arbiter = createVoiceLiveArbiter({
     voiceSessionId: () => "live-session",
     active: isActive,
@@ -46,8 +49,12 @@ function fixture(page?: VoicePageSource, isActive: () => boolean = () => true) {
     onTranscript: (lines) => {
       transcript = lines;
     },
-    onThinking: (thinking) => {
+    onThinking: (thinking, turnId) => {
       thinkingHistory.push(thinking);
+      activeTurnId = thinking ? turnId : undefined;
+    },
+    onToolActivity: (activities) => {
+      toolActivities = activities;
     },
     pageTools,
     ...(page ? { page } : {}),
@@ -60,6 +67,8 @@ function fixture(page?: VoicePageSource, isActive: () => boolean = () => true) {
     thinkingHistory,
     thinking: () => thinkingHistory.at(-1) ?? false,
     transcript: () => transcript,
+    toolActivities: () => toolActivities,
+    activeTurnId: () => activeTurnId,
     liveTexts: () =>
       transcript
         .filter((line) => line.speaker === "live")
@@ -138,21 +147,63 @@ describe("voice live arbiter", () => {
     ]);
   });
 
-  it("drops the live marker when an unanswered turn settles on fallback or exit", async () => {
+  it("sends a fallback live marker when an unanswered turn settles on fallback or exit", async () => {
     let active = true;
     const f = fixture(undefined, () => active);
     void f.arbiter.prepareTurn("lt_1", "Check my calendar")();
     active = false;
     await f.arbiter.settle();
-    expect(f.posts).toEqual([{ text: "Check my calendar", eventId: "lt_1" }]);
+    expect(f.posts).toEqual([
+      {
+        text: "Check my calendar",
+        eventId: "lt_1",
+        marker: {
+          voice_session_id: "live-session",
+          turn_id: "lt_1",
+          fallback: true,
+        },
+      },
+    ]);
 
     active = true;
     const f2 = fixture(undefined, () => active);
     void f2.arbiter.prepareTurn("lt_2", "Check my email")();
     f2.arbiter.dispose();
     await vi.waitFor(() =>
-      expect(f2.posts).toEqual([{ text: "Check my email", eventId: "lt_2" }]),
+      expect(f2.posts).toEqual([
+        {
+          text: "Check my email",
+          eventId: "lt_2",
+          marker: {
+            voice_session_id: "live-session",
+            turn_id: "lt_2",
+            fallback: true,
+          },
+        },
+      ]),
     );
+  });
+
+  it("keeps live ownership when a backend tool started before exit", async () => {
+    let active = true;
+    const f = fixture(undefined, () => active);
+    void f.arbiter.prepareTurn("lt_1", "Remind me tomorrow")();
+    f.arbiter.receive({
+      type: "tool_started",
+      turn_id: "lt_1",
+      call_id: "call_backend_1",
+      tool_name: "create_routine",
+      summary: "Creating routine",
+    });
+    active = false;
+    await f.arbiter.settle();
+    expect(f.posts).toEqual([
+      {
+        text: "Remind me tomorrow",
+        eventId: "lt_1",
+        marker: { voice_session_id: "live-session", turn_id: "lt_1" },
+      },
+    ]);
   });
 
   it("keeps the live marker when exiting after a turn already triggered a live tool request", async () => {
@@ -184,6 +235,27 @@ describe("voice live arbiter", () => {
     f.arbiter.receive({ type: "reply_interrupted", turn_id: "lt_1" });
     await vi.waitFor(() => expect(f.posts).toHaveLength(1));
     expect(f.liveTexts()).toEqual(["First"]);
+  });
+
+  it("keeps an interrupted answer and a follow-up repeating the prompt as distinct turns", async () => {
+    const f = fixture();
+    const first = f.arbiter.prepareTurn("lt_1", "Count to thirty")();
+    f.arbiter.receive({
+      type: "reply_delta",
+      turn_id: "lt_1",
+      text: "One, two",
+    });
+    f.arbiter.receive({
+      type: "reply_interrupted",
+      turn_id: "lt_1",
+      played_ms: 3657,
+    });
+    const second = f.arbiter.prepareTurn("lt_2", "Count to thirty faster")();
+    expect(f.activeTurnId()).toBe("lt_2");
+    f.arbiter.receive({ type: "reply_done", turn_id: "lt_2", text: "Okay" });
+    await Promise.all([first, second]);
+    expect(f.posts.map((post) => post.eventId)).toEqual(["lt_1", "lt_2"]);
+    expect(f.liveTexts()).toEqual(["One, two", "Okay"]);
   });
 
   it("keeps a turn the Human went on from with the call, away from Room Agents", async () => {
@@ -506,5 +578,159 @@ describe("voice live arbiter", () => {
       text: "Here are the release notes.",
     });
     expect(f.thinking()).toBe(false);
+  });
+
+  it("tracks direct Voice Live tool activities, reply save states, interruption cutoffs, and background sources", () => {
+    const f = fixture();
+    void f.arbiter.prepareTurn("lt_1", "Check my schedule")();
+    f.arbiter.receive({
+      type: "tool_started",
+      turn_id: "lt_1",
+      call_id: "call_1",
+      tool_name: "list_tasks",
+      summary: "Checking tasks",
+    });
+    expect(f.toolActivities()).toEqual([
+      {
+        callId: "call_1",
+        turnId: "lt_1",
+        toolName: "list_tasks",
+        state: "running",
+        summary: "Checking tasks",
+      },
+    ]);
+    expect(f.activeTurnId()).toBe("lt_1");
+
+    f.arbiter.receive({
+      type: "tool_finished",
+      turn_id: "lt_1",
+      call_id: "call_1",
+      tool_name: "list_tasks",
+      tool_status: "completed",
+      summary: "Checked tasks",
+    });
+    expect(f.toolActivities()).toEqual([
+      {
+        callId: "call_1",
+        turnId: "lt_1",
+        toolName: "list_tasks",
+        state: "completed",
+        summary: "Checked tasks",
+      },
+    ]);
+
+    f.arbiter.receive({
+      type: "reply_delta",
+      turn_id: "lt_1",
+      text: "You have two tasks in flight and one waiting.",
+    });
+    f.arbiter.receive({
+      type: "reply_interrupted",
+      turn_id: "lt_1",
+      text: "You have two tasks",
+      interrupted: true,
+      played_ms: 850,
+    });
+    expect(
+      f.transcript().find((line) => line.id === "lt_1:reply"),
+    ).toMatchObject({
+      text: "You have two tasks",
+      interrupted: true,
+      playedMs: 850,
+    });
+
+    f.arbiter.receive({
+      type: "reply_saved",
+      turn_id: "lt_1",
+      message_id: "msg-live-1",
+      save_status: "accepted",
+    });
+    expect(
+      f.transcript().find((line) => line.id === "lt_1:reply"),
+    ).toMatchObject({
+      messageId: "msg-live-1",
+      saveState: "saved",
+    });
+
+    // Unheard pre-buffer interruption removes the empty reply line.
+    void f.arbiter.prepareTurn("lt_2", "Second turn")();
+    f.arbiter.receive({
+      type: "reply_delta",
+      turn_id: "lt_2",
+      text: "Unheard words",
+    });
+    f.arbiter.receive({
+      type: "reply_interrupted",
+      turn_id: "lt_2",
+      text: "",
+      interrupted: true,
+      played_ms: 0,
+    });
+    expect(
+      f.transcript().find((line) => line.id === "lt_2:reply"),
+    ).toBeUndefined();
+
+    // Failed persistence marks saveState as failed so the row remains visible.
+    void f.arbiter.prepareTurn("lt_3", "Third turn")();
+    f.arbiter.receive({
+      type: "reply_done",
+      turn_id: "lt_3",
+      text: "Saved later.",
+    });
+    f.arbiter.receive({
+      type: "reply_save_failed",
+      turn_id: "lt_3",
+    });
+    expect(
+      f.transcript().find((line) => line.id === "lt_3:reply"),
+    ).toMatchObject({
+      saveState: "failed",
+    });
+
+    // Background speech attaches traceable source linkage.
+    f.arbiter.receive({
+      type: "speech_started",
+      speech_id: "speech_handoff_1",
+      source_kind: "handoff",
+      source_room_id: "room-ops",
+      source_message_id: "msg-handoff-1",
+      source_label: "Ops",
+    });
+    f.arbiter.receive({
+      type: "reply_delta",
+      speech_id: "speech_handoff_1",
+      text: "Ops asked for confirmation.",
+    });
+    f.arbiter.receive({
+      type: "reply_done",
+      speech_id: "speech_handoff_1",
+      text: "Ops asked for confirmation.",
+    });
+    expect(
+      f.transcript().find((line) => line.id === "speech_handoff_1"),
+    ).toMatchObject({
+      text: "Ops asked for confirmation.",
+      source: {
+        kind: "handoff",
+        roomId: "room-ops",
+        messageId: "msg-handoff-1",
+        label: "Ops",
+      },
+    });
+    f.arbiter.receive({
+      type: "reply_saved",
+      turn_id: "lt_3",
+      speech_id: "speech_handoff_1",
+      save_status: "accepted",
+      message_id: "msg-update",
+    });
+    expect(
+      f.transcript().find((line) => line.id === "speech_handoff_1"),
+    ).toMatchObject({ messageId: "msg-update", saveState: "saved" });
+    expect(
+      f.transcript().find((line) => line.id === "lt_3:reply"),
+    ).toMatchObject({
+      saveState: "failed",
+    });
   });
 });

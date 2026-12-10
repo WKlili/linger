@@ -185,7 +185,7 @@ func roomListItemModel(row store.ListRoomsForTenantAccountRow, creator store.Act
 	return model
 }
 
-func messageModel(id, tenantID, roomID, body string, segments []byte, messageKind string, cardContextMessageID, replyToMessageID, cardTitle, cardKind pgtype.Text, createdAt pgtype.Timestamptz, author store.Actor) (httpapi.Message, error) {
+func messageModel(id, tenantID, roomID, body string, segments []byte, messageKind string, cardContextMessageID, replyToMessageID, localRunID, cardTitle, cardKind pgtype.Text, createdAt pgtype.Timestamptz, author store.Actor) (httpapi.Message, error) {
 	content, err := storedMessageContent(body, segments)
 	if err != nil {
 		return httpapi.Message{}, err
@@ -203,6 +203,9 @@ func messageModel(id, tenantID, roomID, body string, segments []byte, messageKin
 	if replyToMessageID.Valid {
 		model.ReplyToMessageId = &replyToMessageID.String
 	}
+	if localRunID.Valid {
+		model.LocalRunId = &localRunID.String
+	}
 	if cardTitle.Valid {
 		model.CardTitle = &cardTitle.String
 	}
@@ -211,6 +214,48 @@ func messageModel(id, tenantID, roomID, body string, segments []byte, messageKin
 		model.CardKind = &kind
 	}
 	return model, nil
+}
+
+func (s *Service) hydrateMessageVoiceLiveMeta(ctx context.Context, messageIDs []string) (map[string]httpapi.MessageVoiceLiveMeta, error) {
+	result := make(map[string]httpapi.MessageVoiceLiveMeta)
+	if len(messageIDs) == 0 {
+		return result, nil
+	}
+	rows, err := s.queries.ListMessageVoiceLiveMeta(ctx, messageIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		meta := httpapi.MessageVoiceLiveMeta{
+			OwnerActorId:   &row.OwnerActorID,
+			VoiceSessionId: row.VoiceSessionID,
+			TurnId:         row.TurnID,
+			Role:           httpapi.MessageVoiceLiveMetaRole(row.Role),
+		}
+		if len(row.SpokenUpdate) > 0 {
+			if err := json.Unmarshal(row.SpokenUpdate, &meta.Update); err != nil {
+				return nil, err
+			}
+		}
+		if row.HumanMessageID != "" {
+			humanID := row.HumanMessageID
+			meta.HumanMessageId = &humanID
+		}
+		if row.Interrupted {
+			interrupted := true
+			meta.Interrupted = &interrupted
+		}
+		if row.PlayedMs.Valid {
+			played := int(row.PlayedMs.Int32)
+			meta.PlayedMs = &played
+		}
+		if row.ToolCallCount >= 0 {
+			count := int(row.ToolCallCount)
+			meta.ToolCallCount = &count
+		}
+		result[row.MessageID] = meta
+	}
+	return result, nil
 }
 
 func messageContextModel(messageID, body string, segments []byte, createdAt pgtype.Timestamptz, author store.Actor) (httpapi.MessageContext, error) {

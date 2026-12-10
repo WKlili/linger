@@ -45,6 +45,7 @@ type VoiceSession struct {
 	TenantID               string
 	RoomID                 string
 	CreatedByActorID       string
+	LiveAgentActorID       string
 	Status                 string
 	Purpose                string
 	CredentialGeneration   int64

@@ -4103,6 +4103,162 @@ describe("Room Message timeline cards", () => {
     );
   });
 
+  it("routes View activity by exact message provenance (voice_live and local_run_id) without jumping to an unrelated active Run", () => {
+    const onOpenAgentActivity = vi.fn();
+    const onOpenMessageActivity = vi.fn();
+    const onOpenVoiceActivity = vi.fn();
+    const activeUnrelatedRun = runStatus({
+      id: "run-status-unrelated",
+      run_id: "run-unrelated",
+    });
+    const voiceToolMessage: TeamHubMessage = {
+      ...ordinaryAgentMessage(),
+      id: "msg-voice-tool",
+      voice_live: {
+        owner_actor_id: "human-1",
+        voice_session_id: "vs-1",
+        turn_id: "lt_tools",
+        role: "reply",
+        tool_call_count: 2,
+      },
+    };
+    const historicalRunMessage = {
+      ...ordinaryAgentMessage(),
+      id: "msg-old-run",
+      local_run_id: "run-historical",
+    };
+    const interruptedVoiceReply: TeamHubMessage = {
+      ...ordinaryAgentMessage(),
+      id: "msg-voice-interrupted",
+      voice_live: {
+        owner_actor_id: "human-1",
+        voice_session_id: "vs-1",
+        turn_id: "lt_barge",
+        role: "reply",
+        interrupted: true,
+        played_ms: 3657,
+        tool_call_count: 0,
+      },
+    };
+    const unlinkedLegacyMessage = {
+      ...ordinaryAgentMessage(),
+      id: "msg-legacy-no-run",
+    };
+    renderTimeline(
+      [
+        voiceToolMessage,
+        historicalRunMessage,
+        interruptedVoiceReply,
+        unlinkedLegacyMessage,
+      ],
+      {
+        onOpenAgentActivity,
+        onOpenMessageActivity,
+        onOpenVoiceActivity,
+        runStatuses: [activeUnrelatedRun],
+        runtimePresentationEventsByRunStatusId: {
+          "run-status-unrelated": [runtimeStatusRecord("1", "working")],
+        },
+      },
+    );
+
+    function viewActivity(message: TeamHubMessage) {
+      fireEvent.click(
+        within(messageRow(message)).getByRole("button", {
+          name: "Open Codex status",
+        }),
+      );
+      fireEvent.click(screen.getByRole("menuitem", { name: "View activity" }));
+    }
+    viewActivity(voiceToolMessage);
+    expect(onOpenVoiceActivity).toHaveBeenLastCalledWith(
+      "agent-1",
+      "vs-1",
+      "lt_tools",
+    );
+    viewActivity(historicalRunMessage);
+    expect(onOpenMessageActivity).toHaveBeenLastCalledWith(
+      "agent-1",
+      "msg-old-run",
+    );
+    expect(
+      within(messageRow(interruptedVoiceReply)).getByText("Interrupted"),
+    ).toBeVisible();
+    viewActivity(interruptedVoiceReply);
+    expect(onOpenVoiceActivity).toHaveBeenLastCalledWith(
+      "agent-1",
+      "vs-1",
+      "lt_barge",
+    );
+    viewActivity(unlinkedLegacyMessage);
+    expect(onOpenMessageActivity).toHaveBeenLastCalledWith(
+      "agent-1",
+      "msg-legacy-no-run",
+    );
+    expect(onOpenAgentActivity).not.toHaveBeenCalled();
+  });
+
+  it("coexists Voice Live direct tool activity alongside an active same-Agent Run in Dock without mounting Stop on voice activity", () => {
+    const onViewVoiceActivity = vi.fn();
+    const cancelRoomRun = vi.fn();
+    const voiceOnly = render(
+      <AgentStreamingStatusDock
+        cancelRoomRun={cancelRoomRun}
+        onViewVoiceActivity={onViewVoiceActivity}
+        voiceLiveActivity={{
+          active: true,
+          activeTool: {
+            callId: "call_1",
+            summary: "Checking tasks",
+            toolName: "list_tasks",
+          },
+          agent: { display_name: "Codex", id: "agent-1", kind: "agent" },
+          turnId: "lt_1",
+          voiceSessionId: "vs-1",
+        }}
+      />,
+    );
+    expect(screen.getByText("Checking tasks")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Stop Codex/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Open .* activity/i }));
+    expect(onViewVoiceActivity).toHaveBeenCalledWith("vs-1", "lt_1", {
+      display_name: "Codex",
+      id: "agent-1",
+      kind: "agent",
+    });
+    voiceOnly.unmount();
+
+    // Coexistence check: when the same Agent ALSO has an active Room Run, both
+    // stay valid entries without crashing or clobbering the Run's Stop button.
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <AgentStreamingStatusDock
+          cancelRoomRun={cancelRoomRun}
+          onViewVoiceActivity={onViewVoiceActivity}
+          runStatuses={[runStatus({ run_id: "run-coexist" })]}
+          runtimePresentationEventsByRunStatusId={{
+            "run-status-1": [
+              runtimeStatusRecord("1", "working", "Drafting doc"),
+            ],
+          }}
+          voiceLiveActivity={{
+            active: true,
+            activeTool: {
+              callId: "call_2",
+              summary: "Reading page",
+              toolName: "read_page",
+            },
+            agent: { display_name: "Codex", id: "agent-1", kind: "agent" },
+            turnId: "lt_2",
+            voiceSessionId: "vs-1",
+          }}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTestId("agent-streaming-status-dock")).toBeVisible();
+    expect(screen.getByRole("button", { name: /Stop Codex/i })).toBeVisible();
+  });
+
   it("does not present completed activity history as live", () => {
     const message = ordinaryAgentMessage();
 
@@ -4591,6 +4747,12 @@ function renderTimeline(
     onOpenAgentActivity?: ComponentProps<
       typeof MessageTimeline
     >["onOpenAgentActivity"];
+    onOpenMessageActivity?: ComponentProps<
+      typeof MessageTimeline
+    >["onOpenMessageActivity"];
+    onOpenVoiceActivity?: ComponentProps<
+      typeof MessageTimeline
+    >["onOpenVoiceActivity"];
     onForwardMessage?: (message: TeamHubMessage) => void;
     onOpenArtifact?: ComponentProps<typeof MessageTimeline>["onOpenArtifact"];
     onOpenMessageFile?: ComponentProps<
@@ -4706,7 +4868,7 @@ function ordinaryHumanMessage(): TeamHubMessage {
 function messageRow(message: TeamHubMessage): HTMLElement {
   const row = screen
     .getAllByRole("article")
-    .find((candidate) => within(candidate).queryByText(message.raw_message));
+    .find((candidate) => candidate.dataset.messageId === message.id);
   expect(row).toBeDefined();
   return row!;
 }

@@ -45,7 +45,7 @@ SELECT * FROM room_handoffs WHERE id=sqlc.arg(id)::text FOR UPDATE;
 UPDATE room_handoffs SET state=sqlc.arg(state)::text WHERE id=sqlc.arg(id)::text;
 
 -- name: CreateRoomHandoffReport :exec
-INSERT INTO room_handoff_reports(message_id,handoff_id,voice_session_id)
+INSERT INTO room_handoff_reports(message_id,handoff_id,voice_session_id,handoff_state)
 SELECT sqlc.arg(message_id)::text,handoff.id,(
  SELECT voice.id FROM voice_sessions voice
  WHERE voice.room_id=handoff.origin_room_id AND voice.created_by_actor_id=handoff.human_actor_id
@@ -53,14 +53,14 @@ SELECT sqlc.arg(message_id)::text,handoff.id,(
    AND voice.purpose='chat_live' AND voice.status IN ('provisioning','connected','reconnecting')
    AND voice.live_lease_until>clock_timestamp()
  ORDER BY voice.created_at DESC,voice.id LIMIT 1
-)
+),sqlc.arg(handoff_state)::text
 FROM room_handoffs handoff WHERE handoff.id=sqlc.arg(handoff_id)::text;
 
 -- name: ListVoiceLiveRoomReports :many
 -- Private reports remain in the direct chat after the call ends. Only new,
 -- untold reports for this Human's AnotherMe are spoken during this call.
 SELECT report.message_id,handoff.id AS handoff_id,handoff.room_id,room.name AS room_name,
-  handoff.state,message.body
+  coalesce(report.handoff_state,handoff.state)::text AS state,message.body
 FROM room_handoff_reports report
 JOIN room_handoffs handoff ON handoff.id=report.handoff_id
 JOIN messages message ON message.id=report.message_id
@@ -100,7 +100,8 @@ FOR KEY SHARE OF member;
 
 -- name: ListAgentMessageRoomHandoffs :many
 -- Attach routing only to reports the history read already authorized.
-SELECT report.message_id,handoff.id AS handoff_id,handoff.room_id,room.name AS room_name,handoff.state
+SELECT report.message_id,handoff.id AS handoff_id,handoff.room_id,room.name AS room_name,
+  coalesce(report.handoff_state,handoff.state)::text AS state
 FROM room_handoff_reports report
 JOIN room_handoffs handoff ON handoff.id=report.handoff_id
 JOIN rooms room ON room.id=handoff.room_id

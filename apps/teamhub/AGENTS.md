@@ -446,6 +446,13 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   without active recording expire after 2 minutes regardless of failure code,
   and `closing` sessions force-close after 5 minutes measured after no
   `finalizing` Capture remains even if LiveKit remains unreachable.
+- Only the Human who owns a Voice Live session and still has Room access can
+  read its turn activity. The public operations contain summaries and status
+  codes. Room messages carry the session owner's Actor ID in history and
+  realtime events. A pending spoken reply protects a closed session from
+  retention for seven days after staging. Older pending rows cascade on
+  session deletion. If the reply Agent has left or changed, reconciliation
+  discards the pending replies for that turn.
 - A stopped Capture whose recorder saved no audio is not failed outright: its
   epoch fails with `audio_unavailable` and materialization finalizes the
   Capture from its live transcript, without an audio Document, once that

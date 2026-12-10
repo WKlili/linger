@@ -24,6 +24,8 @@ export interface PanelTab {
   activityRunStatusId?: string;
   activityRunId?: string;
   activityRoomId?: string;
+  voiceSessionId?: string;
+  voiceTurnId?: string;
   taskId?: string;
   anchorMessageId?: string;
   actorId?: string;

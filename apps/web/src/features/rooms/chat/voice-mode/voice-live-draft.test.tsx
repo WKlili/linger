@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { VoiceCapabilitiesContext } from "@/features/rooms/voice-control/voice-control-context";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
@@ -342,6 +342,34 @@ describe("VoiceLiveReplyRow", () => {
     ]);
   });
 
+  it("opens the same direct voice turn while its reply is still being saved", () => {
+    const onOpenVoiceActivity = vi.fn();
+    render(
+      <VoiceLiveReplyRow
+        reply={{
+          actor: agentActor,
+          id: "lt_1:reply",
+          voiceSessionId: "vs-1",
+          pending: false,
+          interrupted: true,
+          saveState: "pending",
+          text: "One, two",
+        }}
+        onOpenVoiceActivity={onOpenVoiceActivity}
+      />,
+    );
+    fireEvent.pointerEnter(
+      screen.getByRole("button", { name: "Open Linger profile" }),
+      { pointerType: "mouse" },
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "View activity" }));
+    expect(onOpenVoiceActivity).toHaveBeenCalledWith(
+      agentActor.id,
+      "vs-1",
+      "lt_1",
+    );
+  });
+
   it("omits avatar and author header when continuing a group", () => {
     render(
       <VoiceLiveReplyRow
@@ -673,16 +701,24 @@ describe("buildVoiceLiveTimelineEntries", () => {
 });
 
 describe("resolveRoomLiveReplies", () => {
-  it("matches settled replies to persisted messages and keeps generating replies visible", () => {
+  it("matches settled replies strictly by authoritative messageId or voice_live metadata and keeps generating replies visible", () => {
     const startedAt = "2026-11-30T15:00:00.000Z";
-    const messages = [
+    const messages: TeamHubMessage[] = [
       agentMessage("msg-old", "Sure.", "2026-11-30T14:50:00.000Z"),
-      agentMessage("msg-1", "Sure.", "2026-11-30T15:00:05.000Z"),
+      {
+        ...agentMessage("msg-1", "Sure.", "2026-11-30T15:00:05.000Z"),
+        voice_live: {
+          voice_session_id: "vs-1",
+          turn_id: "lt_1",
+          role: "reply",
+        },
+      },
     ];
     const result = resolveRoomLiveReplies({
       actor: agentActor,
       messages,
       startedAt,
+      voiceSessionId: "vs-1",
       transcript: [
         { id: "lt_1", speaker: "you", text: "Hi" },
         { id: "lt_1:reply", speaker: "live", text: "Sure." },
@@ -695,6 +731,7 @@ describe("resolveRoomLiveReplies", () => {
     expect(result.replies).toEqual([
       {
         actor: agentActor,
+        voiceSessionId: "vs-1",
         id: "lt_2:reply",
         pending: true,
         text: "Sure.",
@@ -702,59 +739,69 @@ describe("resolveRoomLiveReplies", () => {
     ]);
   });
 
-  it("ignores same-text messages from other agents in a group room", () => {
+  it("never retires a Live reply against an unrelated ordinary Agent message with identical text", () => {
     const startedAt = "2026-11-30T15:00:00.000Z";
-    const otherAgent = {
-      ...agentActor,
-      display_name: "Other Agent",
-      id: "agent-other",
-    };
-    const otherMessage: TeamHubMessage = {
-      ...agentMessage("msg-other", "Done.", "2026-11-30T15:00:04.000Z"),
-      author: otherAgent,
-    };
+    const sameTextOrdinaryReply = agentMessage(
+      "msg-ordinary",
+      "Done.",
+      "2026-11-30T15:00:04.000Z",
+    );
     const result = resolveRoomLiveReplies({
       actor: agentActor,
-      messages: [otherMessage],
+      messages: [sameTextOrdinaryReply],
       startedAt,
+      voiceSessionId: "vs-1",
       transcript: [
         { id: "lt_1", speaker: "you", text: "Check" },
-        { id: "lt_1:reply", speaker: "live", text: "Done." },
+        {
+          id: "lt_1:reply",
+          speaker: "live",
+          text: "Done.",
+          saveState: "pending",
+        },
       ],
     });
     expect([...result.settledMessageIds]).toEqual([]);
     expect(result.replies).toEqual([
       {
         actor: agentActor,
+        voiceSessionId: "vs-1",
         id: "lt_1:reply",
         pending: false,
+        saveState: "pending",
         text: "Done.",
       },
     ]);
   });
 
-  it("does not suppress a repeated same-text reply with an earlier baseline message", () => {
+  it("settles by authoritative line.messageId even when voice_live metadata is absent", () => {
     const startedAt = "2026-11-30T15:00:00.000Z";
     const earlierSameText = agentMessage(
       "msg-earlier",
       "Done.",
       "2026-11-30T15:00:02.000Z",
     );
-    const excludedMessageIdsByLineId = new Map<string, ReadonlySet<string>>([
-      ["lt_2:reply", new Set(["msg-earlier"])],
-    ]);
     const beforePersist = resolveRoomLiveReplies({
       actor: agentActor,
-      excludedMessageIdsByLineId,
       messages: [earlierSameText],
       startedAt,
-      transcript: [{ id: "lt_2:reply", speaker: "live", text: "Done." }],
+      voiceSessionId: "vs-1",
+      transcript: [
+        {
+          id: "lt_2:reply",
+          speaker: "live",
+          text: "Done.",
+          messageId: "msg-turn-2",
+        },
+      ],
     });
     expect([...beforePersist.settledMessageIds]).toEqual([]);
     expect(beforePersist.replies).toEqual([
       {
         actor: agentActor,
+        voiceSessionId: "vs-1",
         id: "lt_2:reply",
+        messageId: "msg-turn-2",
         pending: false,
         text: "Done.",
       },
@@ -767,25 +814,40 @@ describe("resolveRoomLiveReplies", () => {
     );
     const afterPersist = resolveRoomLiveReplies({
       actor: agentActor,
-      excludedMessageIdsByLineId,
       messages: [earlierSameText, persistedReply],
       startedAt,
-      transcript: [{ id: "lt_2:reply", speaker: "live", text: "Done." }],
+      voiceSessionId: "vs-1",
+      transcript: [
+        {
+          id: "lt_2:reply",
+          speaker: "live",
+          text: "Done.",
+          messageId: "msg-turn-2",
+        },
+      ],
     });
     expect([...afterPersist.settledMessageIds]).toEqual(["msg-turn-2"]);
     expect(afterPersist.replies).toEqual([]);
   });
 
-  it("matches persisted replies monotonically in turn order", () => {
+  it("matches each turn independently by voice_live turn_id regardless of text order", () => {
     const startedAt = "2026-11-30T15:00:00.000Z";
-    const messages = [
+    const messages: TeamHubMessage[] = [
       agentMessage("msg-0", "Done.", "2026-11-30T15:00:01.000Z"),
-      agentMessage("msg-1", "First.", "2026-11-30T15:00:04.000Z"),
+      {
+        ...agentMessage("msg-1", "First.", "2026-11-30T15:00:04.000Z"),
+        voice_live: {
+          voice_session_id: "vs-1",
+          turn_id: "lt_1",
+          role: "reply",
+        },
+      },
     ];
     const result = resolveRoomLiveReplies({
       actor: agentActor,
       messages,
       startedAt,
+      voiceSessionId: "vs-1",
       transcript: [
         { id: "lt_1:reply", speaker: "live", text: "First." },
         { id: "lt_2:reply", speaker: "live", text: "Done." },
@@ -795,6 +857,7 @@ describe("resolveRoomLiveReplies", () => {
     expect(result.replies).toEqual([
       {
         actor: agentActor,
+        voiceSessionId: "vs-1",
         id: "lt_2:reply",
         pending: false,
         text: "Done.",
@@ -802,49 +865,195 @@ describe("resolveRoomLiveReplies", () => {
     ]);
   });
 
-  it("ignores unpersisted background update lines so they never consume real replies", () => {
+  it("keeps traceable background spoken announcements linked to room messages or tasks", () => {
     const startedAt = "2026-11-30T15:00:00.000Z";
-    const messages = [
-      agentMessage("msg-1", "Done.", "2026-11-30T15:00:05.000Z"),
-    ];
+    const reportMessage = agentMessage(
+      "msg-handoff-1",
+      "Budget confirmed.",
+      "2026-11-30T15:00:03.000Z",
+    );
+    const liveReplyMessage: TeamHubMessage = {
+      ...agentMessage("msg-1", "Done.", "2026-11-30T15:00:05.000Z"),
+      voice_live: {
+        voice_session_id: "vs-1",
+        turn_id: "lt_1",
+        role: "reply",
+      },
+    };
     const result = resolveRoomLiveReplies({
       actor: agentActor,
-      messages,
+      messages: [reportMessage, liveReplyMessage],
       startedAt,
+      voiceSessionId: "vs-1",
       transcript: [
-        { id: "speech_bg_1", speaker: "live", text: "Done." },
+        {
+          id: "speech_bg_1",
+          speaker: "live",
+          text: "Travel room reported back.",
+          source: {
+            kind: "handoff",
+            roomId: "room-travel",
+            messageId: "msg-handoff-1",
+            label: "Travel",
+          },
+        },
         { id: "lt_1:reply", speaker: "live", text: "Done." },
       ],
     });
     expect([...result.settledMessageIds]).toEqual(["msg-1"]);
-    expect(result.replies).toEqual([]);
+    expect(result.replies).toEqual([
+      {
+        actor: agentActor,
+        id: "speech_bg_1",
+        linkedMessageId: "msg-handoff-1",
+        linkedSources: [
+          {
+            kind: "message",
+            id: "msg-handoff-1",
+            label: "Travel",
+          },
+        ],
+        pending: false,
+        source: {
+          kind: "handoff",
+          roomId: "room-travel",
+          messageId: "msg-handoff-1",
+          label: "Travel",
+        },
+        sources: [
+          {
+            kind: "handoff",
+            roomId: "room-travel",
+            messageId: "msg-handoff-1",
+            label: "Travel",
+          },
+        ],
+        text: "Travel room reported back.",
+      },
+    ]);
   });
 
-  it("deduplicates a still-pending live reply when its post-baseline persisted message lands early", () => {
-    const startedAt = "2026-11-30T15:00:00.000Z";
-    const earlier = agentMessage(
-      "msg-earlier",
-      "Done.",
-      "2026-11-30T15:00:02.000Z",
+  it("renders interrupted notice, failure alert, and traceable background links in VoiceLiveReplyRow", () => {
+    const onOpenLinkedMessage = vi.fn();
+    const onOpenLinkedTask = vi.fn();
+    const { rerender } = render(
+      <VoiceLiveReplyRow
+        onOpenLinkedMessage={onOpenLinkedMessage}
+        reply={{
+          actor: agentActor,
+          id: "lt_1:reply",
+          interrupted: true,
+          pending: false,
+          playedMs: 640,
+          saveState: "failed",
+          text: "Half spoken reply",
+        }}
+      />,
     );
-    const persisted = agentMessage(
-      "msg-committed",
-      "Done.",
-      "2026-11-30T15:00:06.000Z",
+    expect(screen.getByText("Interrupted")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Reply could not be saved to Room history.",
     );
-    const excludedMessageIdsByLineId = new Map<string, ReadonlySet<string>>([
-      ["lt_2:reply", new Set(["msg-earlier"])],
-    ]);
-    const result = resolveRoomLiveReplies({
+
+    rerender(
+      <VoiceLiveReplyRow
+        onOpenLinkedMessage={onOpenLinkedMessage}
+        onOpenLinkedTask={onOpenLinkedTask}
+        reply={{
+          actor: agentActor,
+          id: "speech_bg_1",
+          linkedMessageId: "msg-handoff-1",
+          pending: false,
+          source: {
+            kind: "handoff",
+            messageId: "msg-handoff-1",
+            label: "Travel",
+          },
+          text: "Travel room has an update.",
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "View report" }));
+    expect(onOpenLinkedMessage).toHaveBeenCalledWith("msg-handoff-1");
+
+    rerender(
+      <VoiceLiveReplyRow
+        onOpenLinkedTask={onOpenLinkedTask}
+        reply={{
+          actor: agentActor,
+          id: "speech_task_1",
+          pending: false,
+          source: {
+            kind: "task",
+            taskId: "task-9",
+            label: "Compare flights",
+          },
+          text: "Flight comparison is ready.",
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "View task" }));
+    expect(onOpenLinkedTask).toHaveBeenCalledWith("task-9");
+
+    rerender(
+      <VoiceLiveReplyRow
+        onOpenLinkedMessage={onOpenLinkedMessage}
+        onOpenLinkedTask={onOpenLinkedTask}
+        reply={{
+          actor: agentActor,
+          id: "speech_multi_1",
+          linkedMessageId: "msg-handoff-1",
+          linkedSources: [
+            { kind: "message", id: "msg-handoff-1", label: "Travel" },
+            { kind: "message", id: "msg-handoff-2", label: "Design" },
+          ],
+          pending: false,
+          text: "Travel and Design both reported back.",
+        }}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "View report · Travel" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "View report · Design" }),
+    );
+    expect(onOpenLinkedMessage).toHaveBeenCalledWith("msg-handoff-1");
+    expect(onOpenLinkedMessage).toHaveBeenCalledWith("msg-handoff-2");
+  });
+
+  it("settles pending speech and a reply independently when Room events arrive before receipts", () => {
+    const voice = {
+      voice_session_id: "vs-1",
+      turn_id: "lt_2",
+      role: "reply" as const,
+    };
+    const speech = {
+      ...agentMessage("msg-update", "Done.", "2026-11-30T15:00:06.000Z"),
+      voice_live: { ...voice, update: { speech_id: "update_1", sources: [] } },
+    };
+    const reply = {
+      ...agentMessage("msg-reply", "Done.", "2026-11-30T15:00:01.000Z"),
+      voice_live: voice,
+    };
+    const transcript = [
+      { id: "lt_2:reply", speaker: "live", text: "Done.", pending: true },
+      { id: "update_1", speaker: "live", text: "Done.", pending: true },
+    ] as const;
+    const input = {
       actor: agentActor,
-      excludedMessageIdsByLineId,
-      messages: [earlier, persisted],
-      startedAt,
-      transcript: [
-        { id: "lt_2:reply", speaker: "live", text: "Done.", pending: true },
-      ],
+      startedAt: "2026-11-30T15:00:00.000Z",
+      transcript,
+      voiceSessionId: "vs-1",
+    };
+    const early = resolveRoomLiveReplies({ ...input, messages: [speech] });
+    expect(early.replies.map((line) => line.id)).toEqual(["lt_2:reply"]);
+    expect([...early.settledMessageIds]).toEqual(["msg-update"]);
+    const settled = resolveRoomLiveReplies({
+      ...input,
+      messages: [reply, speech],
     });
-    expect(result.replies).toEqual([]);
-    expect([...result.settledMessageIds]).toEqual(["msg-committed"]);
+    expect(settled.replies).toEqual([]);
+    expect([...settled.settledMessageIds]).toEqual(["msg-reply", "msg-update"]);
   });
 });

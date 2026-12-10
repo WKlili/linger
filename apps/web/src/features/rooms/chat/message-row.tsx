@@ -94,6 +94,7 @@ import { ReplyContext } from "./reply-context";
 import { RoomNoticeRow } from "./room-notice-row";
 import { ThreadReplyPreview } from "./thread-reply-preview";
 import { OWN_ENTRANCE_MS, ownSendStartedAt } from "./recent-own-sends";
+import { voiceChatMessages } from "./voice-mode/voice-chat.messages";
 import { isVoiceTurnIdempotencyKey } from "./voice-mode/voice-turn-key";
 
 const SENDING_NOTICE_DELAY_MS = 1000;
@@ -134,6 +135,7 @@ interface MessageRowProps {
   /** Documents whose metadata is still loading; their cards hold a placeholder. */
   loadingDocumentIds?: ReadonlySet<string>;
   message: TeamHubMessage;
+  voiceSourceLinks?: React.ReactNode;
   openingGreeting?: string;
   messageFilePreview?: "enabled" | "disabled";
   onCardDecision: (decision: RoomCardDecision) => Promise<void> | void;
@@ -243,6 +245,7 @@ function ConversationMessageRow({
   loadingDocumentIds = EMPTY_DOCUMENT_IDS,
   message,
   openingGreeting,
+  voiceSourceLinks,
   messageFilePreview = "enabled",
   onCardDecision,
   onOpenArtifact,
@@ -353,6 +356,9 @@ function ConversationMessageRow({
   ) : null;
   const reactionsUnderBubble = Boolean(
     reactionBar && message.reactions?.length,
+  );
+  const isVoiceInterrupted = Boolean(
+    message.voice_live?.role === "reply" && message.voice_live.interrupted,
   );
   const messageActions = (
     <ConversationMessageActions
@@ -633,10 +639,10 @@ function ConversationMessageRow({
         ) : null}
       </div>
       <div className="room-message-content min-w-0 flex-1">
-        {!isOwn && showAuthor ? (
+        {!isOwn && (showAuthor || isVoiceInterrupted) ? (
           <div className="room-message-header flex min-w-0 items-center gap-2">
-            {!isOwn && showAuthor ? (
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+              {showAuthor ? (
                 <button
                   className="room-message-author actor-profile-inline-trigger inline-flex max-w-full items-center truncate rounded text-sm leading-5 text-app-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus"
                   onClick={() => onMentionAuthor?.(message.author)}
@@ -665,8 +671,16 @@ function ConversationMessageRow({
                   ) : null}
                   <span className="truncate">{authorName}</span>
                 </button>
-              </div>
-            ) : null}
+              ) : null}
+              {isVoiceInterrupted ? (
+                <span
+                  className="text-xs text-app-muted"
+                  data-testid="message-voice-interrupted"
+                >
+                  {t(voiceChatMessages.liveReplyInterrupted)}
+                </span>
+              ) : null}
+            </div>
           </div>
         ) : null}
         {isAgent && message.routine_name ? (
@@ -789,6 +803,7 @@ function ConversationMessageRow({
               })
             )}
 
+            {voiceSourceLinks}
             {card ? (
               <RoomMessageCard
                 actorDisplayNames={actorDisplayNames}
@@ -838,6 +853,7 @@ function MessageAuthorAvatar({
           <AgentStatusAvatar
             actorId={message.author.id}
             cheer={cheer.count}
+            message={message}
             name={name}
             onOpenProfile={onOpenProfile}
           />

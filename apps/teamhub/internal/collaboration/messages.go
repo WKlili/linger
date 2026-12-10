@@ -42,6 +42,14 @@ func (s *Service) CreateMessage(ctx context.Context, accountID, roomID string, r
 	if err := idempotency.Lock(ctx, tx, idempotency.AccountKey(accountID, operation, key)); err != nil {
 		return idempotency.Result{}, err
 	}
+	// Canonical lock order: acquire any voice_live_turn lock before Room, Task,
+	// membership, or Document locks so Human turn ownership resolution, tool
+	// admission, and reply reconciliation never deadlock.
+	if turn := content.voiceLiveTurn; turn != nil {
+		if err := voicelive.LockTurn(ctx, tx, turn.VoiceSessionId, turn.TurnId); err != nil {
+			return idempotency.Result{}, err
+		}
+	}
 	queries := s.queries.WithTx(tx)
 	tenantID, err := queries.GetRoomTenantID(ctx, roomID)
 	if err != nil {
@@ -166,13 +174,32 @@ func (s *Service) CreateMessage(ctx context.Context, accountID, roomID string, r
 	if err != nil {
 		return idempotency.Result{}, err
 	}
+	var liveOwnership voicelive.TurnOwnershipResult
+	if turn := content.voiceLiveTurn; turn != nil {
+		fallback := turn.Fallback != nil && *turn.Fallback
+		liveOwnership, err = voicelive.ResolveTurnOwnership(ctx, queries, actor.ID, room.ID, turn.VoiceSessionId, turn.TurnId, fallback)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+	}
+	var voiceLiveMeta *messagecreation.VoiceLiveMeta
+	if turn := content.voiceLiveTurn; turn != nil && liveOwnership.LiveOwned {
+		voiceLiveMeta = &messagecreation.VoiceLiveMeta{
+			OwnerActorID:   actor.ID,
+			VoiceSessionID: turn.VoiceSessionId,
+			TurnID:         turn.TurnId,
+			Role:           "human",
+			HumanMessageID: messageID,
+		}
+	}
 	// The Human front checked the content against the Message contract and its
 	// skills, and admitted the mentioned Actors above.
 	message, err := messagecreation.Persist(ctx, queries, messagecreation.Draft{
 		ID: messageID, TenantID: room.TenantID, RoomID: room.ID, Author: actor,
 		Content:           messagecreation.Content{RawMessage: content.rawMessage, Segments: segments},
 		ContextMessageIDs: content.contextMessageIDs, Attachments: attachments,
-		Validated: true, Mentions: mentionTargets, SuppressMentionSignals: content.voiceLiveTurn != nil,
+		Validated: true, Mentions: mentionTargets, SuppressMentionSignals: liveOwnership.LiveOwned,
+		VoiceLive: voiceLiveMeta,
 	})
 	switch {
 	case errors.Is(err, messagecreation.ErrInvalidContext):
@@ -182,35 +209,39 @@ func (s *Service) CreateMessage(ctx context.Context, accountID, roomID string, r
 	case err != nil:
 		return idempotency.Result{}, err
 	}
-	if turn := content.voiceLiveTurn; turn != nil {
-		if err := voicelive.RecordHumanTurn(ctx, queries, actor.ID, room.ID, turn.VoiceSessionId, turn.TurnId, message.Message.ID); err != nil {
+	if turn := content.voiceLiveTurn; turn != nil && liveOwnership.RecordTurn {
+		if err := voicelive.RecordHumanTurnWithOwnership(ctx, queries, turn.VoiceSessionId, turn.TurnId, message.Message.ID, liveOwnership.Ownership); err != nil {
 			return idempotency.Result{}, err
 		}
 	}
-	message.AfterEvent = func(ctx context.Context, roomSeq int64) (int64, error) {
-		segments, err := json.Marshal(message.Message.Segments)
-		if err != nil {
-			return 0, err
-		}
-		promotion, err := taskexecution.PromoteLockedHumanTaskRoomMessage(ctx, queries, taskInputTarget, taskexecution.HumanTaskRoomMessageInput{
-			TenantID: room.TenantID, RoomID: room.ID, AuthorActorID: actor.ID,
-			MessageKind: message.Message.MessageKind,
-			Message: taskexecution.TurnMessageInput{
-				MessageID: message.Message.ID, RawMessage: message.Message.RawMessage, Segments: segments,
-				Author: &taskexecution.TurnMessageAuthor{
-					ActorID: actor.ID, Kind: actor.Kind, DisplayName: actor.DisplayName,
+	// A Live-owned voice turn stays inside the Live session and never auto-steers
+	// a running Task Work Room; explicit reply_to_task remains the steering path.
+	if !liveOwnership.LiveOwned {
+		message.AfterEvent = func(ctx context.Context, roomSeq int64) (int64, error) {
+			segments, err := json.Marshal(message.Message.Segments)
+			if err != nil {
+				return 0, err
+			}
+			promotion, err := taskexecution.PromoteLockedHumanTaskRoomMessage(ctx, queries, taskInputTarget, taskexecution.HumanTaskRoomMessageInput{
+				TenantID: room.TenantID, RoomID: room.ID, AuthorActorID: actor.ID,
+				MessageKind: message.Message.MessageKind,
+				Message: taskexecution.TurnMessageInput{
+					MessageID: message.Message.ID, RawMessage: message.Message.RawMessage, Segments: segments,
+					Author: &taskexecution.TurnMessageAuthor{
+						ActorID: actor.ID, Kind: actor.Kind, DisplayName: actor.DisplayName,
+					},
 				},
-			},
-		})
-		if err != nil || !promotion.Promoted {
-			return roomSeq, err
+			})
+			if err != nil || !promotion.Promoted {
+				return roomSeq, err
+			}
+			return promotion.RoomSeq, nil
 		}
-		return promotion.RoomSeq, nil
 	}
 	// AnotherMe reads its setup status just ahead of the Human's first own
 	// Message while setup is open. A Live voice turn wakes no one, so it
 	// leaves the status to the next typed Message.
-	if s.typedCards != nil && content.voiceLiveTurn == nil {
+	if s.typedCards != nil && !liveOwnership.LiveOwned {
 		status, found, err := s.typedCards.OnboardingProgressTx(ctx, tx, queries, room, actor)
 		if err != nil {
 			return idempotency.Result{}, err
@@ -224,6 +255,11 @@ func (s *Service) CreateMessage(ctx context.Context, accountID, roomID string, r
 	published, err := messagecreation.Publish(ctx, queries, message)
 	if err != nil {
 		return idempotency.Result{}, err
+	}
+	if turn := content.voiceLiveTurn; turn != nil && liveOwnership.LiveOwned {
+		if err := voicelive.ReconcilePendingReplies(ctx, queries, turn.VoiceSessionId, turn.TurnId, message.Message.ID); err != nil {
+			return idempotency.Result{}, err
+		}
 	}
 	if err := idempotency.Save(ctx, tx, idempotency.AccountKey(accountID, operation, key), requestHash, idempotency.Record{ResourceID: message.Message.ID, Status: http.StatusCreated, Body: published.Payload}); err != nil {
 		return idempotency.Result{}, err

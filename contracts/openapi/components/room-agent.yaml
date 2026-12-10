@@ -198,6 +198,12 @@ components:
           minLength: 1
           maxLength: 1000
           description: The reason TeamHub recorded when the Run was canceled, such as task_terminal.
+        source_message_ids:
+          type: array
+          maxItems: 500
+          description: Explicit Room Message IDs that triggered this Run, for exact prompt attribution without timestamp guessing.
+          items:
+            $ref: "./common.yaml#/components/schemas/Id"
         created_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
         updated_at:

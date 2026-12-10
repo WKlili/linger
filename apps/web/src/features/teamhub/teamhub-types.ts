@@ -186,6 +186,8 @@ export type TeamHubPersonalProfileGenerationSourceInput =
 export type TeamHubCurrentIdentity = components["schemas"]["CurrentIdentity"];
 export type TeamHubErrorResponse = components["schemas"]["ErrorResponse"];
 export type TeamHubMessage = components["schemas"]["Message"];
+export type TeamHubMessageVoiceLiveMeta =
+  components["schemas"]["MessageVoiceLiveMeta"];
 export type TeamHubMessageReactionId =
   components["schemas"]["MessageReactionId"];
 export type TeamHubMessageReaction = components["schemas"]["MessageReaction"];
@@ -253,6 +255,7 @@ export interface TeamHubRunStatus {
   visibility_kind?: TeamHubRunVisibilityKind;
   queue_ahead?: number;
   visibility_title?: string;
+  source_message_ids?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -479,3 +482,7 @@ export type TeamHubVoiceLiveAudioStats =
   components["schemas"]["VoiceLiveAudioStats"];
 export type TeamHubVoiceLiveRuntimeEvent =
   components["schemas"]["VoiceLiveRuntimeEvent"];
+export type TeamHubVoiceLiveToolOperation =
+  components["schemas"]["VoiceLiveToolOperation"];
+export type TeamHubVoiceLiveTurnActivity =
+  components["schemas"]["VoiceLiveTurnActivity"];

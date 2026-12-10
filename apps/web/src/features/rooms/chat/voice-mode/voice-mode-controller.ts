@@ -55,6 +55,8 @@ export interface VoiceModeReplySpeech {
   readonly volume?: number;
 }
 
+export type VoiceModeReplyResult = "idle" | "interrupted";
+
 export interface VoiceModeConnection {
   commit(): Promise<void>;
   close(): Promise<void>;
@@ -62,7 +64,7 @@ export interface VoiceModeConnection {
   /** Silences reply audio playback only; the microphone keeps listening. */
   setSoundOff?(soundOff: boolean): void;
   /** Streams a Room Agent reply through the runtime's Local TTS track. */
-  speakReply?(request: VoiceModeReplySpeech): void;
+  speakReply?(request: VoiceModeReplySpeech): Promise<VoiceModeReplyResult>;
   /** Cancels any active or queued runtime TTS playback immediately. */
   cancelReplySpeech?(reason?: string): void;
 }

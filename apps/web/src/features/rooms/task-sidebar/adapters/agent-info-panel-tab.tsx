@@ -1,4 +1,5 @@
 import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
+import { useQueries } from "@tanstack/react-query";
 import { formatDateTime } from "@/lib/date-format";
 import { useMemo, useState } from "react";
 
@@ -6,6 +7,7 @@ import { Icon } from "@/components/ui/icon";
 import { formatLocale } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 
+import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubActor,
   TeamHubMessage,
@@ -13,8 +15,10 @@ import type {
 
 import { AgentProfileContent } from "../../members/actor-profile";
 import { agentInfoMessages } from "../../members/agent-info.messages";
+import { roomMessageQueryOptions } from "../../room-queries";
 import { useRoomMessageRunStatuses } from "../../runtime-status/use-room-message-run-statuses";
 import { sidePanelMessages } from "../side-panel.messages";
+import { activityPanelMessages } from "./activity-panel.messages";
 import {
   agentInfoActivityEntries,
   type AgentInfoActivityEntry,
@@ -54,6 +58,7 @@ export function AgentInfoPanelTab({
 export function AgentActivityLog({
   actorId,
   agentName,
+  currentActorId,
   onView,
   roomId,
   roomMessages,
@@ -61,15 +66,20 @@ export function AgentActivityLog({
 }: {
   actorId: string;
   agentName: string;
+  currentActorId?: string;
   onView: (entry: AgentInfoActivityEntry) => void;
   roomId: string;
   roomMessages: readonly TeamHubMessage[];
   tenantId: string;
 }) {
   const t = useT();
+  const { client } = useTeamHubRuntime();
   const [page, setPage] = useState(0);
   const promptIds = useMemo(
-    () => roomMessages.map((message) => message.id),
+    () =>
+      roomMessages.flatMap((message) =>
+        message.voice_live ? [] : [message.id],
+      ),
     [roomMessages],
   );
   const runStatuses = useRoomMessageRunStatuses({
@@ -79,12 +89,34 @@ export function AgentActivityLog({
   });
   const entries = agentInfoActivityEntries(roomMessages, {
     actorId,
+    currentActorId,
     runStatuses,
   });
 
   const pageCount = Math.max(1, Math.ceil(entries.length / 10));
   const currentPage = Math.min(page, pageCount - 1);
   const visible = entries.slice(currentPage * 10, (currentPage + 1) * 10);
+  // A page can start with a reply whose prompt is just outside the window.
+  const prompts = useQueries({
+    queries: visible.flatMap(({ missingPromptId }) =>
+      missingPromptId
+        ? [roomMessageQueryOptions(client, tenantId, roomId, missingPromptId)]
+        : [],
+    ),
+  });
+  const rows = visible.map((entry) => {
+    if (entry.promptText) return entry;
+    const prompt = prompts.find(
+      ({ data }) => data?.id === entry.missingPromptId,
+    )?.data;
+    return {
+      ...entry,
+      promptText:
+        prompt?.author.kind === "human"
+          ? prompt.raw_message.trim()
+          : t(activityPanelMessages.voiceLiveActivity),
+    };
+  });
   return (
     <section className="p-4" aria-label={t(agentInfoMessages.activityHistory)}>
       <p className="mb-3 text-xs text-app-muted">
@@ -92,7 +124,7 @@ export function AgentActivityLog({
       </p>
       {visible.length ? (
         <ul className="overflow-hidden rounded-xl border border-app-border">
-          {visible.map((entry) => (
+          {rows.map((entry) => (
             <li key={entry.id}>
               <button
                 aria-label={t(agentInfoMessages.viewAgentActivity, {

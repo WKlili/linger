@@ -96,13 +96,14 @@ FROM (
          row_number() OVER (PARTITION BY event.local_run_id,event.event_type ORDER BY event.event_ordinal DESC) AS recency
   FROM agent_runtime_status_events event
   WHERE event.local_run_id=ANY($1::text[])
-    AND event.event_type IN ('status.changed','plan.updated','presentation.output_created')
+    AND event.event_type IN ('status.changed','plan.updated','presentation.output_created','activity.started','activity.finished')
 ) progress
 LEFT JOIN messages output
   ON progress.event_type='presentation.output_created' AND output.id=progress.payload->>'output_id'
 WHERE (progress.event_type='status.changed' AND progress.recency<=24)
    OR (progress.event_type='plan.updated' AND progress.recency=1)
    OR (progress.event_type='presentation.output_created' AND progress.recency<=2)
+   OR (progress.event_type IN ('activity.started','activity.finished') AND progress.recency<=16)
 ORDER BY progress.local_run_id,progress.event_ordinal
 `
 
@@ -114,8 +115,8 @@ type ListRunProgressEventsRow struct {
 	OutputBody string             `json:"output_body"`
 }
 
-// What each Run reported: its latest status changes, latest plan and latest
-// output Messages, oldest first.
+// What each Run reported: its latest status changes, latest plan, bounded
+// tool/activity steps, and latest output Messages, oldest first.
 func (q *Queries) ListRunProgressEvents(ctx context.Context, runIds []string) ([]ListRunProgressEventsRow, error) {
 	rows, err := q.db.Query(ctx, listRunProgressEvents, runIds)
 	if err != nil {

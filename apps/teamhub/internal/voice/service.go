@@ -46,6 +46,8 @@ type Deps struct {
 	TypedCards     *typedcard.Service
 	Memory         *memoryclient.Client
 	LocalComputers roomagent.LocalComputerManagement
+	// AgentRuns cancels active foreground Meta Runs on Live takeover.
+	AgentRuns roomagent.RunManagement
 	// Answerer answers recording questions; nil when no model is configured.
 	Answerer voicecaptureqa.Answerer
 	// QuickNotes writes a finished recording's quick notes; nil when no model
@@ -72,6 +74,7 @@ type Service struct {
 	typedCards         *typedcard.Service
 	memory             *memoryclient.Client
 	localComputers     roomagent.LocalComputerManagement
+	agentRuns          roomagent.RunManagement
 	answerer           voicecaptureqa.Answerer
 	quickNotes         voicequicknotes.Writer
 	voiceMedia         voicemedia.Plane
@@ -130,7 +133,7 @@ func New(deps Deps) *Service {
 		pool: deps.Pool, queries: store.New(deps.Pool), artifacts: deps.Artifacts,
 		documents: deps.Documents, documentComments: deps.DocumentComments, collaboration: deps.Collaboration, canvas: deps.Canvas,
 		agentConnectedApps: deps.AgentConnectedApps, agents: deps.Agents, reminders: deps.Reminders, workItems: deps.WorkItems, typedCards: deps.TypedCards,
-		memory: deps.Memory, localComputers: deps.LocalComputers, answerer: deps.Answerer, quickNotes: deps.QuickNotes, voiceMedia: deps.VoiceMedia, logger: deps.Logger,
+		memory: deps.Memory, localComputers: deps.LocalComputers, agentRuns: deps.AgentRuns, answerer: deps.Answerer, quickNotes: deps.QuickNotes, voiceMedia: deps.VoiceMedia, logger: deps.Logger,
 	}
 }
 

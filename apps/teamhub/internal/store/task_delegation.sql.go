@@ -325,6 +325,7 @@ func (q *Queries) ListRoomBackgroundTasks(ctx context.Context, arg ListRoomBackg
 
 const listRoomRunningTasks = `-- name: ListRoomRunningTasks :many
 SELECT item.id, item.title, item.description, item.created_at, item.quiet,
+       item.task_execution_status,
        EXISTS (SELECT 1 FROM voice_live_tasks voice WHERE voice.work_item_id=item.id)::boolean AS live
 FROM work_items item
 WHERE item.id IN (
@@ -345,12 +346,13 @@ type ListRoomRunningTasksParams struct {
 }
 
 type ListRoomRunningTasksRow struct {
-	ID          string             `json:"id"`
-	Title       string             `json:"title"`
-	Description string             `json:"description"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	Quiet       bool               `json:"quiet"`
-	Live        bool               `json:"live"`
+	ID                  string             `json:"id"`
+	Title               string             `json:"title"`
+	Description         string             `json:"description"`
+	CreatedAt           pgtype.Timestamptz `json:"created_at"`
+	Quiet               bool               `json:"quiet"`
+	TaskExecutionStatus pgtype.Text        `json:"task_execution_status"`
+	Live                bool               `json:"live"`
 }
 
 // The Tasks running for this Room, oldest first: the background Tasks its Meta
@@ -372,6 +374,7 @@ func (q *Queries) ListRoomRunningTasks(ctx context.Context, arg ListRoomRunningT
 			&i.Description,
 			&i.CreatedAt,
 			&i.Quiet,
+			&i.TaskExecutionStatus,
 			&i.Live,
 		); err != nil {
 			return nil, err
