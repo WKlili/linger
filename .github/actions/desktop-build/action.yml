@@ -318,14 +318,14 @@ runs:
     - uses: actions/upload-artifact@v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'darwin-x64'
       with:
-        path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-macos-x64.dmg
+        path: ${{ env.RELEASE_OUT }}/assets/${{ inputs.artifact-prefix }}-${{ env.DESKTOP_VERSION }}-macos-x64.dmg
         archive: false
         if-no-files-found: error
         retention-days: 14
     - uses: actions/upload-artifact@v7
       if: inputs.upload-artifacts == 'true' && inputs.target == 'darwin-x64'
       with:
-        path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-macos-x64.app.tar.gz
+        path: ${{ env.RELEASE_OUT }}/assets/${{ inputs.artifact-prefix }}-${{ env.DESKTOP_VERSION }}-macos-x64.app.tar.gz
         archive: false
         if-no-files-found: error
         retention-days: 14
