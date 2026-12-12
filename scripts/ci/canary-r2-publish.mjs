@@ -32,6 +32,7 @@ const defaultChangelogSource = path.join(
 
 export const CANARY_VERSION_RE = /^\d+\.\d+\.\d+-canary\.(?:0|[1-9]\d*)$/;
 const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+const MIGRATION_DIRECTORY = "apps/teamhub/migrations";
 const STABLE_DESKTOP_TAG_RE = /^desktop-v(\d+\.\d+\.\d+)$/;
 const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const DEFAULT_GITHUB_REPO = "simplexai-labs/linger";
@@ -1584,6 +1585,48 @@ export function uploadCanaryR2Stage({
   return plan;
 }
 
+function listMigrationBlobs({ repoDir, ref, exec }) {
+  const result = exec(
+    "git",
+    [
+      "-C",
+      repoDir,
+      "ls-tree",
+      "-z",
+      "--full-tree",
+      ref,
+      "--",
+      `${MIGRATION_DIRECTORY}/`,
+    ],
+    { encoding: "utf8" },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`Cannot list migrations at ${ref}: ${result.stderr}`);
+  }
+  const blobs = new Map();
+  for (const entry of result.stdout.split("\0")) {
+    if (!entry) continue;
+    const [metadata, filename] = entry.split("\t");
+    if (!filename.endsWith(".sql")) continue;
+    blobs.set(filename, metadata.split(" ")[2]);
+  }
+  return blobs;
+}
+
+// goose refuses an unapplied version below the highest applied one, and it
+// skips a version it has already recorded. A migration Canary ships ahead of
+// main therefore breaks Canary databases as soon as main gains any other
+// migration, so Canary may only ship migrations main already has.
+function listUnmergedMigrations({ repoDir, baseRef, candidateRef, exec }) {
+  const base = listMigrationBlobs({ repoDir, ref: baseRef, exec });
+  const candidate = listMigrationBlobs({ repoDir, ref: candidateRef, exec });
+  return [...candidate]
+    .filter(([filename, blob]) => base.get(filename) !== blob)
+    .map(([filename]) => filename)
+    .sort();
+}
+
 function verifyMigrationsAgainstRef({
   repoDir,
   priorRef,
@@ -1647,6 +1690,19 @@ export function checkCanaryMigrations({
     throw new Error(
       `Migration history check against ${trimmedBase} failed: ${baseCheck.detail}`,
     );
+  }
+  if (requireFullBase) {
+    const unmerged = listUnmergedMigrations({
+      repoDir,
+      baseRef: trimmedBase,
+      candidateRef: candidate,
+      exec,
+    });
+    if (unmerged.length > 0) {
+      throw new Error(
+        `Canary would publish migrations that are not on ${trimmedBase} with identical bytes: ${unmerged.join(", ")}. Land the migration on ${trimmedBase} first, then preview the rest of the change on Canary.`,
+      );
+    }
   }
 
   const trimmedPrev = previousRef?.trim() ?? "";

@@ -722,9 +722,10 @@ describe("canary-r2-publish", () => {
     );
     runGit("add", ".");
     runGit("commit", "-m", "linear migration");
+    // Base is the candidate itself: Canary may only ship migrations main has.
     const linearCheck = checkCanaryMigrations({
       repoDir: repo,
-      baseRef: mainSha,
+      baseRef: "HEAD",
       candidateRef: "HEAD",
       previousRef: prevCanarySha,
     });
@@ -764,7 +765,7 @@ describe("canary-r2-publish", () => {
     expect(() =>
       checkCanaryMigrations({
         repoDir: repo,
-        baseRef: mainSha,
+        baseRef: "HEAD",
         candidateRef: "HEAD",
         previousRef: prevCanarySha,
       }),
@@ -776,14 +777,14 @@ describe("canary-r2-publish", () => {
     expect(() =>
       checkCanaryMigrations({
         repoDir: repo,
-        baseRef: mainSha,
+        baseRef: "HEAD",
         candidateRef: "HEAD",
         previousRef: missingSha,
       }),
     ).toThrow(/unreachable in git history/);
     const unreachableAllowed = checkCanaryMigrations({
       repoDir: repo,
-      baseRef: mainSha,
+      baseRef: "HEAD",
       candidateRef: "HEAD",
       previousRef: missingSha,
       allowPreviousReset: true,
@@ -821,7 +822,34 @@ describe("canary-r2-publish", () => {
       }).ok,
     ).toBe(true);
 
-    // 6. Rewriting a migration on main ALWAYS fails closed even with allowPreviousReset=true.
+    // 6. A publish may not carry a migration main lacks, even above main's
+    // maximum version; a PR preview dry-run still may.
+    runGit("checkout", "-b", "canary-unmerged", advancedMainSha);
+    writeFileSync(
+      path.join(repo, "apps/teamhub/migrations/00902_unmerged.sql"),
+      "CREATE TABLE unmerged_a (id int);\n",
+    );
+    runGit("add", ".");
+    runGit("commit", "-m", "unmerged 902");
+    expect(() =>
+      checkCanaryMigrations({
+        repoDir: repo,
+        baseRef: advancedMainSha,
+        candidateRef: "HEAD",
+        allowPreviousReset: true,
+      }),
+    ).toThrow(/not on .* with identical bytes: .*00902_unmerged\.sql/);
+    expect(
+      checkCanaryMigrations({
+        repoDir: repo,
+        baseRef: advancedMainSha,
+        candidateRef: "HEAD",
+        requireFullBase: false,
+      }).ok,
+    ).toBe(true);
+    runGit("checkout", "canary-skip-901");
+
+    // 7. Rewriting a migration on main ALWAYS fails closed even with allowPreviousReset=true.
     writeFileSync(
       path.join(repo, "apps/teamhub/migrations/00900_base.sql"),
       "SELECT 2;\n",

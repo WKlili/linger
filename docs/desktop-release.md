@@ -811,6 +811,7 @@ checkouts without bundled services can still install from source). Model data
 (Voice) is not bundled: Node Services downloads it on first use. Dependencies
 the services never load are left out too: officeparser imports its OCR
 engine, tesseract.js, only for OCR, which document extraction never asks for.
+
 ## Prerelease 2+1 App Bundle Releases (`beta` / `canary`)
 
 All **stable** releases ship through
@@ -971,9 +972,13 @@ to `main`:
   and `git push --force-with-lease origin canary` (include
   `[allow-migration-reset]` in the next annotated tag message only if the
   dropped experimental PR had introduced a SQL migration).
+- A preview PR must not carry SQL migrations: land the migration on `main`
+  first, then preview the rest on Canary. goose skips a version it has
+  already recorded and refuses an unapplied version below the highest applied
+  one, so a migration shipped ahead of `main` breaks Canary databases once
+  `main` gains another migration.
 - **Database migration, concurrency, and version-immutability guardrails**:
-  Never test conflicting SQL migration numbers on `canary` simultaneously, and
-  never reuse or downgrade a `-canary.<N>` version number. All
+  Never reuse or downgrade a `-canary.<N>` version number. All
   `publish=true` runs of `.github/workflows/canary-release.yml` serialize on a
   single channel-wide concurrency group (`canary-desktop-release-publish`), and
   both `prepare` and `publish-r2` run `scripts/ci/canary-r2-publish.mjs check-migrations`
@@ -981,6 +986,8 @@ to `main`:
   - Enforces that `HEAD` contains every active post-baseline migration from
     `origin/main` (preventing Goose out-of-order gaps when `main` advances
     before a Canary cut).
+  - Rejects any migration SQL in `HEAD` that `origin/main` lacks or holds with
+    different bytes, even above `main`'s highest version.
   - Fetches `${CANARY_FEED_URL}/releases.json` fail-closed (only a verified
     HTTP `404` counts as a first-ever publish; timeouts, `5xx`, or malformed
     JSON abort the release) and verifies `HEAD` preserves all migrations from
