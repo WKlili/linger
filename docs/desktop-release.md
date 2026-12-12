@@ -966,12 +966,13 @@ to `main`:
 
 - Merge or cherry-pick the feature branch onto a temporary test commit on top of
   `canary`, push `canary`, and push an annotated `desktop-canary-v0.2.4-canary.N`
-  tag; once the trial concludes, drop the temporary feature commit by resetting
-  `canary` back to its two Canary foundation commits rebased onto `origin/main`
-  (`git rebase --onto origin/main <base-before-canary-infra> <canary-infra-tip>`)
-  and `git push --force-with-lease origin canary` (include
-  `[allow-migration-reset]` in the next annotated tag message only if the
-  dropped experimental PR had introduced a SQL migration).
+  tag; once the trial concludes, drop only the preview commits and rebase every
+  other `canary`-only commit onto `origin/main`, then
+  `git push --force-with-lease origin canary`. Those other commits carry the
+  Canary flavor, this release pipeline, and its release guards, none of which
+  `main` has, so dropping one silently removes that behavior. Before pushing,
+  compare `git log --oneline origin/main..canary` with the previous `canary`
+  and confirm that only the preview commits are gone.
 - A preview PR must not carry SQL migrations: land the migration on `main`
   first, then preview the rest on Canary. goose skips a version it has
   already recorded and refuses an unapplied version below the highest applied
