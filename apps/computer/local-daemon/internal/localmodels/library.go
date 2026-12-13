@@ -42,9 +42,11 @@ const (
 	// defaultEnsureLoadTimeout bounds how long a Run waits for its model to
 	// load before it starts.
 	defaultEnsureLoadTimeout = 10 * time.Minute
-	// firstReadTimeout bounds the status read a Run waits for when the
-	// Library has none yet.
-	firstReadTimeout = 5 * time.Second
+	// defaultFirstReadTimeout bounds the status read a Run waits for when the
+	// Library has none yet. It accommodates localmodels' 3x3s /health retry
+	// budget (plus backoff and Python startup) while remaining bounded well
+	// below defaultStatusTimeout.
+	defaultFirstReadTimeout = 20 * time.Second
 	// defaultIdleUnloadTTL disables automatic idle unload by default so loaded
 	// local models remain resident unless a positive Options.IdleUnloadTTL is
 	// configured (avoiding half-unloaded state if gateway deregistration fails).
@@ -127,24 +129,27 @@ type Options struct {
 // reads the job records localmodels keeps on disk, and polls it while a job
 // it did not start is running.
 type Library struct {
-	toolHandle         *ToolHandle
-	environment        map[string]string
-	jobDirectory       string
-	publish            func(wire.LocalModelsSnapshot)
-	runtimeChanged     func()
-	catalogChanged     func()
-	progressInterval   time.Duration
-	statusTimeout      time.Duration
-	actionTimeout      time.Duration
-	ensureLoadTimeout  time.Duration
-	idleUnloadTTL      time.Duration
-	idleSweepInterval  time.Duration
-	managedPiRoots     *ManagedPiRootCache
-	withPiSettingsSync func(func())
-	now                func() time.Time
-	healthCheck        func(ctx context.Context, healthURL string) bool
-	ctx                context.Context
-	stop               context.CancelFunc
+	toolHandle                   *ToolHandle
+	environment                  map[string]string
+	jobDirectory                 string
+	publish                      func(wire.LocalModelsSnapshot)
+	runtimeChanged               func()
+	catalogChanged               func()
+	progressInterval             time.Duration
+	statusTimeout                time.Duration
+	actionTimeout                time.Duration
+	ensureLoadTimeout            time.Duration
+	firstReadTimeout             time.Duration
+	tolerantHealthAttemptTimeout time.Duration
+	tolerantHealthBackoff        time.Duration
+	idleUnloadTTL                time.Duration
+	idleSweepInterval            time.Duration
+	managedPiRoots               *ManagedPiRootCache
+	withPiSettingsSync           func(func())
+	now                          func() time.Time
+	healthCheck                  func(ctx context.Context, healthURL string) bool
+	ctx                          context.Context
+	stop                         context.CancelFunc
 
 	// refreshMu serializes status reads so an older read never replaces a
 	// newer one.
@@ -323,11 +328,12 @@ func New(options Options) *Library {
 		publish: options.Publish, runtimeChanged: options.RuntimeChanged, catalogChanged: options.CatalogChanged,
 		progressInterval: options.ProgressInterval, statusTimeout: options.StatusTimeout, actionTimeout: options.ActionTimeout,
 		ensureLoadTimeout: options.EnsureLoadTimeout,
+		firstReadTimeout:  defaultFirstReadTimeout,
 		warmupPrefix:      options.WarmupPrefix,
 		idleUnloadTTL:     idleUnloadTTL, idleSweepInterval: idleSweepInterval,
 		managedPiRoots:     options.ManagedPiRoots,
 		withPiSettingsSync: options.WithPiSettingsSync,
-		now:                nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), downloadTracker: newDownloadProgressTracker(defaultDownloadStallGrace), probes: make(map[string]*activeProbe), probeUnknown: make(map[string]probeFingerprint),
+		now:                nowFunc, ctx: ctx, stop: stop, jobs: make(map[string]*job), downloadTracker: newDownloadProgressTracker(defaultDownloadStallGrace), probes: make(map[string]*activeProbe), probeUnknown: make(map[string]probeFingerprint),
 		polySlots:           make(map[string]polySlotResult),
 		polySlotGenerations: make(map[string]uint64),
 		prefixWarmups:       make(map[string]*activePrefixWarmup), prefixWarmed: make(map[string]prefixWarmupFingerprint),
@@ -697,6 +703,7 @@ func (l *Library) scheduleBackgroundRefresh() {
 type diskLoadedFastPathOptions struct {
 	touchActivity   bool
 	scheduleRefresh bool
+	retryHealth     bool
 }
 
 func (l *Library) recordHealthURL(rec diskModelRecord) {
@@ -737,8 +744,10 @@ func (l *Library) recordHealthURLIfStopGen(rec diskModelRecord, expectedStopGen 
 }
 
 // tryDiskLoadedFastPath checks whether rec is a loaded on-disk model whose
-// validated loopback /health endpoint answers 200 (300ms timeout, no proxy)
-// and, if so, ensures pi-home/.pi/agent/models.json is synced.
+// validated loopback /health endpoint answers 200 (300ms single-shot timeout
+// with no proxy by default, or probeHealthTolerant with up to 3x1s attempts and
+// 200ms backoff when opts.retryHealth is set) and, if so, ensures
+// pi-home/.pi/agent/models.json is synced.
 func (l *Library) tryDiskLoadedFastPath(
 	ctx context.Context,
 	scan diskScanResult,
@@ -759,7 +768,16 @@ func (l *Library) tryDiskLoadedFastPath(
 		return false
 	}
 	healthURL := rec.healthURL()
-	if healthURL == "" || !l.probeHealth(ctx, healthURL) {
+	if healthURL == "" {
+		return false
+	}
+	var healthy bool
+	if opts.retryHealth {
+		healthy = l.probeHealthTolerant(ctx, healthURL)
+	} else {
+		healthy = l.probeHealth(ctx, healthURL)
+	}
+	if !healthy {
 		return false
 	}
 	if !l.recordHealthURLIfStopGen(rec, startStopGen) {
@@ -783,8 +801,9 @@ func (l *Library) tryDiskLoadedFastPath(
 // `library status` fork and go straight to `library load <id>` (or immediate
 // MODEL_NOT_DOWNLOADED for stopped downloads / INVALID_STATE for retired
 // models). Loaded/starting records whose fast /health probe missed and
-// HEALTH_CHECK_FAILED records fall through to Refresh so library status (2s
-// probe) and needsUnloadBeforeLoad handle recovery authoritatively.
+// HEALTH_CHECK_FAILED records fall through to Refresh so library status
+// (3x3s retry /health probe) and needsUnloadBeforeLoad handle recovery
+// authoritatively.
 func (l *Library) directLoadStateFromDisk(ctx context.Context, rec diskModelRecord) (string, bool) {
 	tool := l.currentTool()
 	if ctx.Err() != nil || tool == nil {
@@ -3286,7 +3305,7 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 		// The first read of a Library this Run waits for: a tool that hangs
 		// must not hold the Run for the whole status timeout.
 		var cancel context.CancelFunc
-		readCtx, cancel = context.WithTimeout(ctx, firstReadTimeout)
+		readCtx, cancel = context.WithTimeout(ctx, l.firstReadBudget())
 		defer cancel()
 	}
 	snapshot := l.Refresh(readCtx)
@@ -3787,16 +3806,18 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 		if unloading || row.State != "loaded" {
 			return false
 		}
-		return l.cachedLoadedHealthy(ctx, *row)
+		return l.cachedLoadedHealthyTolerant(ctx, *row)
 	}
 	l.mu.Unlock()
 
 	// Cold cache: inspect runtime-index.json (with fallback to
 	// library/models/*.json) + loopback /health directly in Go without spawning
-	// a 5s Python status call.
+	// a Python status call.
 	if tool.StateDirectory != "" {
 		if scan, rec, found := findDiskModelByPiModel(tool.StateDirectory, piModel); found {
-			return l.tryDiskLoadedFastPath(ctx, scan, rec, diskLoadedFastPathOptions{})
+			return l.tryDiskLoadedFastPath(ctx, scan, rec, diskLoadedFastPathOptions{
+				retryHealth: true,
+			})
 		}
 		return !IsLocalRuntimeModel(piModel)
 	}
@@ -3804,7 +3825,7 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 	if !IsLocalRuntimeModel(piModel) {
 		return true
 	}
-	readCtx, cancel := context.WithTimeout(ctx, firstReadTimeout)
+	readCtx, cancel := context.WithTimeout(ctx, l.firstReadBudget())
 	l.Refresh(readCtx)
 	cancel()
 	l.mu.Lock()
@@ -3821,7 +3842,14 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 	if unloading || row.State != "loaded" {
 		return false
 	}
-	return l.cachedLoadedHealthy(ctx, *row)
+	return l.cachedLoadedHealthyTolerant(ctx, *row)
+}
+
+func (l *Library) firstReadBudget() time.Duration {
+	if l != nil && l.firstReadTimeout > 0 {
+		return l.firstReadTimeout
+	}
+	return defaultFirstReadTimeout
 }
 
 // ManagedPiDirFor returns this Library's managed Pi profile directory when

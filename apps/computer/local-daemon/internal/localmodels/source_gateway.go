@@ -3,7 +3,6 @@ package localmodels
 import (
 	"context"
 	"log/slog"
-	"net/http"
 	"slices"
 	"time"
 
@@ -728,18 +727,5 @@ func (m *ModelSource) backfillByokNativeJSONSchemaWithGen(ctx context.Context, s
 func gatewayAnswers(ctx context.Context, healthURL string) bool {
 	requestCtx, cancel := context.WithTimeout(ctx, gatewayHealthTimeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, healthURL, nil)
-	if err != nil {
-		return false
-	}
-	client := http.Client{
-		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		return false
-	}
-	_ = response.Body.Close()
-	return response.StatusCode == http.StatusOK
+	return probeGatewayHealth(requestCtx, healthURL) == healthProbeOK
 }

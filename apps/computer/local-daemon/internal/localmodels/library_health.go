@@ -2,12 +2,78 @@ package localmodels
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
+	"time"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
+
+const (
+	// tolerantHealthAttempts, tolerantHealthAttemptTimeout, and
+	// tolerantHealthBackoff bound standby health checks (IsLoadedHealthy) at
+	// ~3.4s worst case so heavy inference jitter (>300ms /health responses)
+	// does not falsely report a loaded model as standby, while ECONNREFUSED
+	// still fails immediately on attempt 1.
+	tolerantHealthAttempts                     = 3
+	tolerantHealthAttemptTimeout               = time.Second
+	tolerantHealthBackoff                      = 200 * time.Millisecond
+	wsaeConnReset                syscall.Errno = 10054
+)
+
+type healthProbeResult uint8
+
+const (
+	healthProbeOK healthProbeResult = iota
+	healthProbeRetryable
+	healthProbeTerminal
+)
+
+func isConnectionReset(err error) bool {
+	if errors.Is(err, syscall.ECONNRESET) {
+		return true
+	}
+	var errno syscall.Errno
+	return errors.As(err, &errno) && errno == wsaeConnReset
+}
+
+func probeGatewayHealth(ctx context.Context, healthURL string) healthProbeResult {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
+	if err != nil {
+		return healthProbeTerminal
+	}
+	client := http.Client{
+		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		if isConnectionRefused(err) {
+			return healthProbeTerminal
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return healthProbeRetryable
+		}
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return healthProbeRetryable
+		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || isConnectionReset(err) {
+			return healthProbeRetryable
+		}
+		return healthProbeTerminal
+	}
+	_ = response.Body.Close()
+	if response.StatusCode == http.StatusOK {
+		return healthProbeOK
+	}
+	return healthProbeTerminal
+}
 
 // parseLoopbackHTTPURL accepts only direct HTTP loopback URLs so probes never
 // leave the Computer or resolve through proxies.
@@ -77,6 +143,67 @@ func (l *Library) probeHealth(ctx context.Context, healthURL string) bool {
 	return gatewayAnswers(probeCtx, healthURL)
 }
 
+func (l *Library) tolerantHealthTimings() (attemptTimeout, backoff time.Duration) {
+	attemptTimeout = tolerantHealthAttemptTimeout
+	backoff = tolerantHealthBackoff
+	if l != nil {
+		if l.tolerantHealthAttemptTimeout > 0 {
+			attemptTimeout = l.tolerantHealthAttemptTimeout
+		}
+		if l.tolerantHealthBackoff > 0 {
+			backoff = l.tolerantHealthBackoff
+		}
+	}
+	return attemptTimeout, backoff
+}
+
+// probeHealthTolerant checks a validated loopback /health URL for standby
+// gating (IsLoadedHealthy). It tolerates slow responses and transient read
+// jitter with bounded retries, while failing fast on connection refused or
+// non-200 responses so dead or standby engines do not incur retry delay.
+func (l *Library) probeHealthTolerant(ctx context.Context, healthURL string) bool {
+	if healthURL == "" {
+		return false
+	}
+	attemptTimeout, backoff := l.tolerantHealthTimings()
+	for attempt := 0; attempt < tolerantHealthAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return false
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		var outcome healthProbeResult
+		if l != nil && l.healthCheck != nil {
+			if l.healthCheck(attemptCtx, healthURL) {
+				outcome = healthProbeOK
+			} else if errors.Is(attemptCtx.Err(), context.DeadlineExceeded) {
+				outcome = healthProbeRetryable
+			} else {
+				outcome = healthProbeTerminal
+			}
+		} else {
+			outcome = probeGatewayHealth(attemptCtx, healthURL)
+		}
+		cancel()
+		switch outcome {
+		case healthProbeOK:
+			return true
+		case healthProbeTerminal:
+			return false
+		}
+		if ctx.Err() != nil || attempt+1 >= tolerantHealthAttempts {
+			return false
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
+	return false
+}
+
 // resolvedCachedHealthURL returns the validated loopback health probe URL for
 // a cached loaded row, preferring an explicit loopback health_url recorded from
 // runtime-index.json when its base URL matches row.Endpoint.BaseURL.
@@ -109,6 +236,16 @@ func (l *Library) cachedLoadedHealthy(ctx context.Context, row wire.LocalModel) 
 		return false
 	}
 	return l.probeHealth(ctx, healthURL)
+}
+
+// cachedLoadedHealthyTolerant probes a cached loaded model's loopback engine
+// endpoint with bounded retry tolerance for standby checks (IsLoadedHealthy).
+func (l *Library) cachedLoadedHealthyTolerant(ctx context.Context, row wire.LocalModel) bool {
+	healthURL := l.resolvedCachedHealthURL(row)
+	if healthURL == "" {
+		return false
+	}
+	return l.probeHealthTolerant(ctx, healthURL)
 }
 
 // needsUnloadBeforeLoad reports whether modelID holds a stale failed record

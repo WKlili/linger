@@ -61,7 +61,7 @@ const (
 	defaultKitPollInterval      = 6 * time.Hour
 	defaultKitJobWaitTimeout    = 15 * time.Minute
 	defaultKitJobPollInterval   = 500 * time.Millisecond
-	defaultKitLiveVerifyTimeout = 15 * time.Second
+	defaultKitLiveVerifyTimeout = 30 * time.Second
 	defaultKitProgressInterval  = 250 * time.Millisecond
 	defaultKitLockWaitTimeout   = 15 * time.Second
 )

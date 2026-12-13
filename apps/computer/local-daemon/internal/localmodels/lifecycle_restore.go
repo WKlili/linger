@@ -278,7 +278,7 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 			// A fast-path miss does not prove the engine died: a concurrent
 			// probe, owner unload, slow warm /health reply (>300ms), or
 			// incomplete disk Pi metadata also misses tryDiskLoadedFastPath.
-			// Re-check live state and run an authoritative Refresh (2s probe)
+			// Re-check live state and run an authoritative Refresh (3x3s retry /health probe)
 			// before unloading or reloading.
 			l.mu.Lock()
 			unloading = l.isUnloadingLocked(modelID)

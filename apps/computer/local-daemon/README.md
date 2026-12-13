@@ -318,7 +318,7 @@ before a Run, the downloaded model that Run's Agent names.
   with no active job file proceeds straight to `library load <model> --jsonl`
   without a pre-load `library status` fork; `loaded`/`starting` records whose
   300ms `/health` missed and `HEALTH_CHECK_FAILED` records fall through to
-  `Refresh` so `library status` (2s probe) and `needsUnloadBeforeLoad` handle
+  `Refresh` so `library status` (3x3s retry `/health` probe) and `needsUnloadBeforeLoad` handle
   recovery authoritatively. A downloaded model that is `idle` or `failed` is loaded with
   `library load <model>` (resetting a `HEALTH_CHECK_FAILED` row with
   `library unload <model>` first, as `Act` also does for owner-initiated loads)

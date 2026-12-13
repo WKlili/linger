@@ -646,3 +646,372 @@ func TestLoopbackHealthURL(t *testing.T) {
 		}
 	}
 }
+
+func loadedRowWithBaseURLAndKey(baseURL, piModel, keyFile string) map[string]any {
+	row := loadedRowWithBaseURL(baseURL)
+	row["pi_model"] = piModel
+	row["pi_spec"] = map[string]any{
+		"provider":       "localmodels-lib-qwen3-4b-q4-k-m",
+		"model":          "Qwen3-4B-Q4_K_M",
+		"pi_model":       piModel,
+		"name":           "Qwen3 4B",
+		"api":            "openai-completions",
+		"base_url":       baseURL,
+		"context_tokens": 32768,
+		"api_key_file":   keyFile,
+	}
+	return row
+}
+
+func TestEnsureLoadedColdCacheSlowStatusRespectsFirstReadTimeout(t *testing.T) {
+	const directPiModel = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"
+	const providerID = "localmodels-lib-qwen3-4b-q4-k-m"
+
+	if defaultFirstReadTimeout != 20*time.Second {
+		t.Fatalf("defaultFirstReadTimeout = %v, want 20s", defaultFirstReadTimeout)
+	}
+	if defaultKitLiveVerifyTimeout != 30*time.Second {
+		t.Fatalf("defaultKitLiveVerifyTimeout = %v, want 30s", defaultKitLiveVerifyTimeout)
+	}
+	defaultLib := New(Options{})
+	t.Cleanup(defaultLib.Close)
+	if got := defaultLib.firstReadBudget(); got != 20*time.Second {
+		t.Fatalf("New(Options{}).firstReadBudget() = %v, want 20s", got)
+	}
+
+	t.Run("slow_healthy_populates_snapshot_and_syncs_pi_profile", func(t *testing.T) {
+		closedEngine := startHealthServer(t)
+		closedEngine.Close()
+
+		fake := newFakeTool(t)
+		deployDir := filepath.Join(fake.state, "deployments", "qwen3-4b")
+		if err := os.MkdirAll(deployDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		keyFile := filepath.Join(deployDir, "api-key")
+		if err := os.WriteFile(keyFile, []byte("pinned-slow-status-key\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Disk record points at an unreachable fast-path port so the 300ms fast
+		// path misses and cold-cache EnsureLoaded falls through to library status.
+		writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json",
+			makeDiskModelRecord(testModel, "loaded", directPiModel, closedEngine.URL+"/v1", "Qwen3-4B-Q4_K_M", deployDir))
+		fake.write("status.json", status(loadedRowWithBaseURLAndKey(closedEngine.URL+"/v1", directPiModel, keyFile)))
+
+		waitGate := filepath.Join(fake.state, "status-wait")
+		enteredFile := filepath.Join(fake.state, "status-entered")
+		if err := os.WriteFile(waitGate, []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(waitGate) })
+
+		library := newEnsureLibrary(t, fake, 0)
+		library.healthCheck = nil
+		library.progressInterval = time.Hour
+		library.firstReadTimeout = 10 * time.Second
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- library.EnsureLoaded(context.Background(), testPiModel)
+		}()
+
+		waitFor(t, "cold-cache status to enter slow wait", func() bool {
+			_, err := os.Stat(enteredFile)
+			return err == nil
+		})
+		time.Sleep(150 * time.Millisecond)
+		if err := os.Remove(waitGate); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := <-errCh; err != nil {
+			t.Fatalf("EnsureLoaded returned error for slow healthy status: %v", err)
+		}
+		snap := library.Snapshot()
+		if snap == nil || !snap.Available {
+			t.Fatalf("expected populated snapshot after slow cold-cache status, got %+v", snap)
+		}
+		row := modelState(*snap, testModel)
+		if row == nil || row.State != "loaded" {
+			t.Fatalf("expected loaded row in snapshot, got %+v", row)
+		}
+		providers := readManagedPiModels(ManagedPiDir(fake.state))
+		if got := providers[providerID].APIKey; got != "pinned-slow-status-key" {
+			t.Fatalf("models.json apiKey = %q, want pinned-slow-status-key", got)
+		}
+		if unloads := callsWithPrefix(fake, "unload "); len(unloads) != 0 {
+			t.Fatalf("expected 0 unloads for slow healthy status, got %v", unloads)
+		}
+		if loads := callsWithPrefix(fake, "load "); len(loads) != 0 {
+			t.Fatalf("expected 0 loads for slow healthy status, got %v", loads)
+		}
+	})
+
+	t.Run("slow_health_check_failed_recovers_via_reset_before_load", func(t *testing.T) {
+		closedEngine := startHealthServer(t)
+		closedEngine.Close()
+		recoveredEngine := startHealthServer(t)
+
+		fake := newFakeTool(t)
+		writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json",
+			makeDiskModelRecord(testModel, "loaded", directPiModel, closedEngine.URL+"/v1", "Qwen3-4B-Q4_K_M", ""))
+
+		failed := model(testModel, "failed")
+		failed["pi_model"] = directPiModel
+		failed["error"] = map[string]any{
+			"code":   "HEALTH_CHECK_FAILED",
+			"detail": "health retries exhausted",
+		}
+		fake.write("status.json", status(failed))
+		fake.script("unload", fakeScript{
+			Lines:       []fakeLine{{Line: resultLine(testModel)}},
+			StatusAfter: statusJSON(model(testModel, "idle")),
+		})
+		fake.script("load", fakeScript{
+			Lines:       []fakeLine{{Line: progressLine(testModel, "load", 0, 2)}, {Line: resultLine(testModel)}},
+			StatusAfter: statusJSON(loadedRowWithBaseURL(recoveredEngine.URL + "/v1")),
+		})
+
+		waitGate := filepath.Join(fake.state, "status-wait")
+		enteredFile := filepath.Join(fake.state, "status-entered")
+		if err := os.WriteFile(waitGate, []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(waitGate) })
+
+		library := newEnsureLibrary(t, fake, 0)
+		library.healthCheck = nil
+		library.progressInterval = time.Hour
+		library.firstReadTimeout = 10 * time.Second
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- library.EnsureLoaded(context.Background(), testPiModel)
+		}()
+
+		waitFor(t, "cold-cache status to enter slow wait", func() bool {
+			_, err := os.Stat(enteredFile)
+			return err == nil
+		})
+		time.Sleep(150 * time.Millisecond)
+		if err := os.Remove(waitGate); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := <-errCh; err != nil {
+			t.Fatalf("EnsureLoaded failed to recover after slow HEALTH_CHECK_FAILED: %v", err)
+		}
+		if unloads := callsWithPrefix(fake, "unload "); len(unloads) != 1 {
+			t.Fatalf("expected 1 reset_before_load unload, got %v", unloads)
+		}
+		if loads := callsWithPrefix(fake, "load "); len(loads) != 1 {
+			t.Fatalf("expected 1 recovery load, got %v", loads)
+		}
+		snap := library.Snapshot()
+		if snap == nil {
+			t.Fatal("expected snapshot after recovery")
+		}
+		if row := modelState(*snap, testModel); row == nil || row.State != "loaded" {
+			t.Fatalf("expected loaded row after recovery, got %+v", row)
+		}
+	})
+
+	t.Run("exceeding_first_read_timeout_bounds_hung_cold_status", func(t *testing.T) {
+		closedEngine := startHealthServer(t)
+		closedEngine.Close()
+
+		fake := newFakeTool(t)
+		writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json",
+			makeDiskModelRecord(testModel, "loaded", directPiModel, closedEngine.URL+"/v1", "Qwen3-4B-Q4_K_M", ""))
+		fake.write("status.json", status(loadedRowWithBaseURL(closedEngine.URL+"/v1")))
+
+		waitGate := filepath.Join(fake.state, "status-wait")
+		if err := os.WriteFile(waitGate, []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(waitGate) })
+
+		library := newEnsureLibrary(t, fake, 0)
+		library.healthCheck = nil
+		library.progressInterval = time.Hour
+		library.firstReadTimeout = 200 * time.Millisecond
+
+		started := time.Now()
+		if err := library.EnsureLoaded(context.Background(), testPiModel); err != nil {
+			t.Fatalf("EnsureLoaded returned error on hung cold status: %v", err)
+		}
+		if elapsed := time.Since(started); elapsed > 5*time.Second {
+			t.Fatalf("hung cold status took %v, expected prompt bound near firstReadTimeout", elapsed)
+		}
+		if snap := library.Snapshot(); snap != nil {
+			t.Fatalf("expected canceled cold status to leave snapshot nil, got %+v", snap)
+		}
+		if unloads := callsWithPrefix(fake, "unload "); len(unloads) != 0 {
+			t.Fatalf("timed-out cold status must not trigger unload, got %v", unloads)
+		}
+	})
+}
+
+func TestEnsureLoadedAPIKeyPreservedAndRefreshedAcrossResetBeforeLoad(t *testing.T) {
+	const directPiModel = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"
+	const providerID = "localmodels-lib-qwen3-4b-q4-k-m"
+
+	t.Run("preserves_pinned_api_key_across_reset_before_load", func(t *testing.T) {
+		engine1 := startHealthServer(t)
+		engine2 := startHealthServer(t)
+
+		fake := newFakeTool(t)
+		deployDir := filepath.Join(fake.state, "deployments", "qwen3-4b")
+		if err := os.MkdirAll(deployDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		keyFile := filepath.Join(deployDir, "api-key")
+		const pinnedKey = "pinned-shared-byok-token"
+		if err := os.WriteFile(keyFile, []byte(pinnedKey+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		fake.write("status.json", status(loadedRowWithBaseURLAndKey(engine1.URL+"/v1", directPiModel, keyFile)))
+		library := newEnsureLibrary(t, fake, 0)
+		library.healthCheck = nil
+		library.progressInterval = time.Hour
+		library.Refresh(context.Background())
+		if err := library.awaitSettled(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		providers := readManagedPiModels(ManagedPiDir(fake.state))
+		if providers[providerID].APIKey != pinnedKey || providers[providerID].BaseURL != engine1.URL+"/v1" {
+			t.Fatalf("initial models.json provider = %+v, want key=%q base=%q", providers[providerID], pinnedKey, engine1.URL+"/v1")
+		}
+
+		// Simulate engine death and authoritative HEALTH_CHECK_FAILED recovery
+		// onto a new port while localmodels preserves the pinned api-key file.
+		engine1.Close()
+		failed := model(testModel, "failed")
+		failed["pi_model"] = directPiModel
+		failed["error"] = map[string]any{"code": "HEALTH_CHECK_FAILED", "detail": "engine unresponsive"}
+		fake.write("status.json", status(failed))
+		fake.script("unload", fakeScript{
+			Lines:       []fakeLine{{Line: resultLine(testModel)}},
+			StatusAfter: statusJSON(model(testModel, "idle")),
+		})
+		fake.script("load", fakeScript{
+			Lines:       []fakeLine{{Line: progressLine(testModel, "load", 0, 2)}, {Line: resultLine(testModel)}},
+			StatusAfter: statusJSON(loadedRowWithBaseURLAndKey(engine2.URL+"/v1", directPiModel, keyFile)),
+		})
+
+		if err := library.EnsureLoaded(context.Background(), testPiModel); err != nil {
+			t.Fatalf("EnsureLoaded recovery failed: %v", err)
+		}
+		if unloads := callsWithPrefix(fake, "unload "); len(unloads) != 1 {
+			t.Fatalf("expected 1 reset_before_load unload, got %v", unloads)
+		}
+		if loads := callsWithPrefix(fake, "load "); len(loads) != 1 {
+			t.Fatalf("expected 1 recovery load, got %v", loads)
+		}
+		providers = readManagedPiModels(ManagedPiDir(fake.state))
+		if providers[providerID].APIKey != pinnedKey {
+			t.Fatalf("models.json apiKey after reload = %q, want preserved %q", providers[providerID].APIKey, pinnedKey)
+		}
+		if providers[providerID].BaseURL != engine2.URL+"/v1" {
+			t.Fatalf("models.json baseUrl after reload = %q, want %q", providers[providerID].BaseURL, engine2.URL+"/v1")
+		}
+		diskKey, err := os.ReadFile(keyFile)
+		if err != nil || strings.TrimSpace(string(diskKey)) != pinnedKey {
+			t.Fatalf("disk api-key file mutated: content=%q err=%v", string(diskKey), err)
+		}
+	})
+
+	t.Run("refreshes_rotated_api_key_in_models_json_on_reset_before_load", func(t *testing.T) {
+		engine1 := startHealthServer(t)
+		engine2 := startHealthServer(t)
+
+		fake := newFakeTool(t)
+		deployDir := filepath.Join(fake.state, "deployments", "qwen3-4b")
+		if err := os.MkdirAll(deployDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		keyFile := filepath.Join(deployDir, "api-key")
+		const initialKey = "initial-local-api-key"
+		const rotatedKey = "rotated-local-api-key"
+		if err := os.WriteFile(keyFile, []byte(initialKey+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		fake.write("status.json", status(loadedRowWithBaseURLAndKey(engine1.URL+"/v1", directPiModel, keyFile)))
+		library := newEnsureLibrary(t, fake, 0)
+		library.healthCheck = nil
+		library.progressInterval = time.Hour
+		library.Refresh(context.Background())
+		if err := library.awaitSettled(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		providers := readManagedPiModels(ManagedPiDir(fake.state))
+		if providers[providerID].APIKey != initialKey {
+			t.Fatalf("initial models.json apiKey = %q, want %q", providers[providerID].APIKey, initialKey)
+		}
+
+		engine1.Close()
+		failed := model(testModel, "failed")
+		failed["pi_model"] = directPiModel
+		failed["error"] = map[string]any{"code": "HEALTH_CHECK_FAILED", "detail": "engine unresponsive"}
+		fake.write("status.json", status(failed))
+		fake.script("unload", fakeScript{
+			Lines:       []fakeLine{{Line: resultLine(testModel)}},
+			StatusAfter: statusJSON(model(testModel, "idle")),
+		})
+
+		gate := filepath.Join(fake.state, "load-hold")
+		if err := os.WriteFile(gate, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(gate) })
+		fake.script("load", fakeScript{
+			Lines: []fakeLine{
+				{Line: progressLine(testModel, "load", 0, 2)},
+				{Line: resultLine(testModel), WaitFile: "load-hold"},
+			},
+			StatusAfter: statusJSON(loadedRowWithBaseURLAndKey(engine2.URL+"/v1", directPiModel, keyFile)),
+		})
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- library.EnsureLoaded(context.Background(), testPiModel)
+		}()
+
+		waitFor(t, "recovery load to start", func() bool {
+			return len(callsWithPrefix(fake, "load ")) == 1
+		})
+		// Rotate disk api-key while load is running, then let load complete.
+		if err := os.WriteFile(keyFile, []byte(rotatedKey+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(gate); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := <-errCh; err != nil {
+			t.Fatalf("EnsureLoaded recovery failed: %v", err)
+		}
+		providers = readManagedPiModels(ManagedPiDir(fake.state))
+		if providers[providerID].APIKey != rotatedKey {
+			t.Fatalf("models.json apiKey after rotated reload = %q, want %q", providers[providerID].APIKey, rotatedKey)
+		}
+		if providers[providerID].BaseURL != engine2.URL+"/v1" {
+			t.Fatalf("models.json baseUrl after rotated reload = %q, want %q", providers[providerID].BaseURL, engine2.URL+"/v1")
+		}
+		expectedSpec := DirectPiModelSpec{
+			Provider:      providerID,
+			Model:         "Qwen3-4B-Q4_K_M",
+			PiModel:       directPiModel,
+			API:           "openai-completions",
+			BaseURL:       engine2.URL + "/v1",
+			ContextTokens: 32768,
+			APIKeyFile:    keyFile,
+		}
+		if !managedPiMatchesLocalSpec(fake.state, expectedSpec) {
+			t.Fatal("managedPiMatchesLocalSpec = false after rotated reload, want true")
+		}
+	})
+}

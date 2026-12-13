@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -281,7 +282,7 @@ func TestEnsureLoadedDiskIdleAndUnhealthySkipPreloadStatusFork(t *testing.T) {
 		writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json",
 			makeDiskModelRecord(testModel, "loaded", "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M", closedEngine.URL+"/v1", "Qwen3-4B-Q4_K_M", ""))
 		// Simulate an engine slow under heavy generation that missed the 300ms
-		// probe while `library status` (2s probe) still reports it loaded.
+		// probe while `library status` (3x3s retry /health probe) still reports it loaded.
 		fake.write("status.json", status(loadedRowWithBaseURL(closedEngine.URL+"/v1")))
 
 		library := newEnsureLibrary(t, fake, 0)
@@ -1794,6 +1795,191 @@ func TestRuntimeIndexTwoTierFastPathAndFallback(t *testing.T) {
 					t.Fatalf("expected 0 Python calls for disk INVALID_STATE, got %v", calls)
 				}
 			})
+		}
+	})
+}
+
+func TestIsLoadedHealthyToleratesSlowHealthAndFastFailsOnConnRefused(t *testing.T) {
+	const directPiModel = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"
+
+	t.Run("warm_and_cold_tolerate_slow_response_above_300ms", func(t *testing.T) {
+		engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(450 * time.Millisecond):
+				w.WriteHeader(http.StatusOK)
+			}
+		}))
+		t.Cleanup(engine.Close)
+
+		fake := newFakeTool(t)
+		writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json",
+			makeDiskModelRecord(testModel, "loaded", directPiModel, engine.URL+"/v1", "Qwen3-4B-Q4_K_M", ""))
+		fake.write("status.json", status(loadedRowWithBaseURL(engine.URL+"/v1")))
+
+		library := newEnsureLibrary(t, fake, 0)
+		library.healthCheck = nil
+		library.progressInterval = time.Hour
+
+		// Cold cache: tolerates >300ms /health latency without spawning Python.
+		if !library.IsLoadedHealthy(context.Background(), testPiModel) {
+			t.Fatal("cold-cache IsLoadedHealthy = false for 450ms /health response, want true")
+		}
+		if calls := recordedCalls(fake); len(calls) != 0 {
+			t.Fatalf("expected 0 Python calls on cold-cache IsLoadedHealthy, got %v", calls)
+		}
+
+		// Warm cache: also tolerates >300ms /health latency without spawning Python.
+		library.Refresh(context.Background())
+		if err := library.awaitSettled(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		before := len(recordedCalls(fake))
+		if !library.IsLoadedHealthy(context.Background(), testPiModel) {
+			t.Fatal("warm-cache IsLoadedHealthy = false for 450ms /health response, want true")
+		}
+		if after := recordedCalls(fake)[before:]; len(after) != 0 {
+			t.Fatalf("expected 0 Python calls on warm-cache IsLoadedHealthy, got %v", after)
+		}
+	})
+
+	t.Run("retries_after_attempt_timeout_and_succeeds", func(t *testing.T) {
+		var attempts atomic.Int32
+		engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if attempts.Add(1) == 1 {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(2 * time.Second):
+				}
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(engine.Close)
+
+		fake := newFakeTool(t)
+		writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json",
+			makeDiskModelRecord(testModel, "loaded", directPiModel, engine.URL+"/v1", "Qwen3-4B-Q4_K_M", ""))
+
+		library := newEnsureLibrary(t, fake, 0)
+		library.healthCheck = nil
+		library.tolerantHealthAttemptTimeout = 120 * time.Millisecond
+		library.tolerantHealthBackoff = 20 * time.Millisecond
+
+		if !library.IsLoadedHealthy(context.Background(), testPiModel) {
+			t.Fatal("expected IsLoadedHealthy == true after retrying timed-out first attempt")
+		}
+		if got := attempts.Load(); got != 2 {
+			t.Fatalf("expected 2 /health attempts, got %d", got)
+		}
+	})
+
+	t.Run("retries_after_transient_eof_and_succeeds", func(t *testing.T) {
+		var attempts atomic.Int32
+		engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if attempts.Add(1) == 1 {
+				if hj, ok := w.(http.Hijacker); ok {
+					conn, _, err := hj.Hijack()
+					if err == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(engine.Close)
+
+		fake := newFakeTool(t)
+		writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json",
+			makeDiskModelRecord(testModel, "loaded", directPiModel, engine.URL+"/v1", "Qwen3-4B-Q4_K_M", ""))
+
+		library := newEnsureLibrary(t, fake, 0)
+		library.healthCheck = nil
+		library.tolerantHealthBackoff = 20 * time.Millisecond
+
+		if !library.IsLoadedHealthy(context.Background(), testPiModel) {
+			t.Fatal("expected IsLoadedHealthy == true after retrying transient EOF")
+		}
+		if got := attempts.Load(); got != 2 {
+			t.Fatalf("expected 2 /health attempts after EOF, got %d", got)
+		}
+	})
+
+	t.Run("fast_fails_immediately_on_connection_refused", func(t *testing.T) {
+		closedEngine := startHealthServer(t)
+		closedEngine.Close()
+
+		fake := newFakeTool(t)
+		writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json",
+			makeDiskModelRecord(testModel, "loaded", directPiModel, closedEngine.URL+"/v1", "Qwen3-4B-Q4_K_M", ""))
+		fake.write("status.json", status(loadedRowWithBaseURL(closedEngine.URL+"/v1")))
+
+		library := newEnsureLibrary(t, fake, 0)
+		library.healthCheck = nil
+		library.progressInterval = time.Hour
+		// A large backoff makes any unintended retry on ECONNREFUSED immediately obvious.
+		library.tolerantHealthBackoff = 5 * time.Second
+
+		startCold := time.Now()
+		if library.IsLoadedHealthy(context.Background(), testPiModel) {
+			t.Fatal("cold-cache IsLoadedHealthy = true on closed port, want false")
+		}
+		if elapsed := time.Since(startCold); elapsed >= 3*time.Second {
+			t.Fatalf("cold-cache ECONNREFUSED took %v, expected immediate fast-fail without retry backoff", elapsed)
+		}
+
+		library.Refresh(context.Background())
+		if err := library.awaitSettled(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		startWarm := time.Now()
+		if library.IsLoadedHealthy(context.Background(), testPiModel) {
+			t.Fatal("warm-cache IsLoadedHealthy = true on closed port, want false")
+		}
+		if elapsed := time.Since(startWarm); elapsed >= 3*time.Second {
+			t.Fatalf("warm-cache ECONNREFUSED took %v, expected immediate fast-fail without retry backoff", elapsed)
+		}
+	})
+
+	t.Run("fast_fails_immediately_on_non_200_status", func(t *testing.T) {
+		var attempts atomic.Int32
+		engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(engine.Close)
+
+		fake := newFakeTool(t)
+		writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json",
+			makeDiskModelRecord(testModel, "loaded", directPiModel, engine.URL+"/v1", "Qwen3-4B-Q4_K_M", ""))
+
+		library := newEnsureLibrary(t, fake, 0)
+		library.healthCheck = nil
+		library.tolerantHealthBackoff = 5 * time.Second
+
+		started := time.Now()
+		if library.IsLoadedHealthy(context.Background(), testPiModel) {
+			t.Fatal("IsLoadedHealthy = true for HTTP 503, want false")
+		}
+		if elapsed := time.Since(started); elapsed >= 2*time.Second {
+			t.Fatalf("HTTP 503 took %v, expected immediate fast-fail", elapsed)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("expected 1 attempt on HTTP 503, got %d", got)
+		}
+	})
+
+	t.Run("recognizes_posix_and_windows_connection_reset_errors", func(t *testing.T) {
+		if !isConnectionReset(syscall.ECONNRESET) {
+			t.Fatal("expected syscall.ECONNRESET to be recognized")
+		}
+		if !isConnectionReset(wsaeConnReset) {
+			t.Fatal("expected Windows WSAECONNRESET (10054) to be recognized")
+		}
+		if isConnectionReset(syscall.ECONNREFUSED) {
+			t.Fatal("syscall.ECONNREFUSED must not be classified as connection reset")
 		}
 	})
 }

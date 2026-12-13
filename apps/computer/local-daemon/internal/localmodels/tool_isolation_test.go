@@ -387,3 +387,51 @@ func TestCommandArgsHonorsLegacyToolsDirMarker(t *testing.T) {
 		t.Fatalf("LOCALMODELS_TOOLS_DIR = %q, want legacy shared tools dir %q", got, sharedTools)
 	}
 }
+
+func TestCommandArgsPreservesLocalmodelsAPIKeyEnvVars(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "runtime", "localmodels", "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tool := Tool{
+		Python:          filepath.Join(root, "python"),
+		ModuleDirectory: filepath.Join(root, "modules"),
+		StateDirectory:  stateDir,
+		BaseDirectory:   filepath.Join(root, "runtime", "localmodels", "models"),
+	}
+	wantPreserved := map[string]string{
+		"LOCALMODELS_API_KEY":             "shared-static-key",
+		"LOCALMODELS_API_KEY_FILE":        filepath.Join(root, "pinned.key"),
+		"LOCALMODELS_STATIC_API_KEY_FILE": filepath.Join(root, "static-pinned.key"),
+		"LOCALMODELS_API_KEYS":            "key-a,key-b",
+	}
+	ambient := map[string]string{
+		"PATH":                  "/usr/bin",
+		"LOCALMODELS_STATE":     "/foreign/state",
+		"LOCALMODELS_TOOLS_DIR": "/foreign/tools",
+		"PYTHONHOME":            "/foreign/python",
+	}
+	for k, v := range wantPreserved {
+		ambient[k] = v
+	}
+
+	for _, action := range []Action{
+		{Name: ActionRefresh},
+		{Name: ActionUnload, Model: "qwen3-4b:Q4_K_M"},
+		{Name: ActionLoad, Model: "qwen3-4b:Q4_K_M"},
+	} {
+		cmd := tool.commandArgs(ambient, tool.arguments(action))
+		for k, want := range wantPreserved {
+			if got := envValue(t, cmd.Env, k); got != want {
+				t.Fatalf("action %q: %s = %q, want %q", action.Name, k, got, want)
+			}
+		}
+		if got := envValue(t, cmd.Env, "LOCALMODELS_STATE"); got != stateDir {
+			t.Fatalf("action %q: LOCALMODELS_STATE = %q, want %q", action.Name, got, stateDir)
+		}
+		if _, found := envEntries(cmd.Env)["PYTHONHOME"]; found {
+			t.Fatalf("action %q: PYTHONHOME was not stripped", action.Name)
+		}
+	}
+}
