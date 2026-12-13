@@ -9,7 +9,7 @@ import { presentTeamHubMessageAttachments } from "@/features/teamhub/teamhub-run
 import { tenantWorkItemsDashboardQueryKey } from "@/features/work-items/work-item-queries";
 import { meetingsQueryKey } from "@/features/memory/memory-queries";
 import type { TeamHubWorkItem } from "@/features/teamhub/teamhub-types";
-import { captureQuickNotesQueryKey } from "./message-meeting-notes";
+import { captureQuickNotesQueryKey } from "./capture-quick-notes-query-key";
 
 import {
   roomDocumentCommentThreadsQueryKey,

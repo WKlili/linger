@@ -1,7 +1,7 @@
 import type { TeamHubRoom } from "@/features/teamhub/teamhub-types";
 import { meetingsQueryKey } from "@/features/memory/memory-queries";
 import { refreshQueriesInBackground } from "@/features/teamhub/background-query-refresh";
-import { captureQuickNotesQueryKey } from "./message-meeting-notes";
+import { captureQuickNotesQueryKey } from "./capture-quick-notes-query-key";
 import { roomBackgroundTasksQueryKey } from "./use-room-background-tasks";
 import type {
   InfiniteData,

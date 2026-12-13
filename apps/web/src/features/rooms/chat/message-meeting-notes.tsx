@@ -18,12 +18,8 @@ import type {
   TeamHubMessageMeetingNotesSegment,
 } from "@/features/teamhub/teamhub-types";
 
+import { captureQuickNotesQueryKey } from "./capture-quick-notes-query-key";
 import { chatMessages } from "./chat.messages";
-
-/** The recording whose quick notes a completion Message shows. */
-export function captureQuickNotesQueryKey(captureId: string) {
-  return ["teamhub", "voice-capture", captureId, "quick-notes"] as const;
-}
 
 /** How often a pending card looks again; the Room event usually comes first. */
 const pendingRefreshMs = 3_000;
