@@ -3192,6 +3192,154 @@ describe("setup page model picker", () => {
     expect(icons[3]!.querySelector("svg path")).not.toBeNull();
   });
 
+  it("resolves all third-party publisher logos by org and ID prefix in parity with Web", async () => {
+    const row = (library: string, fields: Partial<SetupModelOption> = {}) =>
+      option({ library, name: library, featured: undefined, ...fields });
+    await openPage(
+      {
+        ...welcome({
+          ...listed,
+          models: [
+            row("minicpm5-15b-a2.5b:IQ4_XS", {
+              family: "other",
+              sourceOrg: "bartowski",
+            }),
+            row("custom-openbmb:Q4_K_M", {
+              family: "other",
+              sourceOrg: "openbmb",
+            }),
+            row("nanbeige4.3-3b:Q4_K_M", {
+              family: "other",
+              sourceOrg: "Nanbeige",
+            }),
+            row("nanbeige4.3-3b-q6k:Q6_K", {
+              family: "other",
+              sourceOrg: "unsloth",
+            }),
+            row("swift-qwen4-35b-a3b-gsq-iq3s-poly:GSQ-RCO-IQ3_S", {
+              family: "qwen",
+              sourceOrg: "unsloth",
+            }),
+            row("custom-ukisai:IQ3_S", {
+              family: "qwen",
+              sourceOrg: "ukisai",
+            }),
+            row("underdog-saluki-27b:IQ2-mix", {
+              family: "qwen",
+              sourceOrg: "unsloth",
+            }),
+            row("custom-conway:IQ2-mix", {
+              family: "qwen",
+              sourceOrg: "ConwayResearch",
+            }),
+            row("nemotron-3-nano-30b-a3b:IQ4_XS", {
+              family: "other",
+              sourceOrg: "unsloth",
+            }),
+            row("custom-nvidia:Q4_K_M", {
+              family: "other",
+              sourceOrg: "nvidia",
+            }),
+            row("lfm2.5-24b-a2b-q4kxl-poly:UD-Q4_K_XL", {
+              family: "other",
+              sourceOrg: "unsloth",
+            }),
+            row("custom-liquidai:Q4_0", {
+              family: "other",
+              sourceOrg: "LiquidAI",
+            }),
+            row("flint-40b-a2.5b-q3kxl-poly:UD-Q3_K_XL", {
+              family: "other",
+              sourceOrg: "unsloth",
+            }),
+            row("custom-recursivesi:UD-Q3_K_XL", {
+              family: "other",
+              sourceOrg: "RecursiveSI",
+            }),
+            row("ornith-1.5-35b-a3b-apexicompact-poly:ApexICompact", {
+              family: "other",
+              sourceOrg: "mudler",
+            }),
+            row("gemma-4-26b-a4b:UD-Q4_K_M", {
+              family: "gemma",
+              sourceOrg: "unsloth",
+            }),
+            row("qwen3.8-27b-q8:Q8_0", {
+              family: "qwen",
+              sourceOrg: "unsloth",
+            }),
+          ],
+        }),
+        platform: "darwin" as const,
+      },
+      "welcome",
+    );
+    open("local");
+    $("model-change").click();
+    const icons = [
+      ...document.querySelectorAll<HTMLElement>("#model-list .mrow .m-ico"),
+    ];
+    expect(icons.map((icon) => icon.dataset.brand)).toEqual([
+      "openbmb",
+      "openbmb",
+      "nanbeige",
+      "nanbeige",
+      "ukisai",
+      "ukisai",
+      "conwayresearch",
+      "conwayresearch",
+      "nvidia",
+      "nvidia",
+      "liquidai",
+      "liquidai",
+      "recursivesi",
+      "recursivesi",
+      "ornith",
+      "gemma",
+      "qwen",
+    ]);
+    expect(icons.map((icon) => icon.dataset.fullBleed)).toEqual([
+      "false",
+      "false",
+      "true",
+      "true",
+      "false",
+      "false",
+      "true",
+      "true",
+      "false",
+      "false",
+      "true",
+      "true",
+      "true",
+      "true",
+      "true",
+      "false",
+      "false",
+    ]);
+    expect(
+      icons.map((icon) => icon.querySelector("img")!.getAttribute("src")),
+    ).toEqual([
+      "model-logo/openbmb.svg",
+      "model-logo/openbmb.svg",
+      "model-logo/nanbeige.svg",
+      "model-logo/nanbeige.svg",
+      "model-logo/ukisai.png",
+      "model-logo/ukisai.png",
+      "model-logo/conwayresearch.png",
+      "model-logo/conwayresearch.png",
+      "model-logo/nvidia.svg",
+      "model-logo/nvidia.svg",
+      "model-logo/liquidai.svg",
+      "model-logo/liquidai.svg",
+      "model-logo/recursivesi.svg",
+      "model-logo/recursivesi.svg",
+      "model-logo/ornith.png",
+      "model-logo/gemma.svg",
+      "model-logo/qwen.svg",
+    ]);
+  });
+
   it("changes the card to a picked model, checks it fits, and installs it", async () => {
     const { run, push } = await openPage(onMac(), "welcome");
     open("local");

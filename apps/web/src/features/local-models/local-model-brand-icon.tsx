@@ -4,6 +4,7 @@ import { cn } from "@/lib/cn";
 
 import type { LocalModel } from "./local-models-queries";
 import claudeLogo from "./logos/claude.svg";
+import conwayResearchLogo from "./logos/conwayresearch.png";
 import deepseekLogo from "./logos/deepseek.svg";
 import gemmaLogo from "./logos/gemma.svg";
 import glmLogo from "./logos/glm.svg";
@@ -11,15 +12,21 @@ import grokLogo from "./logos/grok.svg";
 import inclusionAiLogo from "./logos/inclusionai.png";
 import kimiLogo from "./logos/kimi.svg";
 import kokoroLogo from "./logos/kokoro.webp";
+import liquidAiLogo from "./logos/liquidai.svg";
 import metaLogo from "./logos/meta.svg";
 import mistralLogo from "./logos/mistral.svg";
 import mossLogo from "./logos/moss.webp";
+import nanbeigeLogo from "./logos/nanbeige.svg";
+import nvidiaLogo from "./logos/nvidia.svg";
 import openaiLogo from "./logos/openai.svg";
+import openbmbLogo from "./logos/openbmb.svg";
 import ornithLogo from "./logos/ornith.png";
 import phiLogo from "./logos/phi.svg";
 import qwenLogo from "./logos/qwen.svg";
+import recursiveSiLogo from "./logos/recursivesi.svg";
 import senseVoiceLogo from "./logos/sensevoice.svg";
 import thinkingMachinesLogo from "./logos/thinkingmachines.png";
+import ukisaiLogo from "./logos/ukisai.png";
 import xhtokenLogo from "./logos/xhtoken.png";
 
 interface ModelBrandAsset {
@@ -52,9 +59,20 @@ const thinkingMachinesBrand: ModelBrandAsset = {
 };
 
 const sourceOrgBrands: Readonly<Record<string, ModelBrandAsset>> = {
+  conwayresearch: {
+    fullBleed: true,
+    id: "conwayresearch",
+    src: conwayResearchLogo,
+  },
   inclusionai: { fullBleed: true, id: "inclusionai", src: inclusionAiLogo },
+  liquidai: { fullBleed: true, id: "liquidai", src: liquidAiLogo },
+  nanbeige: { fullBleed: true, id: "nanbeige", src: nanbeigeLogo },
+  nvidia: { id: "nvidia", src: nvidiaLogo },
+  openbmb: { id: "openbmb", src: openbmbLogo },
   "ornith-ai": { fullBleed: true, id: "ornith", src: ornithLogo },
+  recursivesi: { fullBleed: true, id: "recursivesi", src: recursiveSiLogo },
   thinkingmachines: thinkingMachinesBrand,
+  ukisai: { id: "ukisai", src: ukisaiLogo },
   xhtoken: { id: "xhtoken", src: xhtokenLogo },
 };
 
@@ -62,6 +80,13 @@ const modelIdPrefixBrands: readonly (readonly [string, ModelBrandAsset])[] = [
   ["ornith-", sourceOrgBrands["ornith-ai"]!],
   ["spark-", sourceOrgBrands.xhtoken!],
   ["ling-", sourceOrgBrands.inclusionai!],
+  ["minicpm", sourceOrgBrands.openbmb!],
+  ["nanbeige", sourceOrgBrands.nanbeige!],
+  ["swift-qwen4", sourceOrgBrands.ukisai!],
+  ["underdog-saluki", sourceOrgBrands.conwayresearch!],
+  ["nemotron", sourceOrgBrands.nvidia!],
+  ["lfm2", sourceOrgBrands.liquidai!],
+  ["flint", sourceOrgBrands.recursivesi!],
 ];
 
 const senseVoiceBrand: ModelBrandAsset = {
@@ -111,9 +136,8 @@ function huggingFaceOrgSlug(sourceUrl: string | undefined): string | undefined {
 
 function resolveModelBrand(model: LocalModel): ModelBrandAsset | undefined {
   if (isInkling2MiniModelId(model.id)) return thinkingMachinesBrand;
-  if (model.family && model.family !== "other") {
-    return familyBrands[model.family];
-  }
+  // Resolve publisher org and model-ID prefixes before architecture family so
+  // third-party publishers keep their own mark across mixed catalog metadata.
   const org = huggingFaceOrgSlug(model.source_url);
   if (org && Object.hasOwn(sourceOrgBrands, org)) {
     return sourceOrgBrands[org];
@@ -121,6 +145,9 @@ function resolveModelBrand(model: LocalModel): ModelBrandAsset | undefined {
   const lowerId = model.id.toLowerCase();
   for (const [prefix, brand] of modelIdPrefixBrands) {
     if (lowerId.startsWith(prefix)) return brand;
+  }
+  if (model.family && model.family !== "other") {
+    return familyBrands[model.family];
   }
   return undefined;
 }
