@@ -136,17 +136,20 @@ type uiExecution struct {
 	noActionStreak   int
 	lastNoActionHash string
 	// Lazy first-call OS-scoped playbook state (reset by ui_reset).
-	guideInjected    bool
-	injectedAppHints map[string]bool
-	lastAppHintKey   string
-	pendingAppHints  []string
-	appHintPIDLookup func(context.Context, int) (string, string, bool)
-	features         computerconfig.UIFeatures
-	saveReceipts     saveReceiptTracker
-	ledger           uiStateLedger
-	pauseGate        *pauseGate
-	lastPauseRev     uint64
-	onPauseResumed   func()
+	guideInjected         bool
+	guideBrowserInjected  bool
+	guideComputerInjected bool
+	prewarmDone           chan struct{}
+	injectedAppHints      map[string]bool
+	lastAppHintKey        string
+	pendingAppHints       []string
+	appHintPIDLookup      func(context.Context, int) (string, string, bool)
+	features              computerconfig.UIFeatures
+	saveReceipts          saveReceiptTracker
+	ledger                uiStateLedger
+	pauseGate             *pauseGate
+	lastPauseRev          uint64
+	onPauseResumed        func()
 	// goos overrides runtime.GOOS in tests.
 	goos string
 }
@@ -199,6 +202,18 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	}
 	if err = set.AddLocal(mcpproxy.LocalBinding{Name: "computer", URL: server.url, ToolNames: []string{"ui_exec", "ui_reset"}, WaitReady: server.waitReady, Close: u.close, Timeout: bindingTimeout}); err != nil {
 		return errors.Join(err, u.close())
+	}
+	if u.features.BrowserFast {
+		if _, hasBrowser := u.endpoints["browser"]; hasBrowser {
+			if op := m.operationForIdentity(identity); op != nil {
+				done := make(chan struct{})
+				u.prewarmDone = done
+				go func() {
+					defer close(done)
+					op.prewarmAgentBrowser(ctx)
+				}()
+			}
+		}
 	}
 	return nil
 }
@@ -280,6 +295,53 @@ func (u *uiExecution) playbook() string {
 	return buildUIPlaybook(u.targetOS(), hasBrowser, hasComputer)
 }
 
+func (u *uiExecution) playbookForCall(receipts []uiDispatchReceipt) string {
+	_, hasBrowser := u.endpoints["browser"]
+	_, hasComputer := u.endpoints["computer"]
+	if !u.features.GuideV2 {
+		if u.guideInjected {
+			return ""
+		}
+		u.guideInjected = true
+		u.guideBrowserInjected = hasBrowser
+		u.guideComputerInjected = hasComputer
+		return u.playbook()
+	}
+	usedBrowser := false
+	usedComputer := false
+	for _, r := range receipts {
+		switch r.Server {
+		case "browser":
+			usedBrowser = true
+		case "computer":
+			usedComputer = true
+		}
+	}
+	if !u.guideInjected {
+		u.guideInjected = true
+		wantBrowser := hasBrowser
+		wantComputer := hasComputer
+		if usedBrowser && !usedComputer {
+			wantComputer = false
+		} else if usedComputer && !usedBrowser {
+			wantBrowser = false
+		}
+		u.guideBrowserInjected = wantBrowser
+		u.guideComputerInjected = wantComputer
+		return buildUIPlaybookV2WithAppHints(u.targetOS(), wantBrowser, wantComputer, u.features.AppHints)
+	}
+	var extra []string
+	if usedBrowser && hasBrowser && !u.guideBrowserInjected {
+		u.guideBrowserInjected = true
+		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "browser", u.features.AppHints))
+	}
+	if usedComputer && hasComputer && !u.guideComputerInjected {
+		u.guideComputerInjected = true
+		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "computer", u.features.AppHints))
+	}
+	return strings.Join(extra, "\n\n")
+}
+
 func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.RawMessage) {
 	if !u.features.AppHints {
 		return
@@ -330,6 +392,8 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		}
 		u.syncImageGeneration(u.engine.Generation(), false)
 		u.guideInjected = false
+		u.guideBrowserInjected = false
+		u.guideComputerInjected = false
 		u.injectedAppHints = nil
 		u.lastAppHintKey = ""
 		u.pendingAppHints = nil
@@ -402,9 +466,9 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		haltNoAction := (!u.anyDriverAction && u.noActionStreak >= 3) || u.noActionStreak >= 5
 		hardNoAction := (!u.anyDriverAction && u.noActionStreak >= 2) || u.noActionStreak >= 4 || sameNoAction
 		if haltNoAction {
-			err = errors.New("UI_LOOP_GUARD: ui_exec was called " + strconv.Itoa(u.noActionStreak) + " times in a row with zero browser or desktop actions. ui_exec cannot send chat messages, ask-user cards, or run shell/teamhub commands. Stop calling ui_exec; use bash/teamhub or reply directly to the user.")
+			err = errors.New("UI_LOOP_GUARD: ui_exec was called " + strconv.Itoa(u.noActionStreak) + " times in a row with zero browser or desktop actions. ui_exec only automates live browsers (ui.page) or desktop windows (ui.app/ui.window/ui.computer). Stop calling ui_exec with no-op scripts; perform a UI action or reply directly to the user.")
 		} else if hardNoAction {
-			err = errors.New("UI_NO_ACTION: script ran 0 browser/desktop actions; ui_exec only automates live browsers (ui.page) or desktop windows (ui.app/ui.window/ui.computer) and cannot send chat messages, ask-user cards, or run shell/teamhub commands; use bash/teamhub or reply directly to the user")
+			err = errors.New("UI_NO_ACTION: script ran 0 browser/desktop actions; ui_exec only automates live browsers (ui.page) or desktop windows (ui.app/ui.window/ui.computer) and cannot send chat messages or ask-user cards; perform a UI action or reply directly to the user")
 		}
 	} else if len(u.receipts) > 0 || hasRetainedImage {
 		u.noActionStreak = 0
@@ -412,11 +476,12 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	}
 	summary := map[string]any{"generation": result.Generation, "value": result.Value, "receipts": u.receipts}
 	if isZeroAction && err == nil {
-		summary["note"] = "This script ran 0 browser/desktop actions. ui_exec cannot send chat messages, ask-user cards, or run shell/teamhub commands; use bash/teamhub or reply directly in chat."
+		summary["note"] = "This script ran 0 browser/desktop actions. Call a ui.app/ui.window/ui.page action or reply directly in chat."
 	}
-	if !u.guideInjected && !(isZeroAction && err != nil) {
-		summary["ui_guide"] = u.playbook()
-		u.guideInjected = true
+	if !(isZeroAction && err != nil) {
+		if guide := u.playbookForCall(u.receipts); guide != "" {
+			summary["ui_guide"] = guide
+		}
 	}
 	if u.features.AppHints && len(u.pendingAppHints) > 0 {
 		summary["app_hint"] = strings.Join(u.pendingAppHints, "\n")
@@ -2318,6 +2383,32 @@ func (u *uiExecution) helpWithArgs(ctx context.Context, topic string, rawArgs js
 		}
 		return json.Marshal(resp)
 	}
+	if _, hasComputer := u.endpoints["computer"]; hasComputer && topic == "app" {
+		return json.Marshal(map[string]any{
+			"topic": topic,
+			"app_methods": []string{
+				"const app = await ui.app(nameOrBundle)",
+				"await app.observe({window_id?, screenshot?})",
+				"await app.bring_to_front() / app.bringToFront()",
+				"await app.saveSheet(fullPath, {openShortcut: ['cmd', 's']})",
+				"await app.openSheet(fullPath, {openShortcut: ['cmd', 'o']})",
+				"await app.invokeMenu(['Menu', 'Item'])",
+			},
+			"window_methods": []string{
+				"let v = await ui.window(pid, window_id).observe({screenshot?})",
+				"v = await v.click(idx | [role, name] | {x, y})",
+				"v = await v.clickMany([['AXButton', '1'], ...])",
+				"v = await v.type(text) / v.type(idx, text)",
+				"v = await v.paste(text)",
+				"v = await v.setValue(idx, value)",
+				"v = await v.press('cmd+s' | 'return' | ['cmd', 'n'])",
+				"v = await v.hotkey(['cmd', 'shift', 'n'])",
+				"v = await v.invokeMenu(['File', 'Save'])",
+				"v = await v.openItem(nameOrIdx) / v.moveItem(nameOrIdx, dest)",
+			},
+			"hint": "Chain multiple deterministic actions on v in one ui_exec script and return v at the end. Use ui.computer.list_windows({}) to list all windows.",
+		})
+	}
 	endpoint, ok := u.endpoints[topic]
 	if !ok {
 		calls := []string{"ui.help()", `ui.help("guide")`}
@@ -3118,6 +3209,9 @@ func (u *uiExecution) expandContent(raw json.RawMessage, depth int, hasImage, de
 func (u *uiExecution) close() error {
 	u.closeOnce.Do(func() {
 		u.cancel()
+		if u.prewarmDone != nil {
+			<-u.prewarmDone
+		}
 		if u.server != nil {
 			_ = u.server.server.Close()
 		}
