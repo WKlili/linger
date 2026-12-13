@@ -17,6 +17,7 @@ import mossLogo from "./logos/moss.webp";
 import openaiLogo from "./logos/openai.svg";
 import ornithLogo from "./logos/ornith.png";
 import phiLogo from "./logos/phi.svg";
+import prismMlLogo from "./logos/prismml.png";
 import qwenLogo from "./logos/qwen.svg";
 import senseVoiceLogo from "./logos/sensevoice.svg";
 import thinkingMachinesLogo from "./logos/thinkingmachines.png";
@@ -51,9 +52,16 @@ const thinkingMachinesBrand: ModelBrandAsset = {
   src: thinkingMachinesLogo,
 };
 
+const prismMlBrand: ModelBrandAsset = {
+  fullBleed: true,
+  id: "prismml",
+  src: prismMlLogo,
+};
+
 const sourceOrgBrands: Readonly<Record<string, ModelBrandAsset>> = {
   inclusionai: { fullBleed: true, id: "inclusionai", src: inclusionAiLogo },
   "ornith-ai": { fullBleed: true, id: "ornith", src: ornithLogo },
+  "prism-ml": prismMlBrand,
   thinkingmachines: thinkingMachinesBrand,
   xhtoken: { id: "xhtoken", src: xhtokenLogo },
 };
@@ -62,6 +70,8 @@ const modelIdPrefixBrands: readonly (readonly [string, ModelBrandAsset])[] = [
   ["ornith-", sourceOrgBrands["ornith-ai"]!],
   ["spark-", sourceOrgBrands.xhtoken!],
   ["ling-", sourceOrgBrands.inclusionai!],
+  ["ternary-bonsai-", prismMlBrand],
+  ["prism-ml/", prismMlBrand],
 ];
 
 const senseVoiceBrand: ModelBrandAsset = {
@@ -110,10 +120,8 @@ function huggingFaceOrgSlug(sourceUrl: string | undefined): string | undefined {
 }
 
 function resolveModelBrand(model: LocalModel): ModelBrandAsset | undefined {
+  // Match publisher overrides before architecture family so mixed catalog metadata keeps the publisher mark.
   if (isInkling2MiniModelId(model.id)) return thinkingMachinesBrand;
-  if (model.family && model.family !== "other") {
-    return familyBrands[model.family];
-  }
   const org = huggingFaceOrgSlug(model.source_url);
   if (org && Object.hasOwn(sourceOrgBrands, org)) {
     return sourceOrgBrands[org];
@@ -121,6 +129,11 @@ function resolveModelBrand(model: LocalModel): ModelBrandAsset | undefined {
   const lowerId = model.id.toLowerCase();
   for (const [prefix, brand] of modelIdPrefixBrands) {
     if (lowerId.startsWith(prefix)) return brand;
+  }
+  if (model.family && model.family !== "other") {
+    return Object.hasOwn(familyBrands, model.family)
+      ? familyBrands[model.family]
+      : undefined;
   }
   return undefined;
 }

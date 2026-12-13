@@ -3192,6 +3192,82 @@ describe("setup page model picker", () => {
     expect(icons[3]!.querySelector("svg path")).not.toBeNull();
   });
 
+  it("matches PrismML before family for Ternary Bonsai while keeping Qwen models on Qwen", async () => {
+    const row = (library: string, fields: Partial<SetupModelOption> = {}) =>
+      option({ library, name: library, featured: undefined, ...fields });
+    await openPage(
+      {
+        ...welcome({
+          ...listed,
+          models: [
+            row("ternary-bonsai-2.5-27b:PTQ1_0", {
+              family: "other",
+              sourceOrg: "prism-ml",
+            }),
+            row("ternary-bonsai-2.5-27b:Q4_K_M", {
+              family: "qwen",
+              sourceOrg: "prism-ml",
+            }),
+            row("ternary-bonsai-2.5-27b:IQ2_XXS", {
+              family: "qwen",
+            }),
+            row("bonsai-2-8b:PTQ1_0", {
+              family: "qwen",
+              sourceOrg: "prism-ml",
+            }),
+            row("prism-ml/Bonsai-2-8B-GGUF:PTQ1_0", {
+              family: "qwen",
+            }),
+            row("qwen4-35b-a3b:UD-Q4_K_XL", {
+              family: "qwen",
+              sourceOrg: "unsloth",
+            }),
+            row("qwen3.8-27b:UD-Q4_K_M", {
+              family: "qwen",
+              sourceOrg: "ISTA-DASLab",
+            }),
+          ],
+        }),
+        platform: "darwin" as const,
+      },
+      "welcome",
+    );
+    open("local");
+    $("model-change").click();
+    const icons = [
+      ...document.querySelectorAll<HTMLElement>("#model-list .mrow .m-ico"),
+    ];
+    expect(icons.map((icon) => icon.dataset.brand)).toEqual([
+      "prismml",
+      "prismml",
+      "prismml",
+      "prismml",
+      "prismml",
+      "qwen",
+      "qwen",
+    ]);
+    expect(icons.map((icon) => icon.dataset.fullBleed)).toEqual([
+      "true",
+      "true",
+      "true",
+      "true",
+      "true",
+      "false",
+      "false",
+    ]);
+    expect(
+      icons.map((icon) => icon.querySelector("img")!.getAttribute("src")),
+    ).toEqual([
+      "model-logo/prismml.png",
+      "model-logo/prismml.png",
+      "model-logo/prismml.png",
+      "model-logo/prismml.png",
+      "model-logo/prismml.png",
+      "model-logo/qwen.svg",
+      "model-logo/qwen.svg",
+    ]);
+  });
+
   it("changes the card to a picked model, checks it fits, and installs it", async () => {
     const { run, push } = await openPage(onMac(), "welcome");
     open("local");

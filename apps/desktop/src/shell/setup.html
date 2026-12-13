@@ -5137,8 +5137,8 @@
         '<svg viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.6 9.6 3.6" fill="none" stroke="#fff" stroke-width="1.8"/></svg>';
       // Each model's mark, as on the app's Local models page
       // (apps/web/src/features/local-models/local-model-brand-icon.tsx,
-      // resolveModelBrand): the maker's logo for its family, else the
-      // publisher's for its Hugging Face organization or id prefix, else a
+      // resolveModelBrand): the publisher's logo for its Hugging Face
+      // organization or id prefix, else the maker's for its family, else a
       // plain layered mark. The logos are that page's own files, served here
       // at model-logo/<file> (src/main/model-logos.ts). A full-bleed logo
       // fills its tile; the rest sit small on a neutral one.
@@ -5161,9 +5161,11 @@
         "thinkingmachines.png",
         true,
       );
+      const PRISM_ML_LOGO = logo("prismml", "prismml.png", true);
       const PUBLISHER_LOGOS = {
         inclusionai: logo("inclusionai", "inclusionai.png", true),
         "ornith-ai": logo("ornith", "ornith.png", true),
+        "prism-ml": PRISM_ML_LOGO,
         thinkingmachines: THINKING_MACHINES_LOGO,
         xhtoken: logo("xhtoken", "xhtoken.png"),
       };
@@ -5171,6 +5173,8 @@
         ["ornith-", PUBLISHER_LOGOS["ornith-ai"]],
         ["spark-", PUBLISHER_LOGOS.xhtoken],
         ["ling-", PUBLISHER_LOGOS.inclusionai],
+        ["ternary-bonsai-", PRISM_ML_LOGO],
+        ["prism-ml/", PRISM_ML_LOGO],
       ];
       const DEFAULT_MODEL_MARK =
         '<svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3.25 16.5 7 10 10.75 3.5 7 10 3.25Z" fill="currentColor" fill-opacity=".09" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/><path d="M3.5 10.5 10 14.25l6.5-3.75M3.5 13.75 10 17.5l6.5-3.75" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" stroke-opacity=".75"/></svg>';
@@ -5178,21 +5182,27 @@
         if (!option) return undefined;
         // `featured` is set only for Inkling 2 Mini (setup-models.ts).
         if (option.featured) return THINKING_MACHINES_LOGO;
+        // Match publisher overrides before architecture family so mixed catalog metadata keeps the publisher mark.
+        const sourceOrg =
+          typeof option.sourceOrg === "string"
+            ? option.sourceOrg.toLowerCase()
+            : "";
+        if (sourceOrg && Object.hasOwn(PUBLISHER_LOGOS, sourceOrg)) {
+          return PUBLISHER_LOGOS[sourceOrg];
+        }
+        const id = String(option.library ?? "")
+          .split(":")[0]
+          .toLowerCase();
+        const prefixBrand = ID_PREFIX_LOGOS.find(([prefix]) =>
+          id.startsWith(prefix),
+        )?.[1];
+        if (prefixBrand) return prefixBrand;
         if (option.family && option.family !== "other") {
           return Object.hasOwn(FAMILY_LOGOS, option.family)
             ? FAMILY_LOGOS[option.family]
             : undefined;
         }
-        if (
-          option.sourceOrg &&
-          Object.hasOwn(PUBLISHER_LOGOS, option.sourceOrg)
-        ) {
-          return PUBLISHER_LOGOS[option.sourceOrg];
-        }
-        const id = String(option.library ?? "")
-          .split(":")[0]
-          .toLowerCase();
-        return ID_PREFIX_LOGOS.find(([prefix]) => id.startsWith(prefix))?.[1];
+        return undefined;
       };
       // The tile's brand (`data-brand`, "default" without a logo) and mark.
       const modelBrand = (option) => {

@@ -353,6 +353,9 @@ describe("SetupWindowModule", () => {
         new Request("app://setup/model-logo/thinkingmachines.png"),
       );
       expect(png.headers.get("content-type")).toBe("image/png");
+      const prismml = serve(new Request("app://setup/model-logo/prismml.png"));
+      expect(prismml.status).toBe(200);
+      expect(prismml.headers.get("content-type")).toBe("image/png");
       // Nothing else under the folder, and no prototype keys.
       expect(
         serve(new Request("app://setup/model-logo/other.svg")).headers.get(

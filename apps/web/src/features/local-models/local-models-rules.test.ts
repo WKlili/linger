@@ -1265,6 +1265,57 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       }),
     ).toBe("Qwen3.8 Flash Next");
 
+    // Catalog display names with parameter sizes are preserved verbatim,
+    // and fallback trailing-quant stripping keeps parameter sizes intact too.
+    expect(
+      modelBaseName(
+        localModel({
+          display_name: "Ling 3.0 Tiny 7.9B-A1.3B",
+          id: "ling-3.0-tiny:Q4_K_M",
+          name: "Ling 3.0 Tiny 7.9B-A1.3B (Q4_K_M)",
+          quant: "Q4_K_M",
+        }),
+      ),
+    ).toBe("Ling 3.0 Tiny 7.9B-A1.3B");
+    expect(
+      modelBaseName(
+        localModel({
+          id: "ling-3.0-tiny:Q4_K_M",
+          name: "Ling 3.0 Tiny 7.9B-A1.3B (Q4_K_M)",
+          quant: "Q4_K_M",
+        }),
+      ),
+    ).toBe("Ling 3.0 Tiny 7.9B-A1.3B");
+    expect(
+      modelBaseName(
+        localModel({
+          display_name: "Qwen3.8 Flash Next 125B-A6B",
+          id: "qwen3.8-flash-next-iq2xs:GSQ-RCO-IQ2_XS",
+          name: "Qwen3.8 Flash Next 125B-A6B (GSQ-RCO-IQ2_XS)",
+          quant: "GSQ-RCO-IQ2_XS",
+        }),
+      ),
+    ).toBe("Qwen3.8 Flash Next 125B-A6B");
+    expect(
+      modelBaseName(
+        localModel({
+          id: "qwen3.8-flash-next-iq2xs:GSQ-RCO-IQ2_XS",
+          name: "Qwen3.8 Flash Next 125B-A6B (GSQ-RCO IQ2_XS)",
+          quant: "GSQ-RCO-IQ2_XS",
+        }),
+      ),
+    ).toBe("Qwen3.8 Flash Next 125B-A6B");
+    expect(
+      modelBaseName(
+        localModel({
+          display_name: "Inkling 2 Mini",
+          id: "inkling-2-mini:UD-Q4_K_M",
+          name: "Inkling 2 Mini (UD-Q4_K_M)",
+          quant: "UD-Q4_K_M",
+        }),
+      ),
+    ).toBe("Inkling 2 Mini");
+
     // Legacy fallback (without suitability_rank) puts PolyStrata GSQ-RCO IQ3_S above legacy Q4/Q2.
     const polyGsqLegacy = localModel({
       engine: "polystrata",

@@ -15,6 +15,7 @@ import mistralSvg from "../../../web/src/features/local-models/logos/mistral.svg
 import openaiSvg from "../../../web/src/features/local-models/logos/openai.svg";
 import ornithPng from "../../../web/src/features/local-models/logos/ornith.png";
 import phiSvg from "../../../web/src/features/local-models/logos/phi.svg";
+import prismMlPng from "../../../web/src/features/local-models/logos/prismml.png";
 import qwenSvg from "../../../web/src/features/local-models/logos/qwen.svg";
 import thinkingMachinesPng from "../../../web/src/features/local-models/logos/thinkingmachines.png";
 import xhtokenPng from "../../../web/src/features/local-models/logos/xhtoken.png";
@@ -37,6 +38,7 @@ export const MODEL_LOGOS: Readonly<
   "/model-logo/openai.svg": svg(openaiSvg),
   "/model-logo/ornith.png": png(ornithPng),
   "/model-logo/phi.svg": svg(phiSvg),
+  "/model-logo/prismml.png": png(prismMlPng),
   "/model-logo/qwen.svg": svg(qwenSvg),
   "/model-logo/thinkingmachines.png": png(thinkingMachinesPng),
   "/model-logo/xhtoken.png": png(xhtokenPng),
