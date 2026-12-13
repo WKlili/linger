@@ -53,6 +53,7 @@ const (
 	maxKitNpmMetaTarballBytes int64 = 4 * 1024 * 1024
 	maxKitRedirects                 = 5
 	kitCandidateMaxAge              = 15 * time.Minute
+	kitUpdaterUserAgent             = "linger-computer-daemon"
 
 	defaultKitCheckTimeout      = 30 * time.Second
 	defaultKitDownloadTimeout   = 10 * time.Minute
@@ -300,6 +301,8 @@ type KitUpdater struct {
 
 	notifyMu sync.Mutex
 
+	prefetch kitPrefetchState
+
 	mu        sync.Mutex
 	closed    bool
 	started   bool
@@ -365,7 +368,7 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 	var client *http.Client
 	customClient := opts.HTTPClient != nil
 	if customClient {
-		client = opts.HTTPClient
+		client = wrapHardenedKitHTTPClient(opts.HTTPClient)
 	} else {
 		client = newKitHTTPClient(envCopy)
 	}
@@ -728,157 +731,39 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 		firstErrCode     string
 	)
 
-	type kitEvalOutcome int
-	const (
-		kitEvalFailed kitEvalOutcome = iota
-		kitEvalEligible
-		kitEvalAlreadyAtOrAbove
-		kitEvalIncompatible
-		kitEvalRolloutKillSwitch
-		kitEvalRolloutPartialExcluded
-		kitEvalRejected
-	)
+	evalCtx := kitManifestEvalContext{
+		verifyOpts:       verifyOpts,
+		feedURL:          feedURL,
+		isDirectManifest: isDirectManifest,
+		requestedChannel: requestedChannel,
+		baselineVer:      baselineVer,
+		curVer:           curVer,
+		activeSeq:        activeSeq,
+		activeChan:       activeChan,
+		checkedAt:        checkedAt,
+		forceRetry:       opts.ForceRetry,
+	}
 
 	evalFetched := func(ch string, rawManifest []byte, sig string, fromPrimaryFeed bool) kitEvalOutcome {
-		manifest, verifyErr := VerifyKitManifestV2(rawManifest, sig, verifyOpts)
-		if verifyErr != nil {
-			if firstErr == nil {
-				firstErr = verifyErr
-				firstErrCode = errorCodeFor(verifyErr, "manifest_verification_failed")
+		res := u.evaluateFetchedManifest(evalCtx, ch, rawManifest, sig, fromPrimaryFeed)
+		if res.sawValidResponse {
+			sawValidResponse = true
+		}
+		if res.err != nil && firstErr == nil {
+			firstErr = res.err
+			firstErrCode = res.errCode
+		}
+		if res.incompatible != nil {
+			if bestIncompat == nil || compareKitVersionGT(res.incompatible.version, bestIncompat.version) {
+				bestIncompat = res.incompatible
 			}
-			return kitEvalFailed
 		}
-		if requestedChannel != "" && manifest.Channel != requestedChannel {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("manifest channel %q does not match requested channel %q", manifest.Channel, requestedChannel)
-				firstErrCode = "channel_mismatch"
+		if res.candidate != nil {
+			if bestCandidate == nil || candidateBetter(res.candidate, bestCandidate) {
+				bestCandidate = res.candidate
 			}
-			return kitEvalFailed
 		}
-		if fromPrimaryFeed && manifest.Channel != ch {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("channel feed %q returned manifest for channel %q", ch, manifest.Channel)
-				firstErrCode = "channel_mismatch"
-			}
-			return kitEvalFailed
-		}
-		if !isDirectManifest && ch == KitChannelStable && manifest.Channel != KitChannelStable {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("stable channel fallback returned non-stable manifest channel %q", manifest.Channel)
-				firstErrCode = "channel_mismatch"
-			}
-			return kitEvalFailed
-		}
-		if !IsChannelAllowedForBaseline(manifest.Channel, manifest.Version, baselineVer) {
-			if requestedChannel != "" && firstErr == nil {
-				firstErr = fmt.Errorf("channel %q version %s is not allowed for stable baseline %s", manifest.Channel, manifest.Version, baselineVer)
-				firstErrCode = "channel_disallowed"
-			}
-			return kitEvalFailed
-		}
-
-		versionCmp := 1
-		if curVer != "" {
-			cmp, cmpErr := CompareKitVersion(manifest.Version, curVer)
-			if cmpErr != nil {
-				if firstErr == nil {
-					firstErr = cmpErr
-					firstErrCode = "invalid_version"
-				}
-				return kitEvalFailed
-			}
-			versionCmp = cmp
-		}
-
-		// Anti-rollback monotonic sequence guard: never accept a lower sequence on
-		// the active channel or when upgrading to a newer version. Regional npm
-		// mirrors may lag behind an already-active newer kit, so ignore an older
-		// cryptographically verified npm-fallback release without downgrading or
-		// surfacing a false rollback error.
-		if activeSeq > 0 && manifest.Sequence < activeSeq && (manifest.Channel == activeChan || versionCmp > 0) {
-			if !fromPrimaryFeed && !isDirectManifest && versionCmp < 0 {
-				u.logger.Warn("localmodels.kit_update.lagging_mirror_ignored",
-					"channel", manifest.Channel,
-					"version", manifest.Version,
-					"sequence", manifest.Sequence,
-					"active_sequence", activeSeq,
-				)
-				sawValidResponse = true
-				return kitEvalAlreadyAtOrAbove
-			}
-			seqErr := fmt.Errorf("manifest sequence %d is older than active sequence %d", manifest.Sequence, activeSeq)
-			if firstErr == nil {
-				firstErr = seqErr
-				firstErrCode = "sequence_rollback"
-			}
-			return kitEvalFailed
-		}
-
-		sawValidResponse = true
-		if versionCmp <= 0 {
-			return kitEvalAlreadyAtOrAbove
-		}
-
-		kitTarget, compatErr := ValidateKitManifestCompatibility(manifest, verifyOpts)
-		if compatErr != nil {
-			if IsCompatibilityError(compatErr) {
-				var mErr *KitManifestError
-				_ = errors.As(compatErr, &mErr)
-				cand := &incompatibleCandidate{
-					channel:          manifest.Channel,
-					version:          manifest.Version,
-					reason:           string(mErr.Code),
-					minLingerVersion: manifest.Compatibility.MinLingerVersion,
-					message:          mErr.Message,
-				}
-				if bestIncompat == nil || compareKitVersionGT(cand.version, bestIncompat.version) {
-					bestIncompat = cand
-				}
-				return kitEvalIncompatible
-			}
-			if firstErr == nil {
-				firstErr = compatErr
-				firstErrCode = errorCodeFor(compatErr, "manifest_validation_failed")
-			}
-			return kitEvalFailed
-		}
-
-		// Rollout gate: percent == 0 is an instant kill-switch even on manual checks.
-		if !IsInRollout(u.computerID, manifest.Rollout) {
-			u.logger.Info("localmodels.kit_update.rollout_excluded",
-				"version", manifest.Version,
-				"channel", manifest.Channel,
-				"percent", manifest.Rollout.Percent,
-			)
-			if manifest.Rollout.Percent <= 0 {
-				return kitEvalRolloutKillSwitch
-			}
-			return kitEvalRolloutPartialExcluded
-		}
-
-		// Skip versions previously rolled back in rejected.json unless explicitly forced.
-		if !opts.ForceRetry && IsKitRejected(u.toolsRoot, manifest.Version, kitTarget.SHA256) {
-			u.logger.Info("localmodels.kit_update.skipped_rejected",
-				"version", manifest.Version,
-				"sha256", kitTarget.SHA256,
-			)
-			return kitEvalRejected
-		}
-
-		cand := &verifiedKitCandidate{
-			manifestRaw: slices.Clone(rawManifest),
-			signature:   sig,
-			manifest:    manifest,
-			target:      verifyOpts.Target,
-			kit:         kitTarget,
-			checkedAt:   checkedAt,
-			feedURL:     feedURL,
-			channelReq:  requestedChannel,
-		}
-		if bestCandidate == nil || candidateBetter(cand, bestCandidate) {
-			bestCandidate = cand
-		}
-		return kitEvalEligible
+		return res.outcome
 	}
 
 	trimmedFeed := strings.TrimRight(feedURL, "/")
@@ -1963,6 +1848,9 @@ func (u *KitUpdater) activeJobCount() int {
 }
 
 func (u *KitUpdater) waitForActiveJobs(ctx context.Context, deadline time.Time) error {
+	if u.library != nil {
+		u.library.yieldBackgroundPrefetchStage(ctx)
+	}
 	if u.activeJobCount() == 0 {
 		return nil
 	}
@@ -2261,7 +2149,7 @@ func (u *KitUpdater) downloadVerifiedArchiveOnce(
 	if err != nil {
 		return &kitUpdaterError{code: "download_failed", message: err.Error(), err: err}
 	}
-	req.Header.Set("User-Agent", "linger-computer-daemon")
+	req.Header.Set("User-Agent", kitUpdaterUserAgent)
 
 	resp, err := u.httpClient.Do(req)
 	if err != nil {
@@ -2380,7 +2268,7 @@ func (u *KitUpdater) fetchBoundedBytes(ctx context.Context, rawURL string, maxBy
 	if err != nil {
 		return nil, &kitUpdaterError{code: "fetch_failed", message: err.Error(), err: err}
 	}
-	req.Header.Set("User-Agent", "linger-computer-daemon")
+	req.Header.Set("User-Agent", kitUpdaterUserAgent)
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
@@ -2524,6 +2412,7 @@ func newKitHTTPClientWithDialDeps(
 
 	return &http.Client{
 		Transport: transport,
+		Jar:       nil,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxKitRedirects {
 				return errors.New("too many redirects")
@@ -2534,9 +2423,289 @@ func newKitHTTPClientWithDialDeps(
 			if err := validatePublicHTTPSHost(req.URL.Hostname()); err != nil {
 				return fmt.Errorf("redirect target rejected: %w", err)
 			}
-			return nil
+			return sanitizeKitRedirectRequest(req)
 		},
 	}
+}
+
+type kitEvalOutcome int
+
+const (
+	kitEvalFailed kitEvalOutcome = iota
+	kitEvalEligible
+	kitEvalAlreadyAtOrAbove
+	kitEvalIncompatible
+	kitEvalRolloutKillSwitch
+	kitEvalRolloutPartialExcluded
+	kitEvalRejected
+	kitEvalPolicyRejected
+)
+
+type kitManifestEvalContext struct {
+	verifyOpts       VerifyKitManifestOptions
+	feedURL          string
+	isDirectManifest bool
+	requestedChannel string
+	baselineVer      string
+	curVer           string
+	activeSeq        int64
+	activeChan       string
+	checkedAt        time.Time
+	forceRetry       bool
+	// policyFilter optionally rejects a verified manifest before channel,
+	// sequence, compatibility, rollout, or rejected-kit evaluation, returning
+	// a non-empty reason code to skip cleanly without error.
+	policyFilter func(KitManifestV2) string
+}
+
+type kitManifestEvalResult struct {
+	outcome          kitEvalOutcome
+	sawValidResponse bool
+	candidate        *verifiedKitCandidate
+	incompatible     *incompatibleCandidate
+	manifest         KitManifestV2
+	policyReason     string
+	errCode          string
+	err              error
+}
+
+// evaluateFetchedManifest runs the single authoritative manifest verification,
+// channel/baseline gating, monotonic sequence anti-rollback, compatibility,
+// rollout, and rejected-kit evaluation shared by checkLocked and app-update
+// prefetch.
+func (u *KitUpdater) evaluateFetchedManifest(
+	evalCtx kitManifestEvalContext,
+	ch string,
+	rawManifest []byte,
+	sig string,
+	fromPrimaryFeed bool,
+) kitManifestEvalResult {
+	manifest, verifyErr := VerifyKitManifestV2(rawManifest, sig, evalCtx.verifyOpts)
+	if verifyErr != nil {
+		return kitManifestEvalResult{
+			outcome: kitEvalFailed,
+			errCode: errorCodeFor(verifyErr, "manifest_verification_failed"),
+			err:     verifyErr,
+		}
+	}
+	if evalCtx.policyFilter != nil {
+		if reason := evalCtx.policyFilter(manifest); reason != "" {
+			return kitManifestEvalResult{
+				outcome:      kitEvalPolicyRejected,
+				manifest:     manifest,
+				policyReason: reason,
+			}
+		}
+	}
+	if evalCtx.requestedChannel != "" && manifest.Channel != evalCtx.requestedChannel {
+		return kitManifestEvalResult{
+			outcome:  kitEvalFailed,
+			manifest: manifest,
+			errCode:  "channel_mismatch",
+			err:      fmt.Errorf("manifest channel %q does not match requested channel %q", manifest.Channel, evalCtx.requestedChannel),
+		}
+	}
+	if fromPrimaryFeed && manifest.Channel != ch {
+		return kitManifestEvalResult{
+			outcome:  kitEvalFailed,
+			manifest: manifest,
+			errCode:  "channel_mismatch",
+			err:      fmt.Errorf("channel feed %q returned manifest for channel %q", ch, manifest.Channel),
+		}
+	}
+	if !evalCtx.isDirectManifest && ch == KitChannelStable && manifest.Channel != KitChannelStable {
+		return kitManifestEvalResult{
+			outcome:  kitEvalFailed,
+			manifest: manifest,
+			errCode:  "channel_mismatch",
+			err:      fmt.Errorf("stable channel fallback returned non-stable manifest channel %q", manifest.Channel),
+		}
+	}
+	if !IsChannelAllowedForBaseline(manifest.Channel, manifest.Version, evalCtx.baselineVer) {
+		res := kitManifestEvalResult{outcome: kitEvalFailed, manifest: manifest}
+		if evalCtx.requestedChannel != "" {
+			res.errCode = "channel_disallowed"
+			res.err = fmt.Errorf("channel %q version %s is not allowed for stable baseline %s", manifest.Channel, manifest.Version, evalCtx.baselineVer)
+		}
+		return res
+	}
+
+	versionCmp := 1
+	if evalCtx.curVer != "" {
+		cmp, cmpErr := CompareKitVersion(manifest.Version, evalCtx.curVer)
+		if cmpErr != nil {
+			return kitManifestEvalResult{
+				outcome:  kitEvalFailed,
+				manifest: manifest,
+				errCode:  "invalid_version",
+				err:      cmpErr,
+			}
+		}
+		versionCmp = cmp
+	}
+
+	// Anti-rollback monotonic sequence guard: never accept a lower sequence on
+	// the active channel or when upgrading to a newer version. Regional npm
+	// mirrors may lag behind an already-active newer kit, so ignore an older
+	// cryptographically verified npm-fallback release without downgrading or
+	// surfacing a false rollback error.
+	if evalCtx.activeSeq > 0 && manifest.Sequence < evalCtx.activeSeq && (manifest.Channel == evalCtx.activeChan || versionCmp > 0) {
+		if !fromPrimaryFeed && !evalCtx.isDirectManifest && versionCmp < 0 {
+			u.logger.Warn("localmodels.kit_update.lagging_mirror_ignored",
+				"channel", manifest.Channel,
+				"version", manifest.Version,
+				"sequence", manifest.Sequence,
+				"active_sequence", evalCtx.activeSeq,
+			)
+			return kitManifestEvalResult{
+				outcome:          kitEvalAlreadyAtOrAbove,
+				sawValidResponse: true,
+				manifest:         manifest,
+			}
+		}
+		return kitManifestEvalResult{
+			outcome:  kitEvalFailed,
+			manifest: manifest,
+			errCode:  "sequence_rollback",
+			err:      fmt.Errorf("manifest sequence %d is older than active sequence %d", manifest.Sequence, evalCtx.activeSeq),
+		}
+	}
+
+	if versionCmp <= 0 {
+		return kitManifestEvalResult{
+			outcome:          kitEvalAlreadyAtOrAbove,
+			sawValidResponse: true,
+			manifest:         manifest,
+		}
+	}
+
+	kitTarget, compatErr := ValidateKitManifestCompatibility(manifest, evalCtx.verifyOpts)
+	if compatErr != nil {
+		if IsCompatibilityError(compatErr) {
+			var mErr *KitManifestError
+			_ = errors.As(compatErr, &mErr)
+			reason := ""
+			msg := compatErr.Error()
+			if mErr != nil {
+				reason = string(mErr.Code)
+				msg = mErr.Message
+			}
+			return kitManifestEvalResult{
+				outcome:          kitEvalIncompatible,
+				sawValidResponse: true,
+				manifest:         manifest,
+				incompatible: &incompatibleCandidate{
+					channel:          manifest.Channel,
+					version:          manifest.Version,
+					reason:           reason,
+					minLingerVersion: manifest.Compatibility.MinLingerVersion,
+					message:          msg,
+				},
+			}
+		}
+		return kitManifestEvalResult{
+			outcome:          kitEvalFailed,
+			sawValidResponse: true,
+			manifest:         manifest,
+			errCode:          errorCodeFor(compatErr, "manifest_validation_failed"),
+			err:              compatErr,
+		}
+	}
+
+	// Rollout gate: percent == 0 is an instant kill-switch even on manual checks.
+	if !IsInRollout(u.computerID, manifest.Rollout) {
+		u.logger.Info("localmodels.kit_update.rollout_excluded",
+			"version", manifest.Version,
+			"channel", manifest.Channel,
+			"percent", manifest.Rollout.Percent,
+		)
+		outcome := kitEvalRolloutPartialExcluded
+		if manifest.Rollout.Percent <= 0 {
+			outcome = kitEvalRolloutKillSwitch
+		}
+		return kitManifestEvalResult{
+			outcome:          outcome,
+			sawValidResponse: true,
+			manifest:         manifest,
+		}
+	}
+
+	// Skip versions previously rolled back in rejected.json unless explicitly forced.
+	if !evalCtx.forceRetry && IsKitRejected(u.toolsRoot, manifest.Version, kitTarget.SHA256) {
+		u.logger.Info("localmodels.kit_update.skipped_rejected",
+			"version", manifest.Version,
+			"sha256", kitTarget.SHA256,
+		)
+		return kitManifestEvalResult{
+			outcome:          kitEvalRejected,
+			sawValidResponse: true,
+			manifest:         manifest,
+		}
+	}
+
+	return kitManifestEvalResult{
+		outcome:          kitEvalEligible,
+		sawValidResponse: true,
+		manifest:         manifest,
+		candidate: &verifiedKitCandidate{
+			manifestRaw: slices.Clone(rawManifest),
+			signature:   sig,
+			manifest:    manifest,
+			target:      evalCtx.verifyOpts.Target,
+			kit:         kitTarget,
+			checkedAt:   evalCtx.checkedAt,
+			feedURL:     evalCtx.feedURL,
+			channelReq:  evalCtx.requestedChannel,
+		},
+	}
+}
+
+// sanitizeKitRedirectRequest enforces zero-upload read-only GET invariants on
+// every redirect followed by KitUpdater's HTTP client.
+func sanitizeKitRedirectRequest(req *http.Request) error {
+	if req == nil {
+		return errors.New("redirect request is nil")
+	}
+	if req.Method != "" && req.Method != http.MethodGet {
+		return fmt.Errorf("redirect method %q is not GET", req.Method)
+	}
+	if req.Header == nil {
+		req.Header = make(http.Header)
+	}
+	req.Header.Del("Referer")
+	req.Header.Del("Cookie")
+	req.Header.Del("Authorization")
+	req.Header.Del("X-Forwarded-For")
+	req.Header.Set("User-Agent", kitUpdaterUserAgent)
+	return nil
+}
+
+// wrapHardenedKitHTTPClient shallow-copies an injected *http.Client so custom
+// test or transport clients still enforce Jar: nil, HTTPS-only redirects
+// without credentials, fixed User-Agent, and sensitive header stripping.
+func wrapHardenedKitHTTPClient(base *http.Client) *http.Client {
+	if base == nil {
+		return nil
+	}
+	origCheckRedirect := base.CheckRedirect
+	cloned := *base
+	cloned.Jar = nil
+	cloned.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxKitRedirects {
+			return errors.New("too many redirects")
+		}
+		if !strings.EqualFold(req.URL.Scheme, "https") || req.URL.User != nil {
+			return errors.New("redirect target must be HTTPS without credentials")
+		}
+		if err := sanitizeKitRedirectRequest(req); err != nil {
+			return err
+		}
+		if origCheckRedirect != nil {
+			return origCheckRedirect(req, via)
+		}
+		return nil
+	}
+	return &cloned
 }
 
 // filterKitDialAddrs selects DNS-resolved IP addresses that newKitHTTPClient may
@@ -2845,6 +3014,9 @@ func (u *KitUpdater) updateStatus(mutate func(*KitUpdateStatus)) KitUpdateStatus
 }
 
 func (u *KitUpdater) failStatus(code, message, curVer string, curOrig KitOrigin) KitUpdateStatus {
+	if snap, ok := u.suppressedPrefetchFailStatus(code, message, curVer, curOrig); ok {
+		return snap
+	}
 	return u.updateStatus(func(s *KitUpdateStatus) {
 		s.State = KitUpdateStateFailed
 		s.CurrentVersion = curVer

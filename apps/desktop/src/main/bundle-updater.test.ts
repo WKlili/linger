@@ -1070,4 +1070,154 @@ describe("BundleUpdaterModule", () => {
       vi.useRealTimers();
     }
   });
+
+  it("fires onDownloadStarted when diff tasks exist, skips when none exist, and swallows callback errors", async () => {
+    const home = await makeTempDir("linger-prefetch-home-");
+    const payloadV1 = await makeTempDir("linger-prefetch-p1-");
+    const payloadV2 = await makeTempDir("linger-prefetch-p2-");
+    const out = await makeTempDir("linger-prefetch-out-");
+
+    await writeFile(path.join(payloadV1, "index.html"), "v1", "utf8");
+    await writeFile(path.join(payloadV2, "index.html"), "v2", "utf8");
+
+    const basePack = await packDeterministicTarZst(payloadV1, out, "shared");
+    const webV2Pack = await packDeterministicTarZst(payloadV2, out, "web");
+    const baseBytes = await readFile(basePack.filePath);
+    const webV2Bytes = await readFile(webV2Pack.filePath);
+
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const publicPem = publicKey
+      .export({ type: "spki", format: "pem" })
+      .toString();
+
+    const store = new BundleStoreModule({ home, target: "darwin-arm64" });
+    const config = new ConfigStore(path.join(home, "config.json"), {
+      updateFeedUrl: "https://cdn.example.com/linger",
+      updateChannel: "stable",
+      installId: "prefetch-test-install",
+    });
+
+    const nodeDepsHash = `sha256:${"b".repeat(64)}`;
+    const mkRef = (id: string, pack: typeof basePack) => ({
+      artifactId: `${id}-${pack.sha256.slice(0, 12)}`,
+      format: "tar.zst" as const,
+      url: `https://cdn.example.com/linger/bundles/${id}/${id}.tar.zst`,
+      sha256: pack.sha256,
+      size: pack.size,
+    });
+
+    const mkManifest = (appVersion: string): AppManifestV3 => ({
+      schema: 3,
+      channel: "stable",
+      releaseId: `r-${appVersion}`,
+      appVersion,
+      publishedAt: "2026-12-10T00:00:00Z",
+      rollout: { percent: 100 },
+      compat: {
+        minShellVersion: "0.2.0",
+        minNativeDepsHash: nodeDepsHash,
+        runnerGatewayProtocol: 1,
+        dbSchemaEpoch: 892,
+        rollbackSafe: true,
+      },
+      bundles: {
+        web: {
+          arch: "noarch",
+          originAppVersion: appVersion,
+          inputHash: "1".repeat(64),
+          artifact: mkRef("web", webV2Pack),
+        },
+        backend: {
+          arch: "per-target",
+          originAppVersion: appVersion,
+          inputHash: "2".repeat(64),
+          nativeDepsHash: nodeDepsHash,
+          targets: { "darwin-arm64": mkRef("backend", basePack) },
+        },
+        "node-native-deps": {
+          arch: "per-target",
+          originAppVersion: appVersion,
+          inputHash: "3".repeat(64),
+          targets: { "darwin-arm64": mkRef("node-native-deps", basePack) },
+        },
+      },
+    });
+
+    let activeManifest = mkManifest("0.2.20");
+    let activeSigned = makeSignedPayload(activeManifest, privateKey);
+
+    let bundleDownloadCompleted = false;
+    const downloadStarted: Array<{ version: string; source: string }> = [];
+    const customFetch = (async (input: string | URL) => {
+      const url = input.toString();
+      if (url.endsWith("/app-manifest.json")) {
+        return new Response(new Uint8Array(activeSigned.bytes), {
+          status: 200,
+        });
+      }
+      if (url.endsWith("/app-manifest.json.sig")) {
+        return new Response(activeSigned.sig, { status: 200 });
+      }
+      if (url.includes("/web/")) {
+        bundleDownloadCompleted = true;
+        return new Response(new Uint8Array(webV2Bytes), { status: 200 });
+      }
+      return new Response(new Uint8Array(baseBytes), { status: 200 });
+    }) as typeof fetch;
+
+    const updater = new BundleUpdaterModule({
+      shellVersion: "0.2.0",
+      target: "darwin-arm64",
+      checkDelayMs: 60_000,
+      publicKey: publicPem,
+      fetch: customFetch,
+      onDownloadStarted: (info) => {
+        expect(bundleDownloadCompleted).toBe(false);
+        downloadStarted.push(info);
+        throw new Error("prefetch hook failure must not block bundle staging");
+      },
+    });
+    const host = new ModuleHost(
+      [
+        {
+          name: "Config",
+          dependsOn: [],
+          start: async () => {},
+          stop: async () => {},
+        },
+        store,
+        updater,
+      ],
+      { config, log: noopLog, bus: new EventBus() },
+    );
+    await host.start();
+    try {
+      // First check downloads changed bundles: callback fires before download
+      // completes and throwing inside it never breaks staging.
+      await updater.check();
+      expect(downloadStarted).toEqual([
+        { version: "0.2.20", source: "app_bundle" },
+      ]);
+      expect(updater.state()).toEqual({
+        kind: "staged",
+        version: "0.2.20",
+        changedModules: ["node-native-deps", "web", "backend"],
+      });
+
+      // Second check for a newer version reusing the exact same cached
+      // artifacts has zero download tasks: callback MUST NOT fire.
+      downloadStarted.length = 0;
+      activeManifest = mkManifest("0.2.21");
+      activeSigned = makeSignedPayload(activeManifest, privateKey);
+      await updater.check();
+      expect(downloadStarted).toEqual([]);
+      expect(updater.state()).toEqual({
+        kind: "staged",
+        version: "0.2.21",
+        changedModules: [],
+      });
+    } finally {
+      await host.stop("quit");
+    }
+  });
 });

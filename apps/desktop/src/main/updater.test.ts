@@ -3685,6 +3685,173 @@ describe("UpdaterModule ready-state re-check", () => {
       renameSpy.mockRestore();
     }
   });
+
+  it("fires onDownloadStarted before download completes across app-bundle, windows-archive, and windows-setup, and ignores callback errors", async () => {
+    // 1. macOS app-bundle: fires before package download completes.
+    const macFeed = release("0.17.1");
+    let releaseMacPackage!: () => void;
+    const macPackageGate = new Promise<void>((resolve) => {
+      releaseMacPackage = resolve;
+    });
+    const macDownloadStarted: Array<{ version: string; source: string }> = [];
+    let packageFetchStarted = false;
+    let packageFetchCompleted = false;
+    const macFetch = (async (url: URL) => {
+      if (url.pathname.endsWith(".tar.gz")) {
+        packageFetchStarted = true;
+        await macPackageGate;
+        packageFetchCompleted = true;
+      }
+      return macFeed.fetch(url);
+    }) as unknown as typeof globalThis.fetch;
+
+    const macRun = await setup(
+      { ...macFeed, fetch: macFetch },
+      {
+        fetch: macFetch,
+        onDownloadStarted: (info) => {
+          expect(packageFetchCompleted).toBe(false);
+          macDownloadStarted.push(info);
+        },
+      },
+    );
+    const macCheck = macRun.updater.check();
+    await waitFor(() => packageFetchStarted);
+    expect(macDownloadStarted).toEqual([
+      { version: "0.17.1", source: "desktop_shell" },
+    ]);
+    expect(packageFetchCompleted).toBe(false);
+    releaseMacPackage();
+    await macCheck;
+    expect(macRun.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.17.1",
+    });
+    await macRun.host.stop("quit");
+
+    // 2. Windows portable archive mode: fires before archive download completes.
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const archiveBody = Buffer.from("win-archive-bytes");
+    const setupBody = Buffer.from("win-setup-bytes");
+    const winManifestBytes = Buffer.from(
+      JSON.stringify({
+        schema: 2,
+        version: "0.17.2",
+        packages: {
+          "win32-x64": {
+            file: "Linger-0.17.2-windows-x64-setup.exe",
+            sha256: createHash("sha256").update(setupBody).digest("hex"),
+            size: setupBody.length,
+          },
+          "win32-x64-archive": {
+            file: "Linger-0.17.2-windows-x64-portable.zip",
+            sha256: createHash("sha256").update(archiveBody).digest("hex"),
+            size: archiveBody.length,
+          },
+        },
+      }),
+    );
+    const winSig = Buffer.from(
+      sign(null, winManifestBytes, privateKey).toString("base64"),
+    );
+    const winPubPem = publicKey
+      .export({ type: "spki", format: "pem" })
+      .toString();
+    const winArchiveStarted: Array<{ version: string; source: string }> = [];
+    const winRoot = tempDirectory();
+    const winInstallDir = path.join(winRoot, "Programs", "Linger");
+    mkdirSync(winInstallDir, { recursive: true });
+    const winArchiveFetch = (async (url: URL) => {
+      if (url.pathname.endsWith("/manifest.json")) {
+        return new Response(new Uint8Array(winManifestBytes));
+      }
+      if (url.pathname.endsWith("/manifest.json.sig")) {
+        return new Response(new Uint8Array(winSig));
+      }
+      if (url.pathname.endsWith("-portable.zip")) {
+        return new Response(new Uint8Array(archiveBody));
+      }
+      return new Response(new Uint8Array(setupBody));
+    }) as unknown as typeof globalThis.fetch;
+    const winArchiveRun = await setup(
+      {
+        fetch: winArchiveFetch,
+        files: {},
+        requested: [],
+        publicKey: winPubPem,
+      },
+      {
+        platform: "win32",
+        arch: "x64",
+        install: { kind: "windows-setup", installDir: winInstallDir },
+        fetch: winArchiveFetch,
+        extract: async (_archive, appDir) => {
+          const computer = path.join(appDir, "resources", "computer");
+          mkdirSync(computer, { recursive: true });
+          writeFileSync(path.join(appDir, "Linger.exe"), "MZ-new");
+          writeFileSync(
+            path.join(computer, "linger-computer-daemon.exe"),
+            "MZ-helper",
+          );
+        },
+        onDownloadStarted: (info) => {
+          winArchiveStarted.push(info);
+        },
+      },
+    );
+    await winArchiveRun.updater.check();
+    expect(winArchiveStarted).toEqual([
+      { version: "0.17.2", source: "desktop_shell" },
+    ]);
+    expect(winArchiveRun.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.17.2",
+    });
+    await winArchiveRun.host.stop("quit");
+
+    // 3. Windows setup.exe fallback mode (no installDir): fires and swallows errors.
+    const winSetupStarted: Array<{ version: string; source: string }> = [];
+    const winSetupRun = await setup(
+      {
+        fetch: winArchiveFetch,
+        files: {},
+        requested: [],
+        publicKey: winPubPem,
+      },
+      {
+        platform: "win32",
+        arch: "x64",
+        install: { kind: "windows-setup" },
+        fetch: winArchiveFetch,
+        onDownloadStarted: (info) => {
+          winSetupStarted.push(info);
+          throw new Error("prefetch hook failure must not block update");
+        },
+      },
+    );
+    await winSetupRun.updater.check();
+    expect(winSetupStarted).toEqual([
+      { version: "0.17.2", source: "desktop_shell" },
+    ]);
+    expect(winSetupRun.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.17.2",
+    });
+    await winSetupRun.host.stop("quit");
+
+    // 4. External download mode never fires onDownloadStarted.
+    const externalStarted: Array<{ version: string; source: string }> = [];
+    const externalRun = await setup(macFeed, {
+      install: { kind: "download" },
+      onDownloadStarted: (info) => {
+        externalStarted.push(info);
+      },
+    });
+    await externalRun.updater.check();
+    expect(externalRun.updater.state().kind).toBe("available");
+    expect(externalStarted).toEqual([]);
+    await externalRun.host.stop("quit");
+  });
 });
 
 describe("updateInstallFor", () => {

@@ -104,6 +104,15 @@ export interface ComputerUseApp {
   readonly windowIds: readonly number[];
 }
 
+// Which update flow triggered pre-restart localmodels prefetch.
+export type AppUpdatePrefetchSource = "desktop_shell" | "app_bundle";
+
+// Metadata describing the app update download that triggered localmodels prefetch.
+export interface AppUpdatePrefetchInfo {
+  readonly version: string;
+  readonly source: AppUpdatePrefetchSource;
+}
+
 function parseComputerUseApps(raw: unknown): ComputerUseApp[] {
   if (!Array.isArray(raw)) return [];
   const apps: ComputerUseApp[] = [];
@@ -357,6 +366,22 @@ export class ComputerDaemonModule implements Module {
     const child = this.#child;
     if (!child) return;
     this.#send(child, { type: "computer_use.stop_all" });
+  }
+
+  // Ask the daemon to prefetch signed localmodels kit and engine updates in
+  // parallel while the app update downloads. Always synchronous, non-blocking,
+  // and a clean no-op when the daemon is not running or is restarting.
+  notifyAppUpdatePrefetch(info: AppUpdatePrefetchInfo): void {
+    if (this.#stopping || this.#restartPending) return;
+    const child = this.#child;
+    if (!child) return;
+    const version = info.version.trim();
+    if (!version) return;
+    this.#send(child, {
+      type: "localmodels.app_update_prefetch",
+      target_app_version: version,
+      source: info.source,
+    });
   }
 
   // online, connecting, auth_failed, upgrade_required, or disconnected

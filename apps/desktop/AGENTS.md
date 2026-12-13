@@ -1053,7 +1053,13 @@ Gateway and runs Agents. The daemon exits with the app.
   `computer_use_apps` drives the tray purple Computer Use indicator and
   per-app "Stop Using <App>" / "Stop All Computer Use" menu actions, which
   write `{"type":"computer_use.stop_app","bundle_id":"...","pid":...}` and
-  `{"type":"computer_use.stop_all"}` to the daemon's stdin;
+  `{"type":"computer_use.stop_all"}` to the daemon's stdin; when
+  `UpdaterModule` starts downloading a shell update (`app-bundle`,
+  `windows-archive`, or `windows-setup`) or `BundleUpdaterModule` starts
+  downloading diff bundle tasks, `notifyAppUpdatePrefetch` synchronously writes
+  `{"type":"localmodels.app_update_prefetch","target_app_version":"...","source":"desktop_shell"|"app_bundle"}`
+  to the daemon's stdin as a fire-and-forget no-op when the daemon is stopped
+  or restarting (silently ignored by older daemons);
   `active_model_invokes` (omitted by older daemons, treated as `0`) emits
   `runtime.model_activity` for `PowerGuard` only, so background model calls
   (Memory, Wiki) hold `prevent-app-suspension` while running and through a

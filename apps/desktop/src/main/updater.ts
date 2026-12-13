@@ -17,7 +17,10 @@ import path from "node:path";
 import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 
-import type { ComputerDaemonModule } from "./computer-daemon.js";
+import type {
+  AppUpdatePrefetchInfo,
+  ComputerDaemonModule,
+} from "./computer-daemon.js";
 import { allowLoopbackUpdateFeed, configuredUpdateFeedUrl } from "./config.js";
 import { unpackArchive } from "./local-server.js";
 import type { Module, ModuleContext } from "./modules.js";
@@ -103,6 +106,10 @@ export interface UpdaterOptions {
   readonly openExternal: (url: string) => Promise<void>;
   // Tells the person once per version that an update is ready or available.
   readonly announce?: (state: AnnouncedUpdate) => void;
+  // Fire-and-forget notification when downloading an update package starts
+  // (covers app-bundle, windows-archive, and windows-setup). Errors are
+  // caught and never block downloading, extraction, or installation.
+  readonly onDownloadStarted?: (info: AppUpdatePrefetchInfo) => void;
   // Pre-stages update runtime assets (such as localmodelsTool) from an
   // unpacked bundle before announcing the update ready; errors never block ready.
   readonly prepareUpdate?: (
@@ -770,6 +777,7 @@ export class UpdaterModule implements Module {
       await this.#runCleanupOnce();
       if (checkStopped()) return;
       trackCheckPath(file);
+      this.#notifyDownloadStarted(version);
       let lastDownloadError: unknown;
       let downloaded = false;
       for (const candidateUrl of downloadUrls) {
@@ -1476,6 +1484,18 @@ export class UpdaterModule implements Module {
     if (this.#announced.has(state.version)) return;
     this.#announced.add(state.version);
     this.#options.announce?.(state);
+  }
+
+  #notifyDownloadStarted(version: string): void {
+    if (!this.#options.onDownloadStarted) return;
+    try {
+      this.#options.onDownloadStarted({ version, source: "desktop_shell" });
+    } catch (error) {
+      this.#ctx?.log.warn("update.download_started_hook_failed", {
+        version,
+        error: String(error),
+      });
+    }
   }
 
   #nextRetryDelayMs(): number {

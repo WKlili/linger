@@ -791,6 +791,9 @@ func run(args []string) (resultErr error) {
 	if desktop != nil {
 		desktop.onStopComputerUseApp = localDaemon.StopComputerUseApp
 		desktop.onStopAllComputerUse = localDaemon.StopAllComputerUse
+		desktop.onAppUpdatePrefetch = func(targetAppVersion, source string) {
+			kitUpdater.TriggerAppUpdatePrefetch(ctx, targetAppVersion, source)
+		}
 		go desktop.read(os.Stdin, controller.Shutdown)
 		go reportDesktopStatus(ctx, desktop.encode, localDaemon, desktopStatusInterval)
 	}

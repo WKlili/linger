@@ -12,6 +12,7 @@ import type {
 } from "@linger/local-installation/release-descriptor";
 
 import type { BundleStoreModule } from "./bundle-store.js";
+import type { AppUpdatePrefetchInfo } from "./computer-daemon.js";
 import { allowLoopbackUpdateFeed, configuredUpdateFeedUrl } from "./config.js";
 import type { Module, ModuleContext } from "./modules.js";
 import {
@@ -69,6 +70,11 @@ export interface BundleUpdaterOptions {
    */
   readonly isLocalMode?: () => Promise<boolean> | boolean;
   readonly defaultInfra?: ReleaseInfraPaths;
+  /**
+   * Fire-and-forget notification when downloading diff bundle tasks starts.
+   * Errors are caught and never block bundle download or staging.
+   */
+  readonly onDownloadStarted?: (info: AppUpdatePrefetchInfo) => void;
   readonly fetch?: typeof fetch;
   readonly publicKey?: string;
   readonly checkDelayMs?: number;
@@ -680,6 +686,7 @@ export class BundleUpdaterModule implements Module {
         bytesDownloaded: 0,
         bytesTotal,
       });
+      this.#notifyDownloadStarted(manifest.appVersion);
     }
 
     for (const task of tasks) {
@@ -893,6 +900,18 @@ export class BundleUpdaterModule implements Module {
     );
     const exp = Math.min(Math.max(0, this.#consecutiveFailures - 1), 10);
     return Math.min(base * 2 ** exp, cap);
+  }
+
+  #notifyDownloadStarted(version: string): void {
+    if (!this.#options.onDownloadStarted) return;
+    try {
+      this.#options.onDownloadStarted({ version, source: "app_bundle" });
+    } catch (error) {
+      this.#ctx?.log.warn("bundle_updater.download_started_hook_failed", {
+        appVersion: version,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   #setState(state: BundleUpdaterState): void {

@@ -1428,4 +1428,90 @@ describe("ComputerDaemonModule system proxy", () => {
     expect(children[0]!.env.NO_PROXY).toBeUndefined();
     await daemon.stop();
   });
+
+  it("writes localmodels.app_update_prefetch frames and no-ops safely when stopped, restarting, or write fails", async () => {
+    const { daemon, ctx, bus, children } = setup();
+
+    // Stopped (before start): safe silent no-op.
+    expect(() =>
+      daemon.notifyAppUpdatePrefetch({
+        version: "0.2.15",
+        source: "desktop_shell",
+      }),
+    ).not.toThrow();
+
+    await daemon.start(ctx);
+    expect(children).toHaveLength(1);
+    const child = children[0]!;
+
+    daemon.notifyAppUpdatePrefetch({
+      version: "0.2.15",
+      source: "desktop_shell",
+    });
+    daemon.notifyAppUpdatePrefetch({
+      version: " 0.2.16 ",
+      source: "app_bundle",
+    });
+    // Blank version is ignored.
+    daemon.notifyAppUpdatePrefetch({
+      version: "   ",
+      source: "desktop_shell",
+    });
+    expect(child.written).toContainEqual({
+      type: "localmodels.app_update_prefetch",
+      target_app_version: "0.2.15",
+      source: "desktop_shell",
+    });
+    expect(child.written).toContainEqual({
+      type: "localmodels.app_update_prefetch",
+      target_app_version: "0.2.16",
+      source: "app_bundle",
+    });
+    expect(
+      child.written.filter(
+        (m) =>
+          typeof m === "object" &&
+          m !== null &&
+          (m as { type?: unknown }).type === "localmodels.app_update_prefetch",
+      ),
+    ).toHaveLength(2);
+
+    // Stdin write failure is swallowed without throwing.
+    child.failWrites = true;
+    expect(() =>
+      daemon.notifyAppUpdatePrefetch({
+        version: "0.2.17",
+        source: "desktop_shell",
+      }),
+    ).not.toThrow();
+    child.failWrites = false;
+
+    // Pending restart (e.g. grants changed while running an operation): clean no-op.
+    child.status("connected", 1);
+    bus.emit("grants.changed");
+    const countBeforeRestart = child.written.length;
+    daemon.notifyAppUpdatePrefetch({
+      version: "0.2.18",
+      source: "app_bundle",
+    });
+    expect(child.written).toHaveLength(countBeforeRestart);
+
+    // Crashed / exited daemon without active child: clean no-op.
+    child.exit(1);
+    expect(() =>
+      daemon.notifyAppUpdatePrefetch({
+        version: "0.2.19",
+        source: "desktop_shell",
+      }),
+    ).not.toThrow();
+
+    await daemon.stop();
+    // Stopped daemon: clean no-op.
+    expect(() =>
+      daemon.notifyAppUpdatePrefetch({
+        version: "0.2.20",
+        source: "desktop_shell",
+      }),
+    ).not.toThrow();
+  });
 });

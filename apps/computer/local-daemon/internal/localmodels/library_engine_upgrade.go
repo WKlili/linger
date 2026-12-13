@@ -272,6 +272,7 @@ func blockedReasonRefusal(reason string) *wire.LocalModelActionRefusal {
 }
 
 func (l *Library) startEngineUpgrade(ctx context.Context, action Action, deadline time.Time) (*wire.LocalModelActionRefusal, bool) {
+	l.yieldBackgroundPrefetchStage(ctx)
 	tool := l.currentTool()
 	if tool == nil || !tool.installed() {
 		return &wire.LocalModelActionRefusal{Code: CodeToolNotInstalled}, true
@@ -514,6 +515,15 @@ func (l *Library) startEngineUpgradeJob(ctx context.Context, action Action, dead
 }
 
 func (l *Library) launchEngineUpgradeJob(launchCtx context.Context, action Action, answer *pendingAnswer, gen uint64, opts engineUpgradeLaunchOpts) {
+	if fenced := l.checkLaunchAllowed(gen); fenced != nil {
+		l.releasePreclaimedEngineUpgrade(action.Model, opts.preclaimedOverlayID)
+		answer.give(fenced)
+		if opts.fromDeferred {
+			l.publishEngineUpgradeSnapshot(true)
+		}
+		return
+	}
+	l.yieldBackgroundPrefetchStage(launchCtx)
 	if fenced := l.checkLaunchAllowed(gen); fenced != nil {
 		l.releasePreclaimedEngineUpgrade(action.Model, opts.preclaimedOverlayID)
 		answer.give(fenced)

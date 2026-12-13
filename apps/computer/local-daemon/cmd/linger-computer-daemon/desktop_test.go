@@ -178,6 +178,54 @@ func TestDesktopChannelDispatchesComputerUseStopCommands(t *testing.T) {
 	}
 }
 
+func TestDesktopChannelDispatchesAppUpdatePrefetchAndIgnoresUnknownFrames(t *testing.T) {
+	desktop := startFakeDesktop(t, time.Second)
+	type prefetchCall struct {
+		targetAppVersion string
+		source           string
+	}
+	dispatched := make(chan prefetchCall, 2)
+	blockFirst := make(chan struct{})
+	desktop.channel.onAppUpdatePrefetch = func(targetAppVersion, source string) {
+		dispatched <- prefetchCall{targetAppVersion: targetAppVersion, source: source}
+		if targetAppVersion == "0.2.15" {
+			<-blockFirst
+		}
+	}
+
+	// Unknown future frame types are silently ignored without disrupting the channel.
+	desktop.send(t, `{"type":"future.unknown_event","payload":{"nested":true}}`)
+	desktop.send(t, `{"type":"localmodels.app_update_prefetch","target_app_version":"0.2.15","source":"desktop_shell"}`)
+	// A second frame arrives while the first callback is still blocked, proving
+	// dispatch runs non-blockingly off the stdin scanner goroutine.
+	desktop.send(t, `{"type":"localmodels.app_update_prefetch","target_app_version":"0.2.16","source":"app_bundle"}`)
+
+	got := make([]prefetchCall, 0, 2)
+	for range 2 {
+		select {
+		case call := <-dispatched:
+			got = append(got, call)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for localmodels.app_update_prefetch dispatch")
+		}
+	}
+	close(blockFirst)
+
+	sawShell := false
+	sawBundle := false
+	for _, call := range got {
+		if call.targetAppVersion == "0.2.15" && call.source == "desktop_shell" {
+			sawShell = true
+		}
+		if call.targetAppVersion == "0.2.16" && call.source == "app_bundle" {
+			sawBundle = true
+		}
+	}
+	if !sawShell || !sawBundle {
+		t.Fatalf("unexpected prefetch dispatches: %+v", got)
+	}
+}
+
 // fakeDesktop plays the Desktop app on the other end of the stdio pipes.
 type fakeDesktop struct {
 	channel *desktopChannel

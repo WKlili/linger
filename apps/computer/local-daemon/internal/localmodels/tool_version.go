@@ -598,3 +598,96 @@ func (t *Tool) SupportsEngineUpgrade() bool {
 	}
 	return false
 }
+
+// supportsVersionedEngineStaging reports whether the installed kit explicitly
+// advertises capabilities.engineUpgrade >= 1.1 (hash-versioned venvs safe to
+// stage on Windows while PolyStrata/Strata servers are running).
+func (t *Tool) supportsVersionedEngineStaging() bool {
+	if t == nil {
+		return false
+	}
+	for _, manifestPath := range t.manifestCandidatePaths() {
+		doc, ok := readToolManifest(manifestPath)
+		if !ok {
+			continue
+		}
+		if atLeast, known := parseCapabilityVersionAtLeast(doc.Capabilities, "engine_upgrade", 1, 1); known {
+			return atLeast
+		}
+	}
+	if modDir := strings.TrimSpace(t.ModuleDirectory); modDir != "" {
+		compatPath := filepath.Join(filepath.Clean(modDir), "localmodels", "compatibility.json")
+		if doc, ok := readToolManifest(compatPath); ok {
+			if atLeast, known := parseCapabilityVersionAtLeast(doc.Capabilities, "engine_upgrade", 1, 1); known {
+				return atLeast
+			}
+		}
+	}
+	return false
+}
+
+// parseCapabilityVersionAtLeast returns (atLeast, true) when a capability
+// alias parses as a dotted numeric version or explicitly disables the
+// capability (false / supported:false). A boolean true without a version
+// string leaves known == false so callers can check remaining aliases and
+// subsequent manifest files (such as localmodels/compatibility.json) while
+// still failing closed when no manifest specifies a version >= minMajor.minMinor.
+func parseCapabilityVersionAtLeast(raw json.RawMessage, capability string, minMajor, minMinor int) (atLeast, known bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false, false
+	}
+	var entries map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &entries) != nil || len(entries) == 0 {
+		return false, false
+	}
+	for _, alias := range capabilityAliases(capability) {
+		val, exists := entries[alias]
+		if !exists {
+			continue
+		}
+		ver, disabled, ok := extractCapabilityVersion(val)
+		if disabled {
+			return false, true
+		}
+		if ok {
+			if okAtLeast, valid := compareMajorMinorAtLeast(ver, minMajor, minMinor); valid {
+				return okAtLeast, true
+			}
+		}
+	}
+	return false, false
+}
+
+func extractCapabilityVersion(raw json.RawMessage) (version string, disabled bool, ok bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", false, false
+	}
+	var b bool
+	if json.Unmarshal(trimmed, &b) == nil {
+		return "", !b, false
+	}
+	var ver string
+	if json.Unmarshal(trimmed, &ver) == nil {
+		ver = strings.TrimSpace(ver)
+		return ver, false, ver != ""
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &obj) == nil {
+		for _, flagKey := range []string{"supported", "enabled", "available"} {
+			if rawFlag, exists := obj[flagKey]; exists {
+				if flag := rawBool(rawFlag); flag != nil && !*flag {
+					return "", true, false
+				}
+			}
+		}
+		if rawVer, exists := obj["version"]; exists {
+			var nested string
+			if json.Unmarshal(rawVer, &nested) == nil && strings.TrimSpace(nested) != "" {
+				return strings.TrimSpace(nested), false, true
+			}
+		}
+	}
+	return "", false, false
+}

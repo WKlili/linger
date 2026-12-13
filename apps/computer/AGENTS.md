@@ -200,7 +200,23 @@
     from verified `active.json` manifest engines or passively from
     `<moduleDir>/localmodels/engine-families.json` / `catalog.json` +
     `engines*.json` locks via `kit_engines.go`) only when
-    `local_models_kit_current_engines` is advertised.
+    `local_models_kit_current_engines` is advertised. When Desktop writes
+    `{"type":"localmodels.app_update_prefetch","target_app_version":"...","source":"desktop_shell"|"app_bundle"}`
+    on stdin (`cmd/linger-computer-daemon/desktop.go`),
+    `KitUpdater.TriggerAppUpdatePrefetch` (`internal/localmodels/kit_prefetch.go`,
+    with `Library` background staging and preemption in
+    `internal/localmodels/library_engine_prefetch.go`)
+    runs single-flight pre-restart prefetch (5-minute per-version dedupe;
+    hardened read-only `GET` HTTP with `Jar: nil`, fixed `User-Agent`, stripped
+    redirect headers, and no upload of `target_app_version` or `source`):
+    Phase 1 syncs signed `channels/v4/stable` non-prerelease `npm-package-v2`
+    thin kits while respecting `minLingerVersion`, job quiescence, and active
+    inference leases; Phase 2 sequentially runs background `--stage-only` for
+    drifted installed models one at a time without restarting loaded servers or
+    surfacing failure banners, deferring PolyStrata/Strata staging on Windows
+    whenever any PolyStrata/Strata model is loaded under `engineUpgrade < 1.1`,
+    and yielding immediately to user `Library` actions and
+    `KitUpdater.Apply`/`Rollback`.
   - In-place inference engine upgrades (`internal/localmodels/library_engine_upgrade.go`,
     `status.go`, `tool_version.go`): parses optional per-model `installed_engine`,
     `target_engine`, and `engine_update` drift fields from `library status --json`

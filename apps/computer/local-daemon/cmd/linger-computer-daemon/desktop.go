@@ -52,14 +52,16 @@ type desktopPermissionRequest struct {
 
 // desktopLine is any line the Desktop app writes to the Daemon's stdin.
 type desktopLine struct {
-	Type        string                        `json:"type"`
-	Features    []string                      `json:"features"`
-	ID          string                        `json:"id"`
-	OK          bool                          `json:"ok"`
-	Permissions []localtools.LingerPermission `json:"permissions"`
-	Error       string                        `json:"error"`
-	BundleID    string                        `json:"bundle_id"`
-	PID         int                           `json:"pid"`
+	Type             string                        `json:"type"`
+	Features         []string                      `json:"features"`
+	ID               string                        `json:"id"`
+	OK               bool                          `json:"ok"`
+	Permissions      []localtools.LingerPermission `json:"permissions"`
+	Error            string                        `json:"error"`
+	BundleID         string                        `json:"bundle_id"`
+	PID              int                           `json:"pid"`
+	TargetAppVersion string                        `json:"target_app_version"`
+	Source           string                        `json:"source"`
 }
 
 // desktopChannel is the stdio channel to the Desktop app that runs this
@@ -78,6 +80,7 @@ type desktopChannel struct {
 	pending              map[string]chan desktopLine
 	onStopComputerUseApp func(bundleID string, pid int)
 	onStopAllComputerUse func()
+	onAppUpdatePrefetch  func(targetAppVersion, source string)
 }
 
 func newDesktopChannel(stdout io.Writer) *desktopChannel {
@@ -145,6 +148,12 @@ func (c *desktopChannel) receive(line desktopLine) {
 		c.mu.Unlock()
 		if cb != nil {
 			go cb()
+		}
+	case "localmodels.app_update_prefetch":
+		cb := c.onAppUpdatePrefetch
+		c.mu.Unlock()
+		if cb != nil {
+			go cb(line.TargetAppVersion, line.Source)
 		}
 	default:
 		c.mu.Unlock()

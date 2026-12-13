@@ -278,6 +278,7 @@ type Library struct {
 	launchCancel    context.CancelFunc
 	activePreLaunch int
 	preLaunchZero   chan struct{}
+	prefetchStage   libraryPrefetchState
 }
 
 type cachedHealthEndpoint struct {
@@ -520,6 +521,7 @@ func (l *Library) enterPreLaunch() (context.Context, uint64, *wire.LocalModelAct
 		l.preLaunchZero = make(chan struct{})
 	}
 	l.activePreLaunch++
+	l.wakeChangedLocked()
 	return l.launchCtx, l.stopGen, nil
 }
 
@@ -1698,8 +1700,10 @@ func (l *Library) UnloadAllLoaded(ctx context.Context) {
 		l.mu.Lock()
 		l.cancelPrefixWarmupLocked(modelID)
 		l.unloading[modelID] = struct{}{}
+		l.wakeChangedLocked()
 		l.mu.Unlock()
 
+		l.yieldBackgroundPrefetchStage(ctx)
 		unloadCtx, cancel := context.WithTimeout(ctx, l.actionTimeout)
 		_, exitCode, err := l.runOnce(unloadCtx, Action{Name: ActionUnload, Model: modelID})
 		cancel()
@@ -2163,15 +2167,17 @@ func (l *Library) runAction(ctx context.Context, action Action, deadline time.Ti
 	go func() {
 		defer l.wg.Done()
 		cancelledProbe := false
+		runCtx, cancel := context.WithTimeout(l.ctx, l.actionTimeout)
+		defer cancel()
 		if action.Name == ActionUnload || action.Name == ActionRemove {
 			cancelledProbe = l.cancelProbe(action.Model)
 			l.cancelPrefixWarmup(action.Model)
 			l.mu.Lock()
 			l.evictThinkingControlsForModelLocked(action.Model)
 			l.mu.Unlock()
+			releasePrefetchBlock := l.beginUserPrefetchPreemption(runCtx)
+			defer releasePrefetchBlock()
 		}
-		runCtx, cancel := context.WithTimeout(l.ctx, l.actionTimeout)
-		defer cancel()
 		stdout, exitCode, err := l.runOnce(runCtx, action)
 		refusal := documentRefusal(stdout, exitCode, err)
 		slog.Info("local_models.action_finished", "action", action.Name, "model", action.Model,
@@ -2342,6 +2348,11 @@ func (l *Library) startLoad(ctx context.Context, action Action, deadline time.Ti
 			answer.give(fenced)
 			return
 		}
+		l.yieldBackgroundPrefetchStage(launchCtx)
+		if fenced := l.checkLaunchAllowed(gen); fenced != nil {
+			answer.give(fenced)
+			return
+		}
 		refreshOnRefusal := false
 		if l.needsUnloadBeforeLoad(launchCtx, action.Model) {
 			unloadCtx, cancel := context.WithTimeout(launchCtx, l.actionTimeout)
@@ -2378,6 +2389,7 @@ func (l *Library) startJob(ctx context.Context, action Action, deadline time.Tim
 	go func() {
 		defer l.wg.Done()
 		defer l.leavePreLaunch()
+		l.yieldBackgroundPrefetchStage(launchCtx)
 		l.launchJob(launchCtx, action, answer, false, gen)
 	}()
 	return answer.await(ctx, deadline)
@@ -2612,6 +2624,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 				}
 				l.jobs[action.Model] = &job{action: action}
 				delete(l.causes, action.Model)
+				l.wakeChangedLocked()
 				l.mu.Unlock()
 			}
 			answer.give(refusal)
@@ -3555,12 +3568,20 @@ func (l *Library) rowLocked(match func(wire.LocalModel) bool) *wire.LocalModel {
 	return &row
 }
 
+// wakeChangedLocked wakes listeners waiting on l.changed without advancing
+// l.commits, keeping snapshot-commit sequencing intact. It runs with mu held.
+func (l *Library) wakeChangedLocked() {
+	if l.changed != nil {
+		close(l.changed)
+		l.changed = make(chan struct{})
+	}
+}
+
 // signalLocked wakes every waitLoaded after current changed. It runs with
 // mu held.
 func (l *Library) signalLocked() {
 	l.commits++
-	close(l.changed)
-	l.changed = make(chan struct{})
+	l.wakeChangedLocked()
 }
 
 // stoppedDownloadCodes mark a failed row as a download that stopped, not a
@@ -4132,6 +4153,7 @@ func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
 	}
 	l.cancelPrefixWarmupLocked(id)
 	l.unloading[id] = struct{}{}
+	l.wakeChangedLocked()
 	l.mu.Unlock()
 	defer func() {
 		l.mu.Lock()
@@ -4139,6 +4161,7 @@ func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
 		l.mu.Unlock()
 	}()
 
+	l.yieldBackgroundPrefetchStage(l.ctx)
 	unloadCtx, cancel := context.WithTimeout(l.ctx, l.actionTimeout)
 	stdout, exitCode, err := l.runOnce(unloadCtx, Action{Name: ActionUnload, Model: id})
 	cancel()
