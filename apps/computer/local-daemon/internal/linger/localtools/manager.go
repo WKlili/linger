@@ -174,6 +174,9 @@ func New(options Options) (*Manager, error) {
 		if err := os.Remove(filepath.Join(options.StateDirectory, "computer-tools", "everyday-chrome-quit")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			slog.Warn("agent_browser.retire_quit_record_failed", "error", err)
 		}
+		if runtime.GOOS == "darwin" && options.CuaPath != "" {
+			warmupMacCGQueryAsync()
+		}
 	}
 	return m, nil
 }
@@ -429,6 +432,9 @@ func (op *operation) invalidateCuaSnapshotsAfterPause() {
 // tools gets only that one background launch. Failures are dropped here and
 // left to the first Bind, which retries discovery as before.
 func (m *Manager) Prewarm(ctx context.Context) {
+	if runtime.GOOS == "darwin" && m.options.CuaPath != "" {
+		warmupMacCGQueryAsync()
+	}
 	if m.journal == nil {
 		return
 	}

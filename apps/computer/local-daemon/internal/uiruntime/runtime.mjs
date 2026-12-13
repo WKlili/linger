@@ -1808,6 +1808,7 @@ const bridgeBytecode =
   const pasteModifier = isDarwin ? 'cmd' : 'ctrl';
   const windowRowCaches = new Map();
   const appHandleCache = new Map();
+  const pidAutoPivotWindow = new Map();
   const appHandlesByPID = new Map();
   const appHandleLastView = new WeakMap();
   let linuxBringToFrontMethod = null;
@@ -6520,6 +6521,38 @@ const bridgeBytecode =
             return { res: await freshPending, revision: freshRev, usedSheetFallback: true };
           }
         };
+        const syncAppCacheWindowForPid = (targetPid, newWid) => {
+          if (!(targetPid > 0) || !(newWid > 0)) return;
+          pidAutoPivotWindow.set(targetPid, { windowId: newWid, revision: revisions.computer });
+          for (const [k, entry] of appHandleCache.entries()) {
+            if (entry && entry.pid === targetPid) {
+              appHandleCache.set(k, {
+                ...entry,
+                windowId: newWid,
+                modalWindowId: entry.modalWindowId === newWid ? entry.modalWindowId : 0,
+                pendingModalWindowId: entry.pendingModalWindowId === newWid ? entry.pendingModalWindowId : 0,
+              });
+            }
+          }
+        };
+        const extractNewOwnedWindowId = res => {
+          const parts = Array.isArray(res?.content) ? res.content : [];
+          for (const part of parts) {
+            if (part && part.type === 'text' && typeof part.text === 'string') {
+              const m = /\\bNEW_OWNED_WINDOW\\s+window_id=(\\d+)\\b/.exec(part.text);
+              if (m) {
+                const wid = Number(m[1]);
+                if (Number.isSafeInteger(wid) && wid > 0) return wid;
+              }
+            }
+          }
+          return 0;
+        };
+        const isMacNewWindowChord = (method, args) => {
+          if (!isDarwin || method !== 'hotkey' || !Array.isArray(args?.keys) || args.keys.length !== 2) return false;
+          const low = args.keys.map(k => String(k || '').toLowerCase());
+          return low.includes('cmd') && low.includes('n');
+        };
         const sendKey = async (method, buildArgs) => {
           const args = buildArgs();
           invalidateDeliveredCache();
@@ -6531,6 +6564,17 @@ const bridgeBytecode =
               const fresh = await c.get_window_state({pid, window_id});
               return textOf(fresh);
             });
+          }
+          if (isMacNewWindowChord(method, args)) {
+            const newWid = extractNewOwnedWindowId(outcome.res);
+            if (newWid > 0 && newWid !== window_id) {
+              syncAppCacheWindowForPid(pid, newWid);
+              try {
+                return await ui.window(pid, newWid).observe();
+              } catch (pivotErr) {
+                if (!shouldAttachAutoContext(pivotErr)) throw pivotErr;
+              }
+            }
           }
           return hydrateView(outcome.res, outcome.revision, null, true, true, false, wantCompact);
         };
@@ -7967,6 +8011,13 @@ const bridgeBytecode =
               keyOrObj = rest.shift();
             }
             const invalidKeyErr = () => new Error("press requires a key string like v.press('return') or v.press('" + pasteModifier + "+a')");
+            if (Array.isArray(keyOrObj)) {
+              const optsObj = rest.length === 1 && rest[0] && typeof rest[0] === 'object' && !Array.isArray(rest[0]) ? rest[0] : null;
+              const repeatCount = parseRepeatCount(optsObj ? (optsObj.n !== undefined ? optsObj.n : optsObj.repeat) : 1);
+              const keys = normalizeDesktopChord(keyOrObj);
+              if (!keys.length || keys.some(k => !k)) throw invalidKeyErr();
+              return runRepeatedKey('hotkey', {pid, window_id, keys}, repeatCount);
+            }
             if (typeof keyOrObj === 'string' && rest.length === 1 && rest[0] && typeof rest[0] === 'object' && !Array.isArray(rest[0])) {
               keyOrObj = {...rest[0], key: keyOrObj};
               rest = [];
@@ -8318,6 +8369,27 @@ const bridgeBytecode =
       let pendingModalWindowId = 0;
       let windowResolvedFresh = false;
       let fromCache = false;
+      let knownSiblingWindows = [];
+      const captureSiblingWindows = (winsList, ownerPid) => {
+        if (!Array.isArray(winsList) || !(ownerPid > 0)) return;
+        const seen = new Set();
+        const out = [];
+        for (const w of winsList) {
+          if (!w || Number(w.pid) !== ownerPid) continue;
+          if (w.minimized === true) continue;
+          const otherSpace = w.on_current_space === false;
+          if ((w.is_on_screen === false || w.on_screen === false) && !otherSpace) continue;
+          const wid = Number(w.window_id);
+          if (!Number.isSafeInteger(wid) || wid <= 0 || seen.has(wid)) continue;
+          seen.add(wid);
+          out.push({
+            window_id: wid,
+            title: typeof w.title === 'string' ? w.title.trim() : '',
+            otherSpace,
+          });
+        }
+        if (out.length > 0) knownSiblingWindows = out;
+      };
       const hasUrls = Array.isArray(options.urls) && options.urls.length > 0;
       const saveAppCache = () => {
         if (!hasUrls && pid > 0 && currentWindowId > 0) {
@@ -8329,6 +8401,7 @@ const bridgeBytecode =
         currentWindowId = 0;
         modalWindowId = 0;
         pendingModalWindowId = 0;
+        knownSiblingWindows = [];
         if (!hasUrls && !isBundleId) {
           let listed = await c.list_windows({app: target});
           let found = sortBestWindow(listed?.structuredContent?.windows);
@@ -8339,6 +8412,7 @@ const bridgeBytecode =
           if (found && Number.isSafeInteger(found.pid) && found.pid > 0) {
             pid = found.pid;
             currentWindowId = Number(found.window_id) || 0;
+            captureSiblingWindows(listed?.structuredContent?.windows, pid);
             const detected = extractModalWindowId(listed);
             if (detected > 0) {
               modalWindowId = detected;
@@ -8411,6 +8485,16 @@ const bridgeBytecode =
           saveAppCache();
           return currentWindowId;
         }
+        const pivoted = pid > 0 ? pidAutoPivotWindow.get(pid) : null;
+        if (pivoted && pivoted.windowId > 0 && pivoted.windowId !== currentWindowId) {
+          pidAutoPivotWindow.delete(pid);
+          currentWindowId = pivoted.windowId;
+          modalWindowId = 0;
+          pendingModalWindowId = 0;
+          windowResolvedFresh = false;
+          saveAppCache();
+          return currentWindowId;
+        }
         if (pendingModalWindowId > 0) {
           currentWindowId = pendingModalWindowId;
           pendingModalWindowId = 0;
@@ -8423,6 +8507,7 @@ const bridgeBytecode =
           return currentWindowId;
         }
         const listed = await c.list_windows({pid});
+        captureSiblingWindows(listed?.structuredContent?.windows, pid);
         const detectedModal = extractModalWindowId(listed);
         if (detectedModal > 0) {
           modalWindowId = detectedModal;
@@ -8644,6 +8729,27 @@ const bridgeBytecode =
         } else {
           coordObservation = null;
         }
+        if (isDarwin && !(Number.isSafeInteger(explicitWid) && explicitWid > 0) && knownSiblingWindows.length > 1 && lastView && typeof lastView.text === 'string') {
+          const others = knownSiblingWindows.filter(w => w.window_id !== finalObservedWid);
+          if (others.length > 0) {
+            const summary = others
+              .slice(0, 6)
+              .map(w => 'window_id=' + w.window_id + (w.title ? ' ' + stringify(w.title) : '') + (w.otherSpace ? ' (other Space)' : ''))
+              .join(', ');
+            const note = 'Other visible windows of ' + target + ' (pid=' + pid + '): ' + summary + ' — use ui.window(' + pid + ', window_id).observe() to target one directly.';
+            if (!lastView.text.includes('Other visible windows of ')) {
+              const baseInfo = wmGet(viewParsedInfo, lastView);
+              const annotated = Object.freeze({
+                ...lastView,
+                text: lastView.text ? lastView.text + '\\n' + note : note,
+              });
+              if (baseInfo) viewParsedInfo.set(annotated, baseInfo);
+              const baseFlags = wmGet(viewDriverFlags, lastView);
+              if (baseFlags) viewDriverFlags.set(annotated, baseFlags);
+              lastView = annotated;
+            }
+          }
+        }
         return lastView;
       };
       const ensureView = async () => {
@@ -8841,6 +8947,7 @@ const bridgeBytecode =
               name: unquoteRowField(entry.quotedName || ''),
               value: unquoteRowField(entry.quotedValue || ''),
               elemId: entry.elemId || '',
+              url: typeof entry.url === 'string' ? entry.url : '',
               focused: Boolean(entry.focused),
               isDefault: Boolean(entry.isDefault),
             });
@@ -8924,11 +9031,12 @@ const bridgeBytecode =
           ((row.role === 'AXTextField' || row.role === 'AXComboBox') && row.elemId === 'PathTextField') ||
           (row.role === 'AXButton' && row.elemId === 'OKButton');
         const ensureMacDialog = async (optsObj, isDialogRows, notFoundMsg) => {
-          let v = await observe();
+          const preferExplicitWid = currentWindowId > 0 && lastView && Number(lastView.window_id) === currentWindowId ? currentWindowId : 0;
+          let v = preferExplicitWid > 0 ? await observe({window_id: preferExplicitWid}) : await observe();
           let resolved = await resolveViewRows(v);
           v = resolved.view;
           let rows = resolved.rows;
-          const originWid = Number(v?.window_id) || currentWindowId;
+          let originWid = Number(v?.window_id) || currentWindowId;
           const originWasUnresolved = (v?._meta?.degraded_reason || v?.structuredContent?.degraded_reason) === 'ax_window_unresolved';
           const hasOpenShortcut = Array.isArray(optsObj.openShortcut) && optsObj.openShortcut.length > 0;
           const preExistingWids = new Set(extractAllModalWindowIds(v));
@@ -8946,7 +9054,24 @@ const bridgeBytecode =
               if (originWid > 0 && (Number(v?.window_id) !== originWid || v !== lastView || lastRevision !== revisions.computer)) {
                 v = await observe({window_id: originWid});
               }
-              v = await v.hotkey(optsObj.openShortcut);
+              try {
+                v = await v.hotkey(optsObj.openShortcut);
+              } catch (openErr) {
+                const errMsg = errorText(openErr);
+                const frontMatch = isMacFrontWindowGuardError(openErr)
+                  ? /window\\s+(\\d+)\\s+(?:"[^"]*"\\s+)?of this app is in front/.exec(errMsg)
+                  : null;
+                const frontWid = frontMatch ? Number(frontMatch[1]) : 0;
+                if (frontWid > 0 && frontWid !== originWid) {
+                  originWid = frontWid;
+                  currentWindowId = frontWid;
+                  saveAppCache();
+                  v = await observe({window_id: frontWid});
+                  v = await v.hotkey(optsObj.openShortcut);
+                } else {
+                  throw openErr;
+                }
+              }
               recordAppActionResult(v);
               if (originWid > 0 && pendingModalWindowId > 0 && preExistingWids.has(pendingModalWindowId) && pendingModalWindowId !== originWid) {
                 if (modalWindowId === pendingModalWindowId) modalWindowId = 0;
@@ -9480,7 +9605,28 @@ const bridgeBytecode =
             );
             let v = initial.view;
             let sheetRows = initial.rows;
-            if (dir) {
+            const normSaveDir = rawPath => {
+              const s = String(rawPath || '').trim();
+              if (!s) return '';
+              let clean = s.length > 1 ? s.replace(/\\/+$/, '') : s;
+              if (clean.startsWith('/private/tmp/')) clean = clean.slice(8);
+              else if (clean === '/private/tmp') clean = '/tmp';
+              else if (clean.startsWith('/private/var/')) clean = clean.slice(8);
+              return clean;
+            };
+            const savePanelDirMatches = (rowsList, wantDir) => {
+              const targetNorm = normSaveDir(wantDir);
+              if (!targetNorm) return false;
+              for (const r of rowsList) {
+                if ((r.role === 'AXSheet' || r.elemId === 'save-panel') && typeof r.url === 'string' && r.url.trim().startsWith('file://')) {
+                  let rawDir = r.url.trim().slice(7);
+                  try { rawDir = decodeURIComponent(rawDir); } catch {}
+                  if (normSaveDir(rawDir) === targetNorm) return true;
+                }
+              }
+              return false;
+            };
+            if (dir && !savePanelDirMatches(sheetRows, dir)) {
               const nav = await navigateMacGoToFolder(
                 v,
                 sheetRows,

@@ -1007,3 +1007,60 @@ func queryMacBackgroundAXPress(ctx context.Context, req macBackgroundAXPressRequ
 	}
 	return res, nil
 }
+
+func warmupMacCGQueryAsync() {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), macHelperCompileTimeout+macQueryHelperHandshakeBudget)
+		defer cancel()
+		_, _, _ = defaultMacCGQueryClient.ensureProcess(ctx)
+	}()
+}
+
+func queryMacPasteboardChangeCount(ctx context.Context) (int64, error) {
+	raw, err := defaultMacCGQueryClient.query(ctx, map[string]any{
+		"op": "pasteboard_change_count",
+	})
+	if err != nil {
+		return 0, err
+	}
+	var count int64
+	if err := json.Unmarshal(raw, &count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func queryMacPasteboardSaveSet(ctx context.Context, text string) (int64, string, error) {
+	raw, err := defaultMacCGQueryClient.queryOnceNoRetry(ctx, map[string]any{
+		"op":   "pasteboard_save_set",
+		"text": text,
+	})
+	if err != nil {
+		return 0, "", err
+	}
+	var res struct {
+		OK          bool   `json:"ok"`
+		ChangeCount int64  `json:"change_count"`
+		Archive     string `json:"archive"`
+		Error       string `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return 0, "", err
+	}
+	if !res.OK {
+		if res.Error != "" {
+			return 0, "", errors.New(res.Error)
+		}
+		return 0, "", errors.New("pasteboard_save_set failed")
+	}
+	return res.ChangeCount, res.Archive, nil
+}
+
+func queryMacPasteboardRestore(ctx context.Context, expectedCount int64, archive string) error {
+	_, err := defaultMacCGQueryClient.queryOnceNoRetry(ctx, map[string]any{
+		"op":             "pasteboard_restore",
+		"expected_count": expectedCount,
+		"archive":        archive,
+	})
+	return err
+}

@@ -403,11 +403,11 @@ func isMacSheetHostState(data json.RawMessage) bool {
 			return true
 		}
 	}
-	if treeHasMacFilePanel(state.Structured.Tree) {
+	if treeHasMacFilePanel(state.Structured.Tree) || strings.Contains(state.Structured.Tree, "AXSheet") {
 		return true
 	}
 	for _, part := range state.Content {
-		if part.Type == "text" && treeHasMacFilePanel(part.Text) {
+		if part.Type == "text" && (treeHasMacFilePanel(part.Text) || strings.Contains(part.Text, "AXSheet")) {
 			return true
 		}
 	}

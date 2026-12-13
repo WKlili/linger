@@ -17,7 +17,7 @@ type appHintEntry struct {
 var darwinAppHints = map[string]appHintEntry{
 	"com.apple.finder": {
 		canonicalKey: "com.apple.finder",
-		hint:         "Finder (com.apple.finder): use await v.openItem(nameOrIdx) to select and open folders/files (Return starts or commits inline rename, not open); use await v.moveItem(nameOrIdx, destPath) for Cmd+C then Cmd+Option+V instead of dragging; Cmd+I opens a separate Get Info window reported in NEW_OWNED_WINDOW.",
+		hint:         "Finder (com.apple.finder): batch folder creation in one script (v.hotkey(['cmd','shift','n']), v.type(name), v.press('return'), then v.openItem(name)); Return starts/commits inline rename (use v.openItem to open folders/files) and v.moveItem(nameOrIdx, destPath) for moves; Cmd+I opens Get Info in NEW_OWNED_WINDOW.",
 	},
 	"com.apple.preview": {
 		canonicalKey: "com.apple.preview",
@@ -29,7 +29,7 @@ var darwinAppHints = map[string]appHintEntry{
 	},
 	"com.apple.textedit": {
 		canonicalKey: "com.apple.textedit",
-		hint:         "TextEdit (com.apple.textedit): prefer 1-call await app.openSheet(path, {openShortcut: ['cmd', 'o']}) / await app.saveSheet(path, {openShortcut: ['cmd', 's']}) for Open/Save sheets instead of manual sheet shortcuts.",
+		hint:         "TextEdit (com.apple.textedit): batch new-doc/edit/save in one script using v.press('cmd+n'), v.press('cmd+shift+t'), v.paste(text) (fast multi-line paste), and 1-call await app.saveSheet(path, {openShortcut:['cmd','s']}); use v.press('cmd+option+f') to open Find & Replace directly, and ui.window(pid, wid).observe() to target a specific open window.",
 	},
 }
 

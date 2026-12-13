@@ -46,3 +46,17 @@ func queryMacBackgroundAXType(context.Context, int, int64, string, bool) (macBac
 func queryMacBackgroundAXPress(context.Context, macBackgroundAXPressRequest) (macBackgroundAXPressResult, error) {
 	return macBackgroundAXPressResult{Status: "ineligible"}, errMacQueryUnsupportedOS
 }
+
+func warmupMacCGQueryAsync() {}
+
+func queryMacPasteboardChangeCount(context.Context) (int64, error) {
+	return 0, errMacQueryUnsupportedOS
+}
+
+func queryMacPasteboardSaveSet(context.Context, string) (int64, string, error) {
+	return 0, "", errMacQueryUnsupportedOS
+}
+
+func queryMacPasteboardRestore(context.Context, int64, string) error {
+	return errMacQueryUnsupportedOS
+}

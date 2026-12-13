@@ -85,6 +85,11 @@ type cuaSession struct {
 	// pid so focusApp still recognizes them if hidesOnDeactivate or a transient
 	// panel scan timeout hides them from kCGWindowListOptionOnScreenOnly.
 	knownModals map[int]map[float64]bool
+	// sheetHostActive maps a macOS host window_id to its pid while an attached
+	// native Save/Open AXSheet is active, so subsequent get_window_state and
+	// post-action withWindowState reads use shallow max_depth:3 first instead
+	// of timing out after 4s walking deep AXOutline file lists.
+	sheetHostActive map[uint32]int
 	// panelCache coalesces back-to-back read-only macOS modalPanels osascript
 	// probes within a short window when no recent write occurred for the pid.
 	panelCache        map[int]cachedModalPanels
@@ -721,6 +726,12 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		}
 	}
 	delete(arguments, "attached_sheet")
+	if name == "type_text" {
+		if pasteMode, _ := arguments["paste"].(bool); pasteMode {
+			ctx = context.WithValue(ctx, cuaPasteModeKey{}, true)
+		}
+	}
+	delete(arguments, "paste")
 	if runtime.GOOS == "darwin" && arguments["scope"] == "desktop" && windowPointerTools[name] {
 		return nil, fmt.Errorf("COMPUTER_POLICY_DENIED: whole-desktop pointer input is disabled on macOS; target one approved window with pid and window_id instead: %w", errNotSent)
 	}
@@ -1433,6 +1444,14 @@ func (c *cuaSession) prepareInput(ctx context.Context, name string, arguments ma
 	// with them.
 	if name == "get_window_state" {
 		textRead = applyDefaultWindowStateArgs(runtime.GOOS, arguments)
+		if runtime.GOOS == "darwin" && c.uiFeatures().SaveV2 &&
+			arguments["include_accessibility_tree"] != false &&
+			arguments["max_depth"] == nil && arguments["query"] == nil &&
+			c.isSheetHost(arguments["pid"], arguments["window_id"]) {
+			arguments["max_depth"] = float64(macSheetShallowDepth)
+			arguments["timeout_ms"] = float64(macSheetShallowTimeoutMs)
+			delete(arguments, "since")
+		}
 	}
 	if runtime.GOOS == "darwin" && arguments["scope"] != "desktop" {
 		c.notifyPiPActivity(name, arguments)
@@ -2778,15 +2797,39 @@ func (c *cuaSession) rereadWindow(ctx context.Context, name string, arguments ma
 		read = cuaResult{}
 	}
 	if err == nil && runtime.GOOS == "darwin" && name == "get_window_state" && since == "" && arguments["max_depth"] == nil && arguments["query"] == nil && isTruncatedMacSheetRead(result) {
+		c.markSheetHost(arguments["pid"], arguments["window_id"])
 		// Full-depth Save/Open sheets walk deep AXOutline/AXBrowser file lists
 		// and time out or truncate before reaching Save/Cancel. Retry once with
 		// max_depth: 3 to surface the sheet controls cleanly.
 		retry := maps.Clone(arguments)
-		retry["max_depth"] = float64(3)
+		retry["max_depth"] = float64(macSheetShallowDepth)
+		retry["timeout_ms"] = float64(macSheetShallowTimeoutMs)
 		if again, againErr := c.client.request(ctx, "tools/call", map[string]any{"name": name, "arguments": retry}); againErr == nil && !failed(again) {
 			var reread cuaResult
 			if json.Unmarshal(again, &reread) == nil && reread.Structured.Degraded == "" {
 				result = again
+			}
+		}
+	} else if err == nil && runtime.GOOS == "darwin" && name == "get_window_state" && arguments["include_accessibility_tree"] != false {
+		if isMacSheetHostState(result) {
+			c.markSheetHost(arguments["pid"], arguments["window_id"])
+		} else if c.isSheetHost(arguments["pid"], arguments["window_id"]) {
+			var check cuaResult
+			if json.Unmarshal(result, &check) == nil && !check.IsError && check.Structured.Degraded == "" {
+				c.clearSheetHost(arguments["window_id"])
+				if maxDepth, hasMD := asFloat64(arguments["max_depth"]); hasMD && maxDepth == float64(macSheetShallowDepth) && arguments["query"] == nil {
+					// The attached sheet closed; re-read at full depth (~50ms)
+					// so the caller sees the full post-sheet document window.
+					fullArgs := maps.Clone(arguments)
+					delete(fullArgs, "max_depth")
+					fullArgs["timeout_ms"] = float64(windowReadTimeoutMs)
+					if fullRes, fullErr := c.client.request(ctx, "tools/call", map[string]any{"name": name, "arguments": fullArgs}); fullErr == nil && !failed(fullRes) {
+						var fullCheck cuaResult
+						if json.Unmarshal(fullRes, &fullCheck) == nil && fullCheck.Structured.Degraded == "" {
+							result = fullRes
+						}
+					}
+				}
 			}
 		}
 	}
@@ -3363,6 +3406,9 @@ func (c *cuaSession) startSession(ctx context.Context, scope string) error {
 	if started {
 		return nil
 	}
+	if runtime.GOOS == "darwin" && scope != "desktop" && c.op != nil && c.op.manager != nil && strings.TrimSpace(c.op.manager.options.CuaPath) != "" {
+		warmupMacCGQueryAsync()
+	}
 	captureScope := scope
 	if runtime.GOOS == "darwin" && scope != "desktop" {
 		captureScope = "window"
@@ -3482,7 +3528,13 @@ func (c *cuaSession) deferActionSettle(name string, arguments map[string]any, ap
 		return
 	}
 	if appKeys || name == "hotkey" || name == "press_key" || name == "launch_app" || name == "invoke_menu" {
-		c.settler.DeferApp(pid, inputSettle)
+		settle := inputSettle
+		if c.uiFeatures().SettleV2 && runtime.GOOS == "darwin" && (name == "hotkey" || (name == "press_key" && !strings.EqualFold(fmt.Sprint(arguments["key"]), "return"))) &&
+			!isMacFileSheetHotkey(name, arguments) && !isMacNewWindowHotkey(name, arguments) &&
+			settle > 120*time.Millisecond {
+			settle = 120 * time.Millisecond
+		}
+		c.settler.DeferApp(pid, settle)
 		return
 	}
 	delay := viewDelayForTool(name)
@@ -4006,6 +4058,15 @@ const windowReadTimeoutMs = 4000
 // slow dense trees have a larger budget on retry.
 const windowRetryTimeoutMs = 4500
 
+// macSheetShallowDepth and macSheetShallowTimeoutMs bound shallow-first AX
+// reads of macOS windows hosting an active native Save/Open sheet so
+// get_window_state and post-action readbacks do not time out after 4s walking
+// deep AXOutline file browsers.
+const (
+	macSheetShallowDepth     = 3
+	macSheetShallowTimeoutMs = 1500
+)
+
 // withWindowState appends what an input changed in its window, as text and
 // optionally pixels, so the Agent sees the effect and the new element tokens
 // without another model turn. Like any read, it replaces the window's snapshot.
@@ -4061,13 +4122,30 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 		}
 		data, err := c.client.request(ctx, "tools/call", map[string]any{"name": "get_window_state", "arguments": args})
 		if err == nil && c.targetOS() == "darwin" && args["include_accessibility_tree"] != false && args["since"] == nil && args["max_depth"] == nil && args["query"] == nil && isTruncatedMacSheetRead(data) {
+			c.markSheetHost(pid, window)
 			retry := maps.Clone(args)
-			retry["max_depth"] = float64(3)
-			retry["timeout_ms"] = float64(windowRetryTimeoutMs)
+			retry["max_depth"] = float64(macSheetShallowDepth)
+			retry["timeout_ms"] = float64(macSheetShallowTimeoutMs)
 			if again, againErr := c.client.request(ctx, "tools/call", map[string]any{"name": "get_window_state", "arguments": retry}); againErr == nil && !failed(again) {
 				var reread cuaResult
 				if json.Unmarshal(again, &reread) == nil && reread.Structured.Degraded == "" {
 					data = again
+				}
+			}
+		}
+		if err == nil && c.targetOS() == "darwin" && args["include_accessibility_tree"] != false && !failed(data) {
+			if isMacSheetHostState(data) {
+				c.markSheetHost(pid, window)
+			} else if c.isSheetHost(pid, window) {
+				var sheetCheck struct {
+					IsError    bool `json:"isError"`
+					Structured struct {
+						Degraded    string `json:"degraded_reason"`
+						SinceStatus string `json:"since_status"`
+					} `json:"structuredContent"`
+				}
+				if json.Unmarshal(data, &sheetCheck) == nil && !sheetCheck.IsError && sheetCheck.Structured.Degraded == "" && sheetCheck.Structured.SinceStatus == "" {
+					c.clearSheetHost(window)
 				}
 			}
 		}
@@ -4174,7 +4252,38 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 			added = c.frame.visualRead(runtime.GOOS, visualRead, merged)
 		}
 	} else {
-		if c.snapshots.hasBaseline(pid, window) {
+		preferShallowSheet := false
+		if c.targetOS() == "darwin" && c.uiFeatures().SaveV2 {
+			preferShallowSheet = c.isSheetHost(pid, window)
+			if !preferShallowSheet && (toolName == "hotkey" || toolName == "press_key" || toolName == "invoke_menu") {
+				if pVal, okP := asFloat64(pid); okP && pVal > 0 {
+					if panels, pErr := c.readModalPanels(ctx, int(pVal)); pErr == nil {
+						for _, panel := range panels {
+							if panel.Layer == modalPanelLayer {
+								preferShallowSheet = true
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+		if preferShallowSheet {
+			// Active Save/Open sheets time out after 4s on unbounded full-depth
+			// or delta reads walking AXOutline file lists; read shallow directly
+			// (~45ms). If the sheet has now closed, clear sheetHostActive and
+			// fall through to a normal read.
+			shallow := readMeta(map[string]any{
+				"include_screenshot": false,
+				"max_depth":          float64(macSheetShallowDepth),
+				"max_elements":       float64(500),
+				"timeout_ms":         float64(macSheetShallowTimeoutMs),
+			})
+			if shallow.content != nil {
+				added = shallow.content
+			}
+		}
+		if added == nil && !preferShallowSheet && c.snapshots.hasBaseline(pid, window) {
 			// Request a compact delta when a baseline exists for this window;
 			// ui.window() merges delta rows into its cached tree. Fall back to
 			// a full tree if the delta fails or reindexes.
@@ -4450,6 +4559,13 @@ func (c *cuaSession) verifySetValueReadback(check setValueCheck, pid, window any
 		}
 	}
 	if sawMismatch {
+		if strings.Contains(check.written, "\n") {
+			normJoined := strings.ReplaceAll(joined, "\r\n", "\n")
+			normWritten := strings.TrimSpace(strings.ReplaceAll(check.written, "\r\n", "\n"))
+			if normWritten != "" && strings.Contains(normJoined, normWritten) {
+				return ""
+			}
+		}
 		return setValueReadbackMismatchNote
 	}
 	return ""
@@ -6088,7 +6204,9 @@ func (c *cuaSession) focusAppWithPanel(ctx context.Context, name string, argumen
 					}
 				}
 			}
-			if allowSheet, _ := ctx.Value(cuaAttachedSheetKey{}).(bool); allowSheet && runtime.GOOS == "darwin" && window != nil && !panel && !isPointer {
+			explicitSheet, _ := ctx.Value(cuaAttachedSheetKey{}).(bool)
+			proactiveSheet := !explicitSheet && c.uiFeatures().SaveV2 && runtime.GOOS == "darwin" && window != nil && !panel && !isPointer && c.isSheetHost(pid, window)
+			if (explicitSheet || proactiveSheet) && runtime.GOOS == "darwin" && window != nil && !panel && !isPointer {
 				liveTop := frontKeyWindow(windows)
 				if liveTop == nil || targetIdx < 0 {
 					return false, fmt.Errorf("COMPUTER_INPUT_NOT_SENT: window %v is not the app's front window: %w", window, errNotSentFrontWindowBlocked)
@@ -6096,6 +6214,9 @@ func (c *cuaSession) focusAppWithPanel(ctx context.Context, name string, argumen
 				if liveTop.WindowID != window || hasHigherOnScreenWindow(windows, targetIdx) {
 					okSheet, sheetUnresolved := c.verifiedAttachedSheetAboveTarget(ctx, number, windows, targetIdx, liveTop, arguments["session"])
 					if !okSheet {
+						if proactiveSheet {
+							c.clearSheetHost(window)
+						}
 						return false, fmt.Errorf("COMPUTER_INPUT_NOT_SENT: window %v is not the app's front window; window %v %q of this app is in front of it and would receive the input: %w", window, liveTop.WindowID, liveTop.Title, errNotSentFrontWindowBlocked)
 					}
 					panel = true
@@ -6104,8 +6225,10 @@ func (c *cuaSession) focusAppWithPanel(ctx context.Context, name string, argumen
 				} else if c.windowHostsAttachedSheet(ctx, number, windows[targetIdx].WindowID, arguments["session"]) {
 					panel = true
 					effectiveTop = &windows[targetIdx]
-				} else {
+				} else if explicitSheet {
 					return false, fmt.Errorf("COMPUTER_INPUT_NOT_SENT: window %v no longer hosts an active sheet: %w", window, errNotSentFrontWindowBlocked)
+				} else {
+					c.clearSheetHost(window)
 				}
 			}
 			if window != nil && !panel && (effectiveTop == nil || effectiveTop.WindowID != window) {
@@ -6351,6 +6474,17 @@ function run(argv) {
 var setClipboard = func(ctx context.Context, text string) (func(), error) {
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), pasteboardTimeout)
 	defer cancel()
+	if runtime.GOOS == "darwin" {
+		if count, archive, swiftErr := queryMacPasteboardSaveSet(save, text); swiftErr == nil {
+			return func() {
+				rCtx, rCancel := context.WithTimeout(context.WithoutCancel(ctx), pasteboardTimeout)
+				defer rCancel()
+				if err := queryMacPasteboardRestore(rCtx, count, archive); err != nil {
+					slog.Warn("cua.pasteboard.restore_failed", "error", err)
+				}
+			}, nil
+		}
+	}
 	command := exec.CommandContext(save, "/usr/bin/osascript", "-l", "JavaScript", "-e", pasteboardScript, "save")
 	command.Stdin = strings.NewReader(text)
 	output, err := command.Output()
@@ -6383,6 +6517,11 @@ function run() {
 var readMacPasteboardChangeCount = func(ctx context.Context) (int64, error) {
 	readCtx, cancel := context.WithTimeout(ctx, pasteboardTimeout)
 	defer cancel()
+	if runtime.GOOS == "darwin" {
+		if count, swiftErr := queryMacPasteboardChangeCount(readCtx); swiftErr == nil {
+			return count, nil
+		}
+	}
 	out, err := exec.CommandContext(readCtx, "/usr/bin/osascript", "-l", "JavaScript", "-e", pasteboardChangeCountScript).Output()
 	if err != nil {
 		return 0, err
@@ -6436,7 +6575,7 @@ const pasteboardTimeout = 5 * time.Second
 
 // pasteSettle is how long an app gets to read the pasteboard after cmd+v
 // before the earlier items go back.
-var pasteSettle = 200 * time.Millisecond
+var pasteSettle = 100 * time.Millisecond
 
 // typedChunk is how many characters go to the front app between checks that
 // the user has not brought another app forward.
@@ -6492,7 +6631,43 @@ func (c *cuaSession) sendKeys(ctx context.Context, name string, arguments map[st
 		keys["pid"], keys["window_id"], keys["delivery_mode"], keys["session"] = arguments["pid"], arguments["window_id"], "foreground", c.label
 	}
 	allowAttachedSheet, _ := ctx.Value(cuaAttachedSheetKey{}).(bool)
+	pasteMode, _ := ctx.Value(cuaPasteModeKey{}).(bool)
 	text, _ := arguments["text"].(string)
+	useDirectPaste := false
+	if name == "type_text" && !strictWindow && runtime.GOOS == "darwin" && text != "" {
+		if pasteMode {
+			useDirectPaste = true
+		} else if arguments["window_id"] != nil && c.uiFeatures().AXBoost && (len([]rune(text)) >= 8 || strings.Contains(text, "\n")) && macQueryHelperActive() {
+			if bid, _, hasBid := electronAXAppIdentity(ctx, pid); hasBid && !isMacBrowserBundle(bid) {
+				useDirectPaste = true
+			}
+		}
+	}
+	if useDirectPaste {
+		if front, err := c.checkFront(ctx, pid); err != nil || front != pid {
+			if err == nil {
+				err = fmt.Errorf("COMPUTER_INPUT_NOT_SENT: the app with pid %d is no longer in front: %w", pid, errNotSent)
+			}
+			return nil, err
+		}
+		if err := c.startSession(ctx, "desktop"); err != nil {
+			return nil, err
+		}
+		restore, err := setClipboard(ctx, text)
+		if err != nil {
+			return nil, fmt.Errorf("COMPUTER_INPUT_NOT_SENT: could not place the text on the pasteboard: %v: %w", err, errNotSent) //nolint:errorlint // the cause is detail; the call classifies as not sent only
+		}
+		paste, cancel := context.WithTimeout(context.WithoutCancel(ctx), pasteboardTimeout)
+		result, err := c.client.request(paste, "tools/call", map[string]any{"name": "hotkey", "arguments": map[string]any{"keys": []string{"cmd", "v"}, "scope": "desktop", "session": c.desktopLabel()}})
+		cancel()
+		time.Sleep(pasteSettle)
+		restore()
+		if err != nil || failed(result) {
+			return result, err
+		}
+		pasted, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": fmt.Sprintf("Pasted %d characters into the focused field of the front app.", len([]rune(text)))}}})
+		return pasted, nil
+	}
 	if name == "type_text" && (arguments["window_id"] == nil || (!strictWindow && allowAttachedSheet)) {
 		// Cua inserts text into the app's focused element through
 		// accessibility: bound to the pid, atomic, and free of autocorrect.
@@ -7350,7 +7525,17 @@ func (c *cuaSession) launchApp(ctx context.Context, arguments map[string]any) (j
 		hasVisible := slices.ContainsFunc(windows, func(item listedWindow) bool {
 			return windowVisibilityRank(item) > 0
 		})
-		if pidErr == nil && (openedVisible || (len(urls) == 0 || running) && hasVisible) || time.Now().After(deadline) {
+		var launchedModalPanels []modalPanel
+		if runtime.GOOS == "darwin" && pidErr == nil && !hasVisible && len(urls) == 0 {
+			if panels, pErr := c.readModalPanels(ctx, pid); pErr == nil {
+				for _, p := range panels {
+					if p.Layer == modalPanelLayer && p.WindowID > 0 {
+						launchedModalPanels = append(launchedModalPanels, p)
+					}
+				}
+			}
+		}
+		if pidErr == nil && (openedVisible || (len(urls) == 0 || running) && hasVisible || len(launchedModalPanels) > 0) || time.Now().After(deadline) {
 			if pidErr != nil {
 				return nil, fmt.Errorf("launch_app: %s did not start", app)
 			}
@@ -7386,6 +7571,21 @@ func (c *cuaSession) launchApp(ctx context.Context, arguments map[string]any) (j
 					entry["minimized"] = true
 				}
 				listed = append(listed, entry)
+			}
+			if len(listed) == 0 && len(launchedModalPanels) > 0 {
+				var modalIDs []uint32
+				for _, p := range launchedModalPanels {
+					text += fmt.Sprintf("\n- %q [window_id: %v] modal panel", p.Title, p.WindowID)
+					listed = append(listed, map[string]any{
+						"window_id": p.WindowID,
+						"title":     p.Title,
+						"new":       true,
+						"on_screen": true,
+						"layer":     p.Layer,
+					})
+					modalIDs = append(modalIDs, uint32(p.WindowID))
+				}
+				c.recordKnownModals(pid, modalIDs)
 			}
 			if runtime.GOOS == "darwin" {
 				c.recordWindowsList(pid, windows)
@@ -7623,7 +7823,117 @@ func (c *cuaSession) invalidateSnapshotsAfterPause() {
 	}
 	c.mu.Lock()
 	clear(c.panelCache)
+	clear(c.sheetHostActive)
 	c.mu.Unlock()
+}
+
+type cuaPasteModeKey struct{}
+
+func (c *cuaSession) markSheetHost(pid, window any) {
+	if c == nil {
+		return
+	}
+	pVal, okP := asFloat64(pid)
+	wVal, okW := asFloat64(window)
+	if !okP || !okW || pVal <= 0 || wVal <= 0 {
+		return
+	}
+	c.mu.Lock()
+	if c.sheetHostActive == nil {
+		c.sheetHostActive = map[uint32]int{}
+	}
+	c.sheetHostActive[uint32(wVal)] = int(pVal)
+	c.mu.Unlock()
+}
+
+func (c *cuaSession) clearSheetHost(window any) {
+	if c == nil {
+		return
+	}
+	wVal, okW := asFloat64(window)
+	if !okW || wVal <= 0 {
+		return
+	}
+	c.mu.Lock()
+	delete(c.sheetHostActive, uint32(wVal))
+	c.mu.Unlock()
+}
+
+func (c *cuaSession) isSheetHost(pid, window any) bool {
+	if c == nil {
+		return false
+	}
+	pVal, okP := asFloat64(pid)
+	wVal, okW := asFloat64(window)
+	if !okP || !okW || pVal <= 0 || wVal <= 0 {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sheetHostActive[uint32(wVal)] == int(pVal)
+}
+
+func isMacFileSheetHotkey(toolName string, arguments map[string]any) bool {
+	if toolName != "hotkey" {
+		return false
+	}
+	rawKeys, ok := arguments["keys"].([]any)
+	if !ok || len(rawKeys) < 2 || len(rawKeys) > 3 {
+		return false
+	}
+	hasCmd := false
+	hasShift := false
+	mainKey := ""
+	for _, k := range rawKeys {
+		s, ok := k.(string)
+		if !ok {
+			return false
+		}
+		low := strings.ToLower(strings.TrimSpace(s))
+		switch low {
+		case "cmd", "command", "super", "meta":
+			hasCmd = true
+		case "shift":
+			hasShift = true
+		default:
+			if mainKey != "" {
+				return false
+			}
+			mainKey = low
+		}
+	}
+	if !hasCmd {
+		return false
+	}
+	if !hasShift {
+		return mainKey == "s" || mainKey == "o" || mainKey == "p"
+	}
+	return mainKey == "s" || mainKey == "g"
+}
+
+func isMacNewWindowHotkey(toolName string, arguments map[string]any) bool {
+	if toolName != "hotkey" {
+		return false
+	}
+	rawKeys, ok := arguments["keys"].([]any)
+	if !ok || len(rawKeys) < 2 || len(rawKeys) > 3 {
+		return false
+	}
+	hasCmd := false
+	hasN := false
+	for _, k := range rawKeys {
+		s, ok := k.(string)
+		if !ok {
+			return false
+		}
+		low := strings.ToLower(strings.TrimSpace(s))
+		if low == "cmd" || low == "command" || low == "super" || low == "meta" {
+			hasCmd = true
+		} else if low == "n" {
+			hasN = true
+		}
+	}
+	return hasCmd && hasN
 }
 
 func (c *cuaSession) notifyPiPActivity(name string, arguments map[string]any) {
