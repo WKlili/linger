@@ -34,32 +34,44 @@ checker from the repository root (see
 node .agents/skills/linger-release/scripts/check-release-plan.mjs
 ```
 
-It classifies changes since the previous release into a full Desktop Shell
-installer (`desktop-vX.Y.Z`) or a `2+1` incremental App Bundle update
-(`app-vX.Y.Z`), computes which bundles rebuild, checks for `min_shell_version`
-gaps or irreversible SQL migrations, and picks the next conflict-free version.
+It classifies changes since the previous release into a shell-upgrade release
+(bumping `compat.minShellVersion`) or a `2+1` incremental-compatible release
+(inheriting `compat.minShellVersion`), computes which bundles rebuild, checks
+for `min_shell_version` gaps or irreversible SQL migrations, and picks the next
+conflict-free unified `desktop-vX.Y.Z` version.
 
 ### Versioning policy (patch-first global monotonicity)
 
-Until the team explicitly cuts a milestone minor bump, **both** full Desktop
-Shell installers (`desktop-vX.Y.Z`) and `2+1` incremental App Bundle releases
-(`app-vX.Y.Z`) increment the **patch** digit (`Z`) in a single globally
+Every public stable Linger release ships as **one unified `Latest` GitHub
+Release** (`desktop-vX.Y.Z`) containing both fresh 3-platform full installers
+and changed `2+1` incremental App Bundles (`app-manifest.json(.sig)` +
+`*.tar.zst`). Standalone `app-v* [Pre-release]` releases are restricted to
+prerelease channels (`beta` / `canary`).
+
+Until the team explicitly cuts a milestone minor bump, every stable release
+(`desktop-vX.Y.Z`) increments the **patch** digit (`Z`) in a single globally
 monotonic sequence:
 
-- **Never reuse the same `X.Y.Z` across `desktop-v*` and `app-v*`**. For
-  example, after `desktop-v0.2.2`, the next incremental release must be
-  `app-v0.2.3`, and the following full shell release must be `desktop-v0.2.4`.
-  Reusing a version fails `scripts/ci/changelog.mjs` validation (duplicate
-  version entry) and breaks client `compareVersions(target, current) <= 0`
-  update checks.
-- **Explicit `min_shell_version` when crossing a newer shell**: When an
-  `app-vX.Y.Z` release depends on IPC or shell behavior introduced in a newer
-  `desktop-vA.B.C`, dispatch
-  [`.github/workflows/app-release.yml`](../.github/workflows/app-release.yml)
-  with `min_shell_version=A.B.C` and `publish=true`.
+- **Never reuse any previously shipped `X.Y.Z`** (including historical
+  `app-v*` tags). Reusing a version fails `scripts/ci/changelog.mjs` validation
+  (duplicate version entry) and breaks client
+  `compareVersions(target, current) <= 0` update checks.
+- **Automatic `min_shell_version` with manual override**:
+  [`.github/workflows/desktop-release.yml`](../.github/workflows/desktop-release.yml)
+  automatically bumps `compat.minShellVersion` to `<X.Y.Z>` when shell files
+  changed since the previous `minShellVersion`, and inherits the previous
+  `minShellVersion` otherwise so compatible installed clients take lightweight
+  `2+1` hot-updates instead of downloading full installers. Dispatch
+  `desktop-release.yml` manually with `min_shell_version=A.B.C` and
+  `publish=true` if you need to override it.
+- **Legacy `0.2.4` cutover switch (`--sync-channel-stable`)**: During the 1-2
+  transition releases after switching `stable` clients to
+  `releases/latest/download/app-manifest.json`, pass `--sync-channel-stable` to
+  `scripts/ci/desktop-release.sh publish desktop-vX.Y.Z` so the temporary
+  `channel-stable` pointer is refreshed after the draft release goes live.
 - **Never tag or publish QA builds**: Private test packages must use
-  `workflow_dispatch` with `publish=false` (artifacts only; no Git tag or
-  GitHub Release).
+  `workflow_dispatch` on `desktop-release.yml` with `publish=false` (artifacts
+  only; no Git tag, no GitHub Release, and no `2+1` bundle publish).
 
 Stable releases use a two-stage Draft → Publish flow so release subscribers and
 auto-updating clients never see placeholder notes before the final release notes
@@ -324,15 +336,18 @@ linked; verify the file bytes and Agent logs separately with
 
 ## Release Files
 
-| File                                        | Contents                                                       |
-| ------------------------------------------- | -------------------------------------------------------------- |
-| `Linger-<version>-macos-arm64.dmg`          | macOS 14.0 or later, Apple silicon                             |
-| `Linger-<version>-linux-x64.tar.gz`         | Linux x64 (requires glibc 2.35 or newer)                       |
-| `Linger-<version>-windows-x64-setup.exe`    | Windows x64 per-user installer                                 |
-| `Linger-<version>-windows-x64-portable.zip` | Windows x64 folder to run without installing                   |
-| `Linger-<version>-macos-arm64.app.tar.gz`   | macOS app the updater swaps in                                 |
-| `manifest.json`, `manifest.json.sig`        | only with the update key: the [auto-update](#auto-update) feed |
-| `SHA256SUMS.txt`                            | SHA-256 of every file above                                    |
+| File                                                               | Contents                                                                            |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| `Linger-<version>-macos-arm64.dmg`                                 | macOS 14.0 or later, Apple silicon                                                  |
+| `Linger-<version>-linux-x64.tar.gz`                                | Linux x64 (requires glibc 2.35 or newer)                                            |
+| `Linger-<version>-windows-x64-setup.exe`                           | Windows x64 per-user installer                                                      |
+| `Linger-<version>-windows-x64-portable.zip`                        | Windows x64 folder to run without installing                                        |
+| `Linger-<version>-macos-arm64.app.tar.gz`                          | macOS app the updater swaps in                                                      |
+| `manifest.json`, `manifest.json.sig`                               | only with the update key: legacy Schema 2 [auto-update](#auto-update) feed          |
+| `app-manifest.json`, `app-manifest.json.sig`                       | unified Schema 3 manifest (with embedded `shell.packages` and `2+1` bundle digests) |
+| `web-*.tar.zst`, `backend-*.tar.zst`, `node-native-deps-*.tar.zst` | changed `2+1` incremental update bundles for compatible existing clients            |
+| `manifest-summary.json`, `changelog.json`                          | release bundle summary and structured bilingual in-app changelog feed               |
+| `SHA256SUMS.txt`                                                   | SHA-256 of every file above                                                         |
 
 Each package bundles the source package, PostgreSQL, voice tools, TeamHub and
 the Native services as described in
@@ -340,15 +355,25 @@ the Native services as described in
 
 ## Auto-update
 
-Installed apps update from the GitHub Releases themselves
-(`apps/desktop/src/main/updater.ts`). Shortly after start and then every
-hour, the app downloads
+Installed apps update directly from GitHub's single `Latest` Release
+(`apps/desktop/src/main/bundle-updater.ts` and
+`apps/desktop/src/main/updater.ts`). Shortly after start and then periodically,
+clients on the `stable` channel download
+`https://github.com/simplexai-labs/linger/releases/latest/download/app-manifest.json`
+and its `.sig`, verify the Ed25519 signature against `UPDATE_PUBLIC_KEY` in
+`update-manifest.ts`, and decide cleanly from that single manifest:
+
+- If `shellVersion >= manifest.compat.minShellVersion`: the client skips the
+  full installer and downloads only the changed `2+1` `.tar.zst` bundle(s).
+- If `shellVersion < manifest.compat.minShellVersion`: the client downloads the
+  matching full shell package listed in `manifest.shell.packages` from the same
+  release in one step.
+
+Legacy clients (`0.2.4` and earlier) and Thin Client installs continue reading
 `https://github.com/simplexai-labs/linger/releases/latest/download/manifest.json`
-and its `.sig`, checks the Ed25519 signature against `UPDATE_PUBLIC_KEY` in
-`update-manifest.ts` and compares the manifest's version with its own
-(semver; a prerelease is below its release). Only a newer version is offered,
-and a release without a manifest (404) is ignored. Since a prerelease never
-becomes the latest release, only stable releases reach installed apps.
+and its `.sig` (schema 2). Only a newer version is offered, and a release
+without a manifest (404) is ignored. Since a prerelease never becomes the
+latest release, only stable releases reach installed apps.
 
 `manifest.json` (schema 2) names each platform's package of the same release
 with its size and SHA-256:

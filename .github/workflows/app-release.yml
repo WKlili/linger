@@ -1,36 +1,39 @@
-name: App Bundle Release (2+1 Incremental)
+name: App Bundle Release (Prerelease 2+1 Incremental)
 
-# Publishes 2+1 incremental App Bundles (`web`, unified `backend`, and cached
-# `node-native-deps`) driven by `app-v<version>` tags or manual workflow
-# dispatch.
+# Prerelease-only (beta / canary) 2+1 incremental App Bundle workflow (`web`,
+# unified `backend`, and cached `node-native-deps`), triggered via manual
+# workflow_dispatch.
+#
+# Stable releases are NOT published from this workflow: every stable release
+# goes through `.github/workflows/desktop-release.yml` (`desktop-v<version>`),
+# which publishes full installers and 2+1 incremental bundles together in ONE
+# unified `Latest` GitHub Release (no standalone stable `app-v* [Pre-release]`).
 #
 # Release layout on GitHub Releases (`RELEASE_REPO`, default simplexai-labs/linger):
-#   1. `app-v<version>` (immutable archive, `--prerelease`):
-#      holds ONLY the `.tar.zst` bundles changed in this release, plus the
+#   1. `app-v<version>` (immutable prerelease archive, `--prerelease`):
+#      holds ONLY the `.tar.zst` bundles changed in this prerelease, plus the
 #      Ed25519-signed Schema 3 `app-manifest.json` + `.sig`, `changelog.json`,
 #      `manifest-summary.json`, and `SHA256SUMS.txt`.
-#   2. `channel-<channel>` (floating channel pointer, `--prerelease`):
-#      holds the channel's active `app-manifest.json`, `app-manifest.json.sig`,
-#      `changelog.json`, `manifest-summary.json`, and `SHA256SUMS.txt`.
+#   2. `channel-<beta|canary>` (floating prerelease channel pointer, `--prerelease`):
+#      holds the prerelease channel's active `app-manifest.json`,
+#      `app-manifest.json.sig`, `changelog.json`, `manifest-summary.json`, and
+#      `SHA256SUMS.txt`.
 #
-# Both tags are created with `--prerelease` so GitHub's `releases/latest`
-# always remains the newest stable `desktop-v<version>` full installer.
+# Both tags are prereleases so GitHub's `releases/latest` always remains the
+# newest unified stable `desktop-v<version>` release.
 on:
-  push:
-    tags: ["app-v*"]
   workflow_dispatch:
     inputs:
       version:
-        description: App bundle version (e.g. 0.1.17, 0.1.17-beta.1, or app-v0.1.17)
+        description: Prerelease app bundle version (e.g. 0.2.6-beta.1 or 0.2.6-canary.1)
         type: string
         required: true
       channel:
-        description: Target update channel (auto derives stable/beta/canary from version)
+        description: Target prerelease update channel (auto derives beta/canary from version; stable is forbidden here)
         type: choice
         default: auto
         options:
           - auto
-          - stable
           - beta
           - canary
       min_shell_version:
@@ -153,10 +156,13 @@ jobs:
           fi
           tag="app-v${version}"
 
+          if [[ "$version" != *-* ]]; then
+            echo "::error::Stable version $version cannot use app-release.yml. Push desktop-v$version (or dispatch desktop-release.yml) to publish a unified Latest Release containing both full installers and 2+1 incremental bundles."
+            exit 1
+          fi
+
           if [ "$channel_in" = "auto" ]; then
-            if [[ "$version" != *-* ]]; then
-              channel="stable"
-            elif [[ "$version" == *-beta* || "$version" == *-rc* ]]; then
+            if [[ "$version" == *-beta* || "$version" == *-rc* ]]; then
               channel="beta"
             else
               channel="canary"
@@ -165,8 +171,8 @@ jobs:
             channel="$channel_in"
           fi
 
-          if [ "$publish" = "true" ] && [ "$channel" = "stable" ] && [[ "$version" == *-* ]]; then
-            echo "::error::Refusing to publish prerelease version $version to the stable channel. Use beta or canary."
+          if [ "$channel" = "stable" ] || { [ "$channel" != "beta" ] && [ "$channel" != "canary" ]; }; then
+            echo "::error::app-release.yml only supports prerelease channels (beta, canary); got '$channel'. Use desktop-release.yml for stable releases."
             exit 1
           fi
 

@@ -271,8 +271,11 @@ describe("linger-release skill: evaluateReleasePlan", () => {
 
     const plan = evaluateReleasePlan(baseOpts);
     expect(plan.mode).toBe("app");
+    expect(plan.delivery).toBe("unified-desktop-release");
+    expect(plan.shellUpgradeRequired).toBe(false);
+    expect(plan.recommendedMinShellVersion).toBe("0.2.2");
     expect(plan.recommendedVersion).toBe("0.2.3");
-    expect(plan.recommendedTag).toBe("app-v0.2.3");
+    expect(plan.recommendedTag).toBe("desktop-v0.2.3");
     expect(plan.hasChangelogEntry).toBe(true);
     expect(
       plan.warnings.some((w: string) =>
@@ -290,7 +293,7 @@ describe("linger-release skill: evaluateReleasePlan", () => {
     ).toBe("0.2.3-rc.1");
   });
 
-  it("recommends app-v* and warns when channel minShellVersion trails latestDesktop", () => {
+  it("recommends unified desktop-v* on stable and warns when minShellVersion trails latestDesktop", () => {
     const plan = evaluateReleasePlan({
       ref: "HEAD",
       channel: "stable",
@@ -315,16 +318,55 @@ describe("linger-release skill: evaluateReleasePlan", () => {
     });
 
     expect(plan.mode).toBe("app");
+    expect(plan.delivery).toBe("unified-desktop-release");
+    expect(plan.shellUpgradeRequired).toBe(false);
     expect(plan.recommendedVersion).toBe("0.2.3");
-    expect(plan.recommendedTag).toBe("app-v0.2.3");
+    expect(plan.recommendedTag).toBe("desktop-v0.2.3");
+    expect(plan.recommendedMinShellVersion).toBe("0.2.0");
     expect(
-      plan.warnings.some((w: string) => w.includes("min_shell_version=0.2.2")),
+      plan.warnings.some(
+        (w: string) =>
+          w.includes("desktop-release.yml") &&
+          w.includes("min_shell_version=0.2.2"),
+      ),
     ).toBe(true);
     expect(
       plan.warnings.some((w: string) =>
         w.includes("docs/changelog/releases.json"),
       ),
     ).toBe(true);
+    expect(formatReleasePlan(plan)).toContain(
+      "UNIFIED RELEASE - 2+1 INCREMENTAL FOR EXISTING CLIENTS (desktop-v*)",
+    );
+    expect(formatReleasePlan(plan)).toContain("--sync-channel-stable");
+
+    const betaPlan = evaluateReleasePlan({
+      ref: "HEAD",
+      channel: "beta",
+      gitExec: makeStubGit({
+        tags: ["desktop-v0.2.2"],
+        diffFiles: ["apps/web/src/features/rooms/room-shell.tsx"],
+      }),
+      changelogVersions: ["0.2.2"],
+      ghState: {
+        checked: true,
+        latestDesktopTag: "desktop-v0.2.2",
+        channelStatus: "ready",
+        channelError: null,
+        channelManifest: {
+          appVersion: "0.2.2",
+          compat: { minShellVersion: "0.2.2" },
+        },
+        remoteTags: [],
+        draftTags: [],
+      },
+      bundlePlan: { toBuild: ["web"], reused: ["backend", "node-native-deps"] },
+    });
+    expect(betaPlan.delivery).toBe("prerelease-app-bundle");
+    expect(betaPlan.recommendedTag).toBe("app-v0.2.3");
+    expect(formatReleasePlan(betaPlan)).toContain(
+      "gh workflow run app-release.yml",
+    );
   });
 
   it("warns on destructive SQL migrations and distinguishes missing (404) vs errored channel probes", () => {
@@ -366,11 +408,11 @@ describe("linger-release skill: evaluateReleasePlan", () => {
     ).toBe(true);
     expect(
       missingPlan.warnings.some((w: string) =>
-        w.includes("does not exist yet"),
+        w.includes("does not carry app-manifest.json yet"),
       ),
     ).toBe(true);
     expect(formatReleasePlan(missingPlan)).toContain(
-      "not initialized yet (HTTP 404)",
+      "not initialized yet (no app-manifest.json)",
     );
 
     const erroredPlan = evaluateReleasePlan({
@@ -399,7 +441,7 @@ describe("linger-release skill: evaluateReleasePlan", () => {
     expect(erroredPlan.channelStatus).toBe("error");
     expect(
       erroredPlan.warnings.some((w: string) =>
-        w.includes("does not exist yet"),
+        w.includes("does not carry app-manifest.json yet"),
       ),
     ).toBe(false);
     expect(
@@ -440,10 +482,13 @@ describe("linger-release skill: evaluateReleasePlan", () => {
 
     const plan = evaluateReleasePlan(baseOpts);
     expect(plan.mode).toBe("desktop");
+    expect(plan.delivery).toBe("unified-desktop-release");
+    expect(plan.shellUpgradeRequired).toBe(true);
+    expect(plan.recommendedMinShellVersion).toBe("0.2.4");
     expect(plan.recommendedVersion).toBe("0.2.4");
     expect(plan.recommendedTag).toBe("desktop-v0.2.4");
     expect(formatReleasePlan(plan)).toContain(
-      "FULL DESKTOP SHELL (desktop-v*)",
+      "UNIFIED RELEASE - FULL DESKTOP SHELL UPGRADE (desktop-v*)",
     );
 
     expect(() =>

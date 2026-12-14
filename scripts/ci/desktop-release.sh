@@ -26,12 +26,13 @@ set -euo pipefail
 #                                                 create or update the GitHub Release of <tag>
 #                                                 in RELEASE_REPO with <dir>'s files (gh);
 #                                                 stable releases are created as drafts
-#   desktop-release.sh publish <tag> [--notes-file <file>]
+#   desktop-release.sh publish <tag> [--notes-file <file>] [--sync-channel-stable]
 #                                                 attach release notes (auto-rendered from
 #                                                 docs/changelog/releases.json when --notes-file
 #                                                 is omitted), publish a stable draft release as
-#                                                 latest, and remove matching desktop-v<version>-rc.*
-#                                                 prereleases
+#                                                 latest, remove matching desktop-v<version>-rc.*
+#                                                 prereleases, and optionally sync the legacy
+#                                                 channel-stable pointer during the 0.2.4 cutover
 #
 # Inputs (environment):
 #   DESKTOP_VERSION              release version, as printed by `version` (compile, package)
@@ -95,7 +96,7 @@ die() {
 usage() {
   echo "Usage: $0 version <tag> | fetch-native|fetch-kit|compile|package|build <target>" \
     "| manifest|checksums <dir> <version> | github-release <dir> <tag> <version>" \
-    "| publish <tag> --notes-file <file> | gitlab-upload <dir> <version>" >&2
+    "| publish <tag> [--notes-file <file>] [--sync-channel-stable] | gitlab-upload <dir> <version>" >&2
   exit 2
 }
 
@@ -614,7 +615,8 @@ NODE
 
 # Every release ships the three installers; SHA256SUMS.txt covers each file
 # of the version, extra ones such as the portable zip and the app archive,
-# and the update manifest and its signature when there are.
+# 2+1 incremental .tar.zst bundles, and the update manifests, signatures,
+# summary, and changelog when present.
 cmd_checksums() {
   local dir="${1:-}" version="${2:-}" required file files=()
   [[ -d "$dir" ]] || die "checksums needs the folder holding the release files"
@@ -624,7 +626,7 @@ cmd_checksums() {
   done
   while IFS= read -r file; do
     files+=("$(basename "$file")")
-  done < <(find "$dir" -maxdepth 1 -type f \( -name "Linger-$version-*" -o -name manifest.json -o -name manifest.json.sig -o -name changelog.json \) | LC_ALL=C sort)
+  done < <(find "$dir" -maxdepth 1 -type f \( -name "Linger-$version-*" -o -name manifest.json -o -name manifest.json.sig -o -name app-manifest.json -o -name app-manifest.json.sig -o -name manifest-summary.json -o -name changelog.json -o -name '*.tar.zst' \) | LC_ALL=C sort)
   : >"$dir/SHA256SUMS.txt.part"
   for file in "${files[@]}"; do
     printf '%s  %s\n' "$(sha256_of "$dir/$file")" "$file" >>"$dir/SHA256SUMS.txt.part"
@@ -707,15 +709,69 @@ cmd_github_release() {
 }
 
 generated_notes_file=""
-cleanup_generated_notes() {
+channel_sync_dir=""
+cleanup_publish_temps() {
   if [[ -n "$generated_notes_file" ]]; then
     rm -f "$generated_notes_file"
     generated_notes_file=""
   fi
+  if [[ -n "$channel_sync_dir" ]]; then
+    rm -rf "$channel_sync_dir"
+    channel_sync_dir=""
+  fi
+}
+
+sync_legacy_channel_stable() {
+  local repo="$1" tag="$2" version="$3" assets="$4"
+  local file synced_files=() notes_file
+  if ! grep -qxF "app-manifest.json" <<<"$assets" || ! grep -qxF "app-manifest.json.sig" <<<"$assets"; then
+    die "refusing --sync-channel-stable for $tag: release is missing app-manifest.json or app-manifest.json.sig"
+  fi
+  channel_sync_dir="$(mktemp -d)"
+  trap cleanup_publish_temps EXIT
+  mkdir -p "$channel_sync_dir/pointer"
+  local patterns=(-p app-manifest.json -p app-manifest.json.sig)
+  synced_files=(app-manifest.json app-manifest.json.sig)
+  for optional in changelog.json manifest-summary.json; do
+    if grep -qxF "$optional" <<<"$assets"; then
+      patterns+=(-p "$optional")
+      synced_files+=("$optional")
+    fi
+  done
+  gh release download "$tag" --repo "$repo" "${patterns[@]}" -D "$channel_sync_dir/pointer"
+  : >"$channel_sync_dir/pointer/SHA256SUMS.txt"
+  while IFS= read -r file; do
+    [[ -n "$file" ]] || continue
+    printf '%s  %s\n' "$(sha256_of "$channel_sync_dir/pointer/$file")" "$file" >>"$channel_sync_dir/pointer/SHA256SUMS.txt"
+  done < <(printf '%s\n' "${synced_files[@]}" | LC_ALL=C sort)
+
+  notes_file="$channel_sync_dir/CHANNEL_NOTES.md"
+  cat >"$notes_file" <<EOF
+Legacy **stable** channel pointer synced from unified release [\`${tag}\`](https://github.com/${repo}/releases/tag/${tag}) for pre-cutover clients (e.g. \`0.2.4\`).
+
+- Active App Version: \`${version}\`
+- Unified Release: \`https://github.com/${repo}/releases/latest\`
+
+> Temporary transition pointer (1-2 releases). Newer clients read \`releases/latest/download/app-manifest.json\` directly; delete \`channel-stable\` once legacy clients have upgraded.
+EOF
+
+  if gh release view channel-stable --repo "$repo" >/dev/null 2>&1; then
+    gh release upload channel-stable "$channel_sync_dir/pointer"/* --repo "$repo" --clobber
+    gh release edit channel-stable --repo "$repo" \
+      --title "Linger Update Channel: stable (legacy pointer)" \
+      --notes-file "$notes_file" \
+      --prerelease
+  else
+    gh release create channel-stable "$channel_sync_dir/pointer"/* --repo "$repo" \
+      --title "Linger Update Channel: stable (legacy pointer)" \
+      --notes-file "$notes_file" \
+      --prerelease
+  fi
+  echo "desktop-release: synced legacy channel-stable pointer from $tag (temporary transition switch)"
 }
 
 cmd_publish() {
-  local tag="${1:-}" notes_file="" version repo assets required missing=() rc_jq rc_tags rc_tag
+  local tag="${1:-}" notes_file="" sync_channel_stable=false version repo assets required missing=() rc_jq rc_tags rc_tag
   shift || true
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -724,11 +780,15 @@ cmd_publish() {
         notes_file="$2"
         shift 2
         ;;
+      --sync-channel-stable)
+        sync_channel_stable=true
+        shift
+        ;;
       *) die "unknown publish argument: $1" ;;
     esac
   done
   [[ -n "$tag" && "$tag" == desktop-v* ]] ||
-    die "publish needs a stable desktop-v<version> tag (and optional --notes-file <file>)"
+    die "publish needs a stable desktop-v<version> tag (and optional --notes-file <file> / --sync-channel-stable)"
   version="${tag#desktop-v}"
   [[ "$version" =~ $version_pattern ]] ||
     die "$tag does not hold a valid version"
@@ -742,7 +802,7 @@ cmd_publish() {
     node "$changelog_script" validate --file "$changelog_source" --require-version "$version" >/dev/null ||
       die "version $version is missing from $changelog_source; add it there or pass --notes-file <file>"
     generated_notes_file="$(mktemp)"
-    trap cleanup_generated_notes EXIT
+    trap cleanup_publish_temps EXIT
     node "$changelog_script" render-notes --file "$changelog_source" --version "$version" --out "$generated_notes_file" >/dev/null
     notes_file="$generated_notes_file"
   fi
@@ -760,6 +820,10 @@ cmd_publish() {
     grep -qxF "Linger-$version-$required" <<<"$assets" || missing+=("Linger-$version-$required")
   done
   grep -qxF "SHA256SUMS.txt" <<<"$assets" || missing+=("SHA256SUMS.txt")
+  if [[ "$sync_channel_stable" == true ]]; then
+    grep -qxF "app-manifest.json" <<<"$assets" || missing+=("app-manifest.json")
+    grep -qxF "app-manifest.json.sig" <<<"$assets" || missing+=("app-manifest.json.sig")
+  fi
   if [[ ${#missing[@]} -gt 0 ]]; then
     die "refusing to publish $tag: missing required assets: ${missing[*]}"
   fi
@@ -767,6 +831,10 @@ cmd_publish() {
   gh release edit "$tag" --repo "$repo" --notes-file "$notes_file" --draft=false --latest
   echo "desktop-release: published $tag as latest in $repo"
   echo "desktop-release: https://github.com/$repo/releases/tag/$tag"
+
+  if [[ "$sync_channel_stable" == true ]]; then
+    sync_legacy_channel_stable "$repo" "$tag" "$version" "$assets"
+  fi
 
   rc_jq=".[] | select(.isPrerelease and (.isDraft | not) and (.tagName | startswith(\"desktop-v${version}-rc.\"))) | .tagName"
   if rc_tags="$(gh release list --repo "$repo" --limit 100 --json tagName,isPrerelease,isDraft --jq "$rc_jq" 2>/dev/null)"; then

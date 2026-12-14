@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Deterministic Linger release mode & version checker.
 // Classifies changes since the latest release tag into:
-//   - "desktop" (full Electron shell installer: desktop-vX.Y.Z)
-//   - "app"     (2+1 incremental bundle update: app-vX.Y.Z)
+//   - "desktop" (shell changed -> unified desktop-vX.Y.Z with minShellVersion=X.Y.Z)
+//   - "app"     (2+1 incremental-compatible -> unified desktop-vX.Y.Z on stable
+//                inheriting minShellVersion, or prerelease app-vX.Y.Z on beta/canary)
 //   - "none"    (only docs/tests/CI changed)
 // Reuses apps/desktop/scripts/compute-bundle-inputs.mjs,
 // scripts/prepare-source-archive.mjs, and scripts/ci/changelog.mjs.
@@ -303,11 +304,14 @@ function isHttp404Error(error) {
 }
 
 function probeGithubState({ repo, channel, offline }) {
+  const channelSource =
+    channel === "stable" ? "releases/latest" : `channel-${channel}`;
   if (offline) {
     return {
       checked: false,
       latestDesktopTag: null,
       channelStatus: "skipped",
+      channelSource,
       channelError: null,
       channelManifest: null,
       remoteTags: [],
@@ -353,6 +357,7 @@ function probeGithubState({ repo, channel, offline }) {
       checked: false,
       latestDesktopTag: null,
       channelStatus: "skipped",
+      channelSource,
       channelError: extractExecErrorMessage(error),
       channelManifest: null,
       remoteTags: [],
@@ -360,38 +365,98 @@ function probeGithubState({ repo, channel, offline }) {
     };
   }
 
-  // Distinguish uninitialized channel (HTTP 404) from transient network,
-  // rate-limit, auth, or missing-asset failures.
-  try {
-    execFileSync(
-      "gh",
-      ["api", `repos/${repo}/releases/tags/channel-${channel}`],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-  } catch (error) {
-    if (isHttp404Error(error)) {
+  let downloadTag = `channel-${channel}`;
+  if (channel === "stable") {
+    try {
+      const latestRaw = execFileSync(
+        "gh",
+        ["api", `repos/${repo}/releases/latest`],
+        {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      const latest = JSON.parse(latestRaw);
+      const assetNames = new Set((latest.assets ?? []).map((a) => a?.name));
+      if (!assetNames.has("app-manifest.json")) {
+        return {
+          checked: true,
+          latestDesktopTag: latest.tag_name ?? latestDesktopTag,
+          channelStatus: "missing",
+          channelSource,
+          channelError: null,
+          channelManifest: null,
+          remoteTags,
+          draftTags,
+        };
+      }
+      downloadTag = latest.tag_name;
+      if (
+        typeof latest.tag_name === "string" &&
+        latest.tag_name.startsWith("desktop-v")
+      ) {
+        latestDesktopTag = latest.tag_name;
+      }
+    } catch (error) {
+      if (isHttp404Error(error)) {
+        return {
+          checked: true,
+          latestDesktopTag,
+          channelStatus: "missing",
+          channelSource,
+          channelError: null,
+          channelManifest: null,
+          remoteTags,
+          draftTags,
+        };
+      }
       return {
         checked: true,
         latestDesktopTag,
-        channelStatus: "missing",
-        channelError: null,
+        channelStatus: "error",
+        channelSource,
+        channelError: extractExecErrorMessage(error),
         channelManifest: null,
         remoteTags,
         draftTags,
       };
     }
-    return {
-      checked: true,
-      latestDesktopTag,
-      channelStatus: "error",
-      channelError: extractExecErrorMessage(error),
-      channelManifest: null,
-      remoteTags,
-      draftTags,
-    };
+  } else {
+    // Distinguish uninitialized prerelease channel (HTTP 404) from transient
+    // network, rate-limit, auth, or missing-asset failures.
+    try {
+      execFileSync(
+        "gh",
+        ["api", `repos/${repo}/releases/tags/channel-${channel}`],
+        {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+    } catch (error) {
+      if (isHttp404Error(error)) {
+        return {
+          checked: true,
+          latestDesktopTag,
+          channelStatus: "missing",
+          channelSource,
+          channelError: null,
+          channelManifest: null,
+          remoteTags,
+          draftTags,
+        };
+      }
+      return {
+        checked: true,
+        latestDesktopTag,
+        channelStatus: "error",
+        channelSource,
+        channelError: extractExecErrorMessage(error),
+        channelManifest: null,
+        remoteTags,
+        draftTags,
+      };
+    }
   }
 
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), "linger-release-check-"));
@@ -401,7 +466,7 @@ function probeGithubState({ repo, channel, offline }) {
       [
         "release",
         "download",
-        `channel-${channel}`,
+        downloadTag,
         "--repo",
         repo,
         "-p",
@@ -417,7 +482,7 @@ function probeGithubState({ repo, channel, offline }) {
       channelStatus = "ready";
     } else {
       channelStatus = "error";
-      channelError = `channel-${channel} release is missing app-manifest.json`;
+      channelError = `${downloadTag} release is missing app-manifest.json`;
     }
   } catch (error) {
     channelManifest = null;
@@ -431,6 +496,7 @@ function probeGithubState({ repo, channel, offline }) {
     checked: true,
     latestDesktopTag,
     channelStatus,
+    channelSource,
     channelError,
     channelManifest,
     remoteTags,
@@ -533,6 +599,9 @@ export function evaluateReleasePlan({
   const ghState =
     providedGhState ?? probeGithubState({ repo, channel, offline });
   const channelStatus = resolveChannelStatus(ghState);
+  const channelSource =
+    ghState.channelSource ??
+    (channel === "stable" ? "releases/latest" : `channel-${channel}`);
   const channelError = ghState.channelError ?? null;
 
   const dedupedTags = new Map();
@@ -636,12 +705,34 @@ export function evaluateReleasePlan({
     ? validateProposedVersion(proposedVersion, occupiedVersions)
     : computeNextPatchVersion(occupiedVersions);
 
+  // Stable releases ALWAYS ship as one unified `desktop-v<version>` Latest
+  // Release containing both full installers and 2+1 incremental bundles.
+  // Standalone `app-v*` releases are restricted to prerelease channels.
+  const delivery =
+    mode === "none"
+      ? "none"
+      : channel === "stable" || mode === "desktop"
+        ? "unified-desktop-release"
+        : "prerelease-app-bundle";
+
+  const shellUpgradeRequired = mode === "desktop";
+
   const nextTag =
-    mode === "desktop"
+    delivery === "unified-desktop-release"
       ? `desktop-v${nextVersion}`
-      : mode === "app"
+      : delivery === "prerelease-app-bundle"
         ? `app-v${nextVersion}`
         : null;
+
+  const recommendedMinShellVersion =
+    mode === "none"
+      ? null
+      : shellUpgradeRequired
+        ? nextVersion
+        : channelStatus === "ready" &&
+            ghState.channelManifest?.compat?.minShellVersion
+          ? ghState.channelManifest.compat.minShellVersion
+          : nextVersion;
 
   const riskyMigrations = inspectDestructiveMigrations(
     classified.migrations,
@@ -653,17 +744,23 @@ export function evaluateReleasePlan({
   const warnings = [];
   if (classified.shellAdvisory.length > 0 && mode !== "desktop") {
     warnings.push(
-      `Release workflow/script changed (${classified.shellAdvisory.join(", ")}); confirm whether a full desktop-v* rebuild is needed.`,
+      `Release workflow/script changed (${classified.shellAdvisory.join(", ")}); confirm whether min_shell_version should bump to ${nextVersion}.`,
     );
   }
   if (mode === "app" && channelStatus === "missing") {
-    warnings.push(
-      `channel-${channel} does not exist yet on ${repo}; the first app-v* publish will build all 3 baseline bundles (web + backend + node-native-deps).`,
-    );
+    if (delivery === "unified-desktop-release") {
+      warnings.push(
+        `Latest release on ${repo} does not carry app-manifest.json yet; the first unified desktop-v* publish will build all 3 baseline 2+1 bundles (web + backend + node-native-deps) with minShellVersion=${nextVersion}.`,
+      );
+    } else {
+      warnings.push(
+        `channel-${channel} does not exist yet on ${repo}; the first app-v* publish will build all 3 baseline bundles (web + backend + node-native-deps).`,
+      );
+    }
   }
   if (channelStatus === "error") {
     warnings.push(
-      `Could not fetch channel-${channel} manifest from ${repo} (${channelError ?? "unknown error"}); channel appVersion, min_shell_version, and bundle reuse checks were skipped.`,
+      `Could not fetch ${channelSource} manifest from ${repo} (${channelError ?? "unknown error"}); channel appVersion, min_shell_version, and bundle reuse checks were skipped.`,
     );
   }
   if (
@@ -676,13 +773,21 @@ export function evaluateReleasePlan({
       ghState.channelManifest.compat.minShellVersion,
     ) > 0
   ) {
+    const workflowName =
+      delivery === "unified-desktop-release"
+        ? "desktop-release.yml"
+        : "app-release.yml";
     warnings.push(
-      `channel-${channel} minShellVersion is ${ghState.channelManifest.compat.minShellVersion}, older than latest desktop shell ${latestDesktop.version}. If these app changes depend on ${latestDesktop.version} shell APIs, dispatch app-release.yml with min_shell_version=${latestDesktop.version}.`,
+      `${channelSource} minShellVersion is ${ghState.channelManifest.compat.minShellVersion}, older than latest desktop shell ${latestDesktop.version}. If these app changes depend on ${latestDesktop.version} shell APIs, dispatch ${workflowName} with min_shell_version=${latestDesktop.version}.`,
     );
   }
   if (riskyMigrations.length > 0) {
+    const workflowName =
+      delivery === "unified-desktop-release"
+        ? "desktop-release.yml"
+        : "app-release.yml";
     warnings.push(
-      `Potentially irreversible SQL migration(s) detected (${riskyMigrations.join(", ")}); review and set rollback_safe=false if not backward-compatible.`,
+      `Potentially irreversible SQL migration(s) detected (${riskyMigrations.join(", ")}); review and dispatch ${workflowName} with rollback_safe=false if not backward-compatible.`,
     );
   }
   const hasChangelogEntry = changelogVersions.includes(nextVersion);
@@ -697,6 +802,7 @@ export function evaluateReleasePlan({
     sinceTag,
     latestDesktopTag: latestDesktop?.tag ?? null,
     channel,
+    channelSource,
     githubChecked: Boolean(ghState.checked),
     channelStatus,
     channelError,
@@ -706,6 +812,9 @@ export function evaluateReleasePlan({
     hasChangelogEntry,
     changedFileCount: changedFiles.length,
     mode,
+    delivery,
+    shellUpgradeRequired,
+    recommendedMinShellVersion,
     recommendedVersion: nextVersion,
     recommendedTag: nextTag,
     shellRequiredFiles: classified.shellRequired,
@@ -730,23 +839,40 @@ export function formatReleasePlan(result) {
     result.channelStatus === "ready"
       ? `appVersion=${result.channelManifestVersion}, minShellVersion=${result.channelMinShellVersion}`
       : result.channelStatus === "missing"
-        ? "not initialized yet (HTTP 404)"
+        ? "not initialized yet (no app-manifest.json)"
         : result.channelStatus === "error"
           ? `unavailable (${result.channelError ?? "fetch failed"})`
           : "skipped (--offline or gh unavailable)";
 
+  const modeLabel =
+    result.mode === "desktop"
+      ? "UNIFIED RELEASE - FULL DESKTOP SHELL UPGRADE (desktop-v*)"
+      : result.mode === "app"
+        ? result.delivery === "unified-desktop-release"
+          ? "UNIFIED RELEASE - 2+1 INCREMENTAL FOR EXISTING CLIENTS (desktop-v*)"
+          : "PRERELEASE 2+1 APP BUNDLE (app-v*)"
+        : "NO RUNTIME RELEASE NEEDED (docs/tests/CI only)";
+
   const lines = [
     `=== Linger Release Plan (${result.sinceTag}..${result.ref}) ===`,
-    `Mode:                ${result.mode === "desktop" ? "FULL DESKTOP SHELL (desktop-v*)" : result.mode === "app" ? "2+1 INCREMENTAL APP BUNDLE (app-v*)" : "NO RUNTIME RELEASE NEEDED (docs/tests/CI only)"}`,
+    `Mode:                ${modeLabel}`,
     `Recommended Version: ${result.recommendedVersion}${result.recommendedTag ? `  (tag: ${result.recommendedTag})` : ""}`,
+    ...(result.recommendedMinShellVersion
+      ? [
+          `Min Shell Version:   ${result.recommendedMinShellVersion}${result.shellUpgradeRequired ? " (shell upgrade required)" : " (compatible clients take 2+1 hot-update)"}`,
+        ]
+      : []),
     `Latest Desktop Tag:  ${result.latestDesktopTag ?? "(unknown)"}`,
-    `Channel (${result.channel}):    ${channelSummary}`,
+    `Channel (${result.channel}):    ${channelSummary} [${result.channelSource ?? "releases/latest"}]`,
     `Changed Files:       ${result.changedFileCount} total (shell=${result.shellRequiredFiles.length}, web=${result.changedByBundlePath.web}, backend=${result.changedByBundlePath.backend}, nativeDeps=${result.changedByBundlePath["node-native-deps"]})`,
     `2+1 Plan toBuild:    ${result.exactBundlePlan.toBuild.join(", ") || "none"} (reused: ${result.exactBundlePlan.reused.join(", ") || "none"})`,
   ];
 
   if (result.shellRequiredFiles.length > 0) {
-    lines.push("", "Files requiring full desktop-v* installer:");
+    lines.push(
+      "",
+      "Files requiring Desktop Shell upgrade (bumps minShellVersion):",
+    );
     for (const f of result.shellRequiredFiles.slice(0, 20)) {
       lines.push(`  - ${f}`);
     }
@@ -760,27 +886,27 @@ export function formatReleasePlan(result) {
     for (const w of result.warnings) lines.push(`  ! ${w}`);
   }
 
-  if (result.mode === "desktop") {
+  if (result.delivery === "unified-desktop-release") {
     lines.push(
       "",
-      "Next commands (Full Desktop Shell):",
+      "Next commands (Unified Desktop + 2+1 Release):",
       `  1. Add "${result.recommendedVersion}" to docs/changelog/releases.json and merge to main`,
       `     node scripts/ci/changelog.mjs validate --require-version ${result.recommendedVersion}`,
       `  2. git checkout main && git pull --ff-only origin main`,
       `     git tag desktop-v${result.recommendedVersion} && git push origin desktop-v${result.recommendedVersion}`,
+      `     (Or use 'gh workflow run desktop-release.yml -f version=${result.recommendedVersion} -f publish=true' if overriding min_shell_version / rollback_safe / rollout_percent / urgent.)`,
       `  3. After Draft Release passes 3-OS smoke & upgrade verification:`,
       `     scripts/ci/desktop-release.sh publish desktop-v${result.recommendedVersion}`,
+      `     (During legacy 0.2.4 cutover, append --sync-channel-stable to refresh the temporary channel-stable pointer.)`,
     );
-  } else if (result.mode === "app") {
+  } else if (result.delivery === "prerelease-app-bundle") {
     lines.push(
       "",
-      "Next commands (2+1 Incremental App Bundle):",
-      `  1. Add "${result.recommendedVersion}" to docs/changelog/releases.json and merge to main`,
-      `     node scripts/ci/changelog.mjs validate --require-version ${result.recommendedVersion}`,
-      `  2. Standard publish:`,
-      `     git checkout main && git pull --ff-only origin main`,
-      `     git tag app-v${result.recommendedVersion} && git push origin app-v${result.recommendedVersion}`,
-      `     (Or use 'gh workflow run app-release.yml' if overriding min_shell_version / rollback_safe / rollout_percent.)`,
+      `Next commands (Prerelease 2+1 App Bundle on ${result.channel}):`,
+      `  gh workflow run app-release.yml --ref main \\`,
+      `    -f version=${result.recommendedVersion}-${result.channel}.1 \\`,
+      `    -f channel=${result.channel} \\`,
+      `    -f publish=true`,
     );
   }
 

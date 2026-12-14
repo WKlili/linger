@@ -1,16 +1,20 @@
 name: Desktop release
 
 # Pushing a desktop-v<version> tag builds the macOS (Apple silicon), Linux x64
-# and Windows x64 packages and uploads them, with SHA256SUMS.txt, to the
-# GitHub Release of that tag in RELEASE_REPO (simplexai-labs/linger unless the
-# variable says otherwise). Stable tags create a draft release so release notes
-# are attached before notifying subscribers or updating releases/latest
+# and Windows x64 full installers in parallel with 2+1 incremental App Bundles
+# (`web`, `backend`, `node-native-deps`), and uploads everything together with
+# signed `manifest.json(.sig)`, signed Schema 3 `app-manifest.json(.sig)`,
+# `changelog.json`, and `SHA256SUMS.txt` to ONE unified GitHub Release of that
+# tag in RELEASE_REPO (simplexai-labs/linger unless the variable says
+# otherwise). Stable tags create a draft release so release notes are attached
+# before notifying subscribers or updating releases/latest
 # (`scripts/ci/desktop-release.sh publish`); versions with a hyphen publish
 # immediately as prereleases. A manual run builds a version from the chosen
-# branch and keeps the files as workflow artifacts unless "publish" is set.
-# scripts/ci/desktop-release.sh does the work; docs/desktop-release.md lists
-# the variables and secrets. This is the only workflow that publishes desktop
-# releases.
+# branch and keeps the files as workflow artifacts unless "publish" is set
+# (skipping 2+1 bundle jobs on publish=false QA runs).
+# scripts/ci/desktop-release.sh and scripts/ci/unified-release-plan.mjs do the
+# work; docs/desktop-release.md lists the variables and secrets. This is the
+# only workflow that publishes stable releases.
 #
 # Non-release V2 test bridge: dispatching this workflow with publish=false and a
 # version containing "-v2test" (e.g. "0.1.14-v2test.0") skips the entire release
@@ -26,6 +30,22 @@ on:
         required: true
       publish:
         description: Also create the desktop-v<version> release at this commit
+        type: boolean
+        default: false
+      min_shell_version:
+        description: Minimum Desktop Shell version for 2+1 updates (auto bumps on shell changes or inherits previous baseline)
+        type: string
+        default: auto
+      rollback_safe:
+        description: Set to false ONLY if this release runs irreversible database migrations
+        type: boolean
+        default: true
+      rollout_percent:
+        description: Gradual rollout percentage for 2+1 updates (0-100)
+        type: string
+        default: "100"
+      urgent:
+        description: Mark 2+1 update as urgent for security or critical hotfixes
         type: boolean
         default: false
 
@@ -71,21 +91,70 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       publish: ${{ steps.version.outputs.publish }}
+      channel: ${{ steps.version.outputs.channel }}
+      min_shell_input: ${{ steps.version.outputs.min_shell_input }}
+      rollback_safe: ${{ steps.version.outputs.rollback_safe }}
+      rollout_percent: ${{ steps.version.outputs.rollout_percent }}
+      urgent: ${{ steps.version.outputs.urgent }}
+      has_macos_signing: ${{ steps.version.outputs.has_macos_signing }}
+      has_windows_signing: ${{ steps.version.outputs.has_windows_signing }}
+      has_update_key: ${{ steps.version.outputs.has_update_key }}
     steps:
       - uses: actions/checkout@v7
       - id: version
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
           INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
           PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+          INPUT_MIN_SHELL: ${{ inputs.min_shell_version }}
+          INPUT_ROLLBACK_SAFE: ${{ inputs.rollback_safe }}
+          INPUT_ROLLOUT_PERCENT: ${{ inputs.rollout_percent }}
+          INPUT_URGENT: ${{ inputs.urgent }}
           HAS_RELEASE_TOKEN: ${{ secrets.LINGER_RELEASE_TOKEN != '' }}
           HAS_MACOS_DEVELOPER_ID: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 != '' && secrets.MACOS_DEVELOPER_ID_PASSWORD != '' }}
           HAS_MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY_JSON != '' }}
+          HAS_WINDOWS_SIGNING: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 != '' && secrets.WINDOWS_SIGNING_PASSWORD != '' }}
           HAS_UPDATE_KEY: ${{ secrets.DESKTOP_UPDATE_KEY_PEM != '' }}
         run: |
           set -euo pipefail
-          scripts/ci/desktop-release.sh version "$INPUT" | tee -a "$GITHUB_OUTPUT"
-          echo "publish=$PUBLISH" >>"$GITHUB_OUTPUT"
+          version_out="$(scripts/ci/desktop-release.sh version "$INPUT")"
+          printf '%s\n' "$version_out" | tee -a "$GITHUB_OUTPUT"
+          version="$(printf '%s\n' "$version_out" | sed -n 's/^version=//p')"
+          prerelease="$(printf '%s\n' "$version_out" | sed -n 's/^prerelease=//p')"
+          if [ "$prerelease" != "true" ]; then
+            channel="stable"
+          elif [[ "$version" == *-beta* || "$version" == *-rc* ]]; then
+            channel="beta"
+          else
+            channel="canary"
+          fi
+          if [ "$EVENT_NAME" = "push" ]; then
+            min_shell_input="auto"
+            rollback_safe="true"
+            rollout_percent="100"
+            urgent="false"
+          else
+            min_shell_input="${INPUT_MIN_SHELL:-auto}"
+            rollback_safe="${INPUT_ROLLBACK_SAFE:-true}"
+            rollout_percent="${INPUT_ROLLOUT_PERCENT:-100}"
+            urgent="${INPUT_URGENT:-false}"
+          fi
+          if ! [[ "$rollout_percent" =~ ^[0-9]+$ ]] || [ "$rollout_percent" -lt 0 ] || [ "$rollout_percent" -gt 100 ]; then
+            echo "::error::rollout_percent must be an integer between 0 and 100 (got $rollout_percent)"
+            exit 1
+          fi
+          {
+            echo "publish=$PUBLISH"
+            echo "channel=$channel"
+            echo "min_shell_input=$min_shell_input"
+            echo "rollback_safe=$rollback_safe"
+            echo "rollout_percent=$rollout_percent"
+            echo "urgent=$urgent"
+            echo "has_macos_signing=$HAS_MACOS_DEVELOPER_ID"
+            echo "has_windows_signing=$HAS_WINDOWS_SIGNING"
+            echo "has_update_key=$HAS_UPDATE_KEY"
+          } >>"$GITHUB_OUTPUT"
           # Stop before building when the release could not be published or
           # when an official simplexai-labs/linger release lacks required
           # signing/update credentials.
@@ -103,7 +172,7 @@ jobs:
               exit 1
             fi
           fi
-          echo "Release repository: $RELEASE_REPO"
+          echo "Release repository: $RELEASE_REPO (channel=$channel, publish=$PUBLISH)"
 
   build-macos-window-share:
     name: build-helper (darwin-arm64)
@@ -328,16 +397,449 @@ jobs:
           $digest = (Get-Content -LiteralPath 'candidate\windows-setup.sha256' -Raw).Split(' ')[0]
           scripts/ci/windows-desktop-smoke.ps1 -Setup $setup -ExpectedSha256 $digest
 
-  release:
-    needs:
-      [prepare, build, build-win32, macos-smoke, linux-smoke, windows-smoke]
+  plan-bundles:
+    name: plan-bundles (2+1 diff & compat)
+    needs: prepare
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      min_shell_version: ${{ steps.plan.outputs.min_shell_version }}
+      min_shell_reason: ${{ steps.plan.outputs.min_shell_reason }}
+      build_web: ${{ steps.plan.outputs.build_web }}
+      build_backend: ${{ steps.plan.outputs.build_backend }}
+      build_node_native_deps: ${{ steps.plan.outputs.build_node_native_deps }}
+      has_prev_manifest: ${{ steps.plan.outputs.has_prev_manifest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          node: "true"
+          install: "true"
+          go: "false"
+      - id: plan
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          INPUT_MIN_SHELL: ${{ needs.prepare.outputs.min_shell_input }}
+          GH_TOKEN: ${{ env.RELEASE_REPO == github.repository && github.token || secrets.LINGER_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "$PRERELEASE" != "true" ] && [ "$RELEASE_REPO" = "simplexai-labs/linger" ]; then
+            node scripts/ci/changelog.mjs validate --require-version "$VERSION"
+          else
+            node scripts/ci/changelog.mjs validate
+          fi
+
+          plan_dir="$PWD/.linger-runtime/unified-bundle-plan"
+          rm -rf "$plan_dir"
+          mkdir -p "$plan_dir"
+
+          has_prev="false"
+          prev_args=()
+          probe_out="$plan_dir/latest-probe.out"
+          probe_status=0
+          gh api --include "repos/${RELEASE_REPO}/releases/latest" >"$probe_out" 2>&1 || probe_status=$?
+          if [ "$probe_status" -eq 0 ]; then
+            latest_meta="$(node scripts/ci/unified-release-plan.mjs inspect-latest-probe --file "$probe_out")"
+            latest_tag="$(node -p 'JSON.parse(process.argv[1]).tag' "$latest_meta")"
+            has_m="$(node -p 'JSON.parse(process.argv[1]).hasManifest ? "true" : "false"' "$latest_meta")"
+            has_s="$(node -p 'JSON.parse(process.argv[1]).hasSig ? "true" : "false"' "$latest_meta")"
+            if [ "$has_m" = "true" ] && [ "$has_s" = "true" ]; then
+              mkdir -p "$plan_dir/prev"
+              gh release download "$latest_tag" \
+                --repo "$RELEASE_REPO" \
+                -p app-manifest.json \
+                -p app-manifest.json.sig \
+                -D "$plan_dir/prev"
+              node scripts/ci/unified-release-plan.mjs verify-manifest \
+                --manifest "$plan_dir/prev/app-manifest.json" \
+                --sig "$plan_dir/prev/app-manifest.json.sig"
+              cp "$plan_dir/prev/app-manifest.json" "$plan_dir/prev-app-manifest.json"
+              has_prev="true"
+              prev_args=(--prev-manifest "$plan_dir/prev-app-manifest.json")
+              rm -rf "$plan_dir/prev"
+            elif [ "$has_m" = "false" ] && [ "$has_s" = "false" ]; then
+              echo "::notice::Latest release $latest_tag in $RELEASE_REPO has no app-manifest.json yet; performing initial unified 2+1 baseline build."
+            else
+              echo "::error::Latest release $latest_tag in $RELEASE_REPO has only one of app-manifest.json / app-manifest.json.sig; refusing to fall back to a baseline."
+              exit 1
+            fi
+          elif grep -qE '^HTTP/[0-9.]+ 404 ' "$probe_out"; then
+            echo "::notice::No latest release found in $RELEASE_REPO (HTTP 404); performing initial unified 2+1 baseline build."
+          else
+            cat "$probe_out" >&2
+            echo "::error::Failed to query releases/latest in $RELEASE_REPO; refusing to silently fall back to an initial baseline."
+            exit 1
+          fi
+          rm -f "$probe_out"
+
+          node apps/desktop/scripts/build-app-bundles.mjs \
+            --mode plan \
+            --out "$plan_dir" \
+            "${prev_args[@]}" >/dev/null
+
+          node scripts/ci/unified-release-plan.mjs resolve-min-shell \
+            --version "$VERSION" \
+            --input "$INPUT_MIN_SHELL" \
+            "${prev_args[@]}" >"$plan_dir/min-shell.json"
+
+          min_shell="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).minShellVersion' "$plan_dir/min-shell.json")"
+          min_shell_reason="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).reason' "$plan_dir/min-shell.json")"
+          build_web="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles.web.action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")"
+          build_backend="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles.backend.action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")"
+          build_node_native_deps="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles["node-native-deps"].action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")"
+
+          echo "Unified 2+1 plan: version=$VERSION min_shell=$min_shell ($min_shell_reason) web=$build_web backend=$build_backend node_native_deps=$build_node_native_deps has_prev=$has_prev"
+          {
+            echo "min_shell_version=$min_shell"
+            echo "min_shell_reason=$min_shell_reason"
+            echo "build_web=$build_web"
+            echo "build_backend=$build_backend"
+            echo "build_node_native_deps=$build_node_native_deps"
+            echo "has_prev_manifest=$has_prev"
+          } >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unified-bundle-plan
+          path: .linger-runtime/unified-bundle-plan
+          if-no-files-found: error
+          retention-days: 1
+
+  build-bundle-web:
+    name: build-bundle-web (noarch)
+    needs: [prepare, plan-bundles]
+    if: needs.prepare.outputs.publish == 'true' && needs.plan-bundles.outputs.build_web == 'true'
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          node: "true"
+          install: "true"
+          go: "false"
+      - name: Build @linger/web static assets and pack web bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --filter @linger/web run build:assets --skip-precompress
+          bash scripts/ci/build-web-runtime.sh "$RUNNER_TEMP/web-static-host.mjs"
+          out="$PWD/.linger-runtime/unified-bundle-web"
+          rm -rf "$out"
+          node apps/desktop/scripts/build-app-bundles.mjs \
+            --mode web \
+            --web-dist apps/web/dist \
+            --static-host "$RUNNER_TEMP/web-static-host.mjs" \
+            --out "$out" \
+            --result-file "$out/web.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unified-bundle-web
+          path: .linger-runtime/unified-bundle-web
+          if-no-files-found: error
+          retention-days: 1
+
+  build-bundle-node-native-deps:
+    name: build-bundle-node-native-deps (3 targets)
+    needs: [prepare, plan-bundles]
+    if: needs.prepare.outputs.publish == 'true' && needs.plan-bundles.outputs.build_node_native_deps == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          node: "true"
+          install: "true"
+          go: "false"
+      - name: Install rcodesign for macOS native addon signing
+        if: needs.prepare.outputs.has_macos_signing == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="apple-codesign-$APPLE_CODESIGN_VERSION-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/rcodesign.tar.gz" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$APPLE_CODESIGN_VERSION/$name.tar.gz"
+          echo "$APPLE_CODESIGN_SHA256  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP"
+          echo "RCODESIGN=$RUNNER_TEMP/$name/rcodesign" >>"$GITHUB_ENV"
+      - name: Stage, sign, and pack per-target node-native-deps
+        shell: bash
+        env:
+          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          MACOS_DEVELOPER_ID_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          stage="$RUNNER_TEMP/v2-native-deps-stage"
+          keys="$RUNNER_TEMP/v2-signing"
+          out="$PWD/.linger-runtime/unified-bundle-node-native-deps"
+          rm -rf "$stage" "$out"
+          mkdir -p "$stage" "$keys" "$out"
+
+          node apps/desktop/scripts/bundle-node-services.mjs \
+            "$PWD" "$stage/ns-probe" --v2 \
+            --imports-json "$stage/node-services-imports.json"
+
+          node apps/desktop/scripts/stage-v2-node-native-deps.mjs \
+            --repo "$PWD" \
+            --out "$stage/deps" \
+            --targets darwin-arm64,win32-x64,linux-x64 \
+            --imports-json "$stage/node-services-imports.json"
+
+          mac_signed="none"
+          if [ -n "$MACOS_DEVELOPER_ID_P12_BASE64" ] && [ -n "${RCODESIGN:-}" ]; then
+            base64 -d <<<"$MACOS_DEVELOPER_ID_P12_BASE64" >"$keys/developer-id.p12"
+            printf '%s' "$MACOS_DEVELOPER_ID_PASSWORD" >"$keys/developer-id.password"
+            while IFS= read -r -d '' macho; do
+              if [ -s "$macho" ] && file -b "$macho" | grep -q "Mach-O"; then
+                echo "rcodesign: signing ${macho#$stage/deps/darwin-arm64/}"
+                "$RCODESIGN" sign \
+                  --p12-file "$keys/developer-id.p12" \
+                  --p12-password-file "$keys/developer-id.password" \
+                  --for-notarization \
+                  --code-signature-flags runtime \
+                  "$macho"
+              fi
+            done < <(find "$stage/deps/darwin-arm64/node_modules" -type f \( -name '*.node' -o -name '*.dylib' \) -print0)
+            mac_signed="developer-id"
+          fi
+
+          for target in darwin-arm64 win32-x64 linux-x64; do
+            signed="none"
+            if [ "$target" = "darwin-arm64" ]; then
+              signed="$mac_signed"
+            fi
+            node apps/desktop/scripts/build-app-bundles.mjs \
+              --mode node-native-deps \
+              --target "$target" \
+              --source-dir "$stage/deps/$target" \
+              --signed "$signed" \
+              --out "$out" \
+              --result-file "$out/node-native-deps-${target}.json"
+          done
+      - name: Remove temporary signing keys
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/v2-signing"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unified-bundle-node-native-deps
+          path: .linger-runtime/unified-bundle-node-native-deps
+          if-no-files-found: error
+          retention-days: 1
+
+  build-bundle-backend:
+    name: build-bundle-backend (3 targets)
+    needs: [prepare, plan-bundles]
+    if: needs.prepare.outputs.publish == 'true' && needs.plan-bundles.outputs.build_backend == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          node: "true"
+          install: "true"
+          go: "true"
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}
+          restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install rcodesign for macOS binary signing
+        if: needs.prepare.outputs.has_macos_signing == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="apple-codesign-$APPLE_CODESIGN_VERSION-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/rcodesign.tar.gz" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$APPLE_CODESIGN_VERSION/$name.tar.gz"
+          echo "$APPLE_CODESIGN_SHA256  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP"
+          echo "RCODESIGN=$RUNNER_TEMP/$name/rcodesign" >>"$GITHUB_ENV"
+      - name: Install osslsigncode for Windows binary signing
+        if: needs.prepare.outputs.has_windows_signing == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 update -q &&
+            sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y -q osslsigncode
+      - name: Build, sign, and pack unified backend bundles
+        shell: bash
+        env:
+          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          MACOS_DEVELOPER_ID_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_PASSWORD }}
+          WINDOWS_SIGNING_P12_BASE64: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 }}
+          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          stage="$RUNNER_TEMP/v2-backend-stage"
+          keys="$RUNNER_TEMP/v2-signing"
+          out="$PWD/.linger-runtime/unified-bundle-backend"
+          rm -rf "$stage" "$out"
+          mkdir -p "$stage"/{teamhub,daemon,teamhub-cli,node-services} "$keys" "$out"
+
+          echo "==> 1/4 Building @linger/linger-installer & @linger/teamhub-cli"
+          node apps/linger-installer/scripts/build.mjs
+          node apps/teamhub-cli/scripts/build-cli.mjs --outdir "$stage/teamhub-cli"
+          cp apps/desktop/scripts/teamhub.sh "$stage/teamhub-cli/teamhub"
+          chmod +x "$stage/teamhub-cli/teamhub"
+          (
+            cd apps/computer/local-daemon
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOFLAGS="-buildvcs=false" \
+              go build -trimpath -ldflags "-s -w" \
+              -o "$stage/teamhub-cli/teamhub.exe" ./cmd/linger-teamhub-launcher
+          )
+
+          echo "==> 2/4 Bundling @linger/node-services + prompts"
+          node apps/desktop/scripts/bundle-node-services.mjs "$PWD" "$stage/node-services" --v2
+          if [ -d apps/node-services/prompts ]; then
+            cp -r apps/node-services/prompts "$stage/node-services/prompts"
+          fi
+
+          echo "==> 3/4 Cross-compiling TeamHub & Computer Daemon"
+          COMPUTER_VERSION=$(node -p 'require("./apps/computer/package.json").version')
+          declare -A GOOS_MAP=( [darwin-arm64]=darwin [win32-x64]=windows [linux-x64]=linux )
+          declare -A GOARCH_MAP=( [darwin-arm64]=arm64 [win32-x64]=amd64 [linux-x64]=amd64 )
+
+          for target in darwin-arm64 win32-x64 linux-x64; do
+            goos="${GOOS_MAP[$target]}"
+            goarch="${GOARCH_MAP[$target]}"
+            ext=""
+            [ "$goos" = "windows" ] && ext=".exe"
+            mkdir -p "$stage/teamhub/$target" "$stage/daemon/$target"
+            (
+              cd apps/teamhub
+              for cmd in teamhub migrate account; do
+                CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" GOFLAGS="-buildvcs=false" \
+                  go build -trimpath -ldflags "-s -w" \
+                  -o "$stage/teamhub/$target/${cmd}${ext}" "./cmd/${cmd}"
+              done
+            )
+            (
+              cd apps/computer/local-daemon
+              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" GOFLAGS="-buildvcs=false" \
+                go build -trimpath \
+                -ldflags "-s -w -X github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport.ReleaseVersion=${COMPUTER_VERSION}" \
+                -o "$stage/daemon/$target/linger-computer-daemon${ext}" ./cmd/linger-computer-daemon
+            )
+          done
+
+          echo "==> 4/4 Signing binaries and packing per-target backend bundles"
+          mac_signed="none"
+          if [ -n "$MACOS_DEVELOPER_ID_P12_BASE64" ] && [ -n "${RCODESIGN:-}" ]; then
+            base64 -d <<<"$MACOS_DEVELOPER_ID_P12_BASE64" >"$keys/developer-id.p12"
+            printf '%s' "$MACOS_DEVELOPER_ID_PASSWORD" >"$keys/developer-id.password"
+            for bin in \
+              "$stage/teamhub/darwin-arm64/teamhub" \
+              "$stage/teamhub/darwin-arm64/migrate" \
+              "$stage/teamhub/darwin-arm64/account" \
+              "$stage/daemon/darwin-arm64/linger-computer-daemon"; do
+              echo "rcodesign: signing $(basename "$bin")"
+              "$RCODESIGN" sign \
+                --p12-file "$keys/developer-id.p12" \
+                --p12-password-file "$keys/developer-id.password" \
+                --for-notarization \
+                --code-signature-flags runtime \
+                "$bin"
+            done
+            mac_signed="developer-id"
+          fi
+
+          win_signed="none"
+          if [ -n "$WINDOWS_SIGNING_P12_BASE64" ]; then
+            base64 -d <<<"$WINDOWS_SIGNING_P12_BASE64" >"$keys/authenticode.p12"
+            printf '%s' "$WINDOWS_SIGNING_PASSWORD" >"$keys/authenticode.password"
+            for exe in \
+              "$stage/teamhub/win32-x64/teamhub.exe" \
+              "$stage/teamhub/win32-x64/migrate.exe" \
+              "$stage/teamhub/win32-x64/account.exe" \
+              "$stage/daemon/win32-x64/linger-computer-daemon.exe" \
+              "$stage/teamhub-cli/teamhub.exe"; do
+              echo "osslsigncode: signing $(basename "$exe")"
+              osslsigncode sign \
+                -pkcs12 "$keys/authenticode.p12" \
+                -readpass "$keys/authenticode.password" \
+                -n Linger -h sha256 -ts http://timestamp.digicert.com \
+                -in "$exe" -out "${exe}.signed"
+              mv "${exe}.signed" "$exe"
+            done
+            win_signed="authenticode"
+          fi
+
+          for target in darwin-arm64 win32-x64 linux-x64; do
+            signed="none"
+            if [ "$target" = "darwin-arm64" ]; then
+              signed="$mac_signed"
+            elif [ "$target" = "win32-x64" ]; then
+              signed="$win_signed"
+            fi
+            node apps/desktop/scripts/build-app-bundles.mjs \
+              --mode backend \
+              --target "$target" \
+              --teamhub-dir "$stage/teamhub/$target" \
+              --node-services-dir "$stage/node-services" \
+              --skills-dir "$PWD/skills/builtin" \
+              --daemon-dir "$stage/daemon/$target" \
+              --teamhub-cli-dir "$stage/teamhub-cli" \
+              --installer-dir "$PWD/apps/linger-installer/dist" \
+              --signed "$signed" \
+              --out "$out" \
+              --result-file "$out/backend-${target}.json"
+          done
+      - name: Remove temporary signing keys
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/v2-signing"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unified-bundle-backend
+          path: .linger-runtime/unified-bundle-backend
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs:
+      - prepare
+      - build
+      - build-win32
+      - macos-smoke
+      - linux-smoke
+      - windows-smoke
+      - plan-bundles
+      - build-bundle-web
+      - build-bundle-backend
+      - build-bundle-node-native-deps
+    if: >-
+      ${{ !failure() && !cancelled()
+      && needs.prepare.outputs.publish == 'true'
+      && needs.prepare.result == 'success'
+      && needs.build.result == 'success'
+      && needs.build-win32.result == 'success'
+      && needs.macos-smoke.result == 'success'
+      && needs.linux-smoke.result == 'success'
+      && needs.windows-smoke.result == 'success'
+      && needs.plan-bundles.result == 'success'
+      && (needs.build-bundle-web.result == 'success' || needs.build-bundle-web.result == 'skipped')
+      && (needs.build-bundle-backend.result == 'success' || needs.build-bundle-backend.result == 'skipped')
+      && (needs.build-bundle-node-native-deps.result == 'success' || needs.build-bundle-node-native-deps.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          node: "true"
+          install: "true"
+          go: "false"
       - uses: actions/download-artifact@v8
         with:
           pattern: Linger-${{ needs.prepare.outputs.version }}-*
@@ -359,35 +861,130 @@ jobs:
           name: windows-setup.sha256
           path: release
           skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: unified-bundle-plan
+          path: .linger-runtime/publish-in/plan
+      - uses: actions/download-artifact@v8
+        if: needs.plan-bundles.outputs.build_web == 'true'
+        with:
+          name: unified-bundle-web
+          path: .linger-runtime/publish-in/web
+      - uses: actions/download-artifact@v8
+        if: needs.plan-bundles.outputs.build_backend == 'true'
+        with:
+          name: unified-bundle-backend
+          path: .linger-runtime/publish-in/backend
+      - uses: actions/download-artifact@v8
+        if: needs.plan-bundles.outputs.build_node_native_deps == 'true'
+        with:
+          name: unified-bundle-node-native-deps
+          path: .linger-runtime/publish-in/node-native-deps
       - name: Verify packages that passed smoke
         working-directory: release
         run: sha256sum -c macos-arm64.sha256 linux-x64.sha256 windows-setup.sha256 && rm macos-arm64.sha256 linux-x64.sha256 windows-setup.sha256
-      # The signed update manifest over every platform's package. Official
-      # simplexai-labs/linger releases require the key (prepare checks early);
-      # forks without the key still publish with a warning and no manifest.
-      - name: Sign the update manifest
+      # Sign both the legacy Schema 2 manifest.json and the unified Schema 3
+      # app-manifest.json (with embedded shell packages and 2+1 bundles).
+      # Official simplexai-labs/linger releases require the key (prepare checks
+      # early); forks without the key still publish with a warning.
+      - name: Sign update manifests and stage 2+1 bundles
         env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          MIN_SHELL_VERSION: ${{ needs.plan-bundles.outputs.min_shell_version }}
+          ROLLBACK_SAFE: ${{ needs.prepare.outputs.rollback_safe }}
+          ROLLOUT_PERCENT: ${{ needs.prepare.outputs.rollout_percent }}
+          URGENT: ${{ needs.prepare.outputs.urgent }}
+          HAS_PREV: ${{ needs.plan-bundles.outputs.has_prev_manifest }}
           DESKTOP_UPDATE_KEY_PEM: ${{ secrets.DESKTOP_UPDATE_KEY_PEM }}
           DESKTOP_REQUIRE_UPDATE_KEY: ${{ env.RELEASE_REPO == 'simplexai-labs/linger' }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
+          in_dir="$PWD/.linger-runtime/publish-in"
+          out_dir="$PWD/.linger-runtime/unified-release-out"
+          rm -rf "$out_dir"
+          mkdir -p "$out_dir"
+
+          key=""
           if [ -n "$DESKTOP_UPDATE_KEY_PEM" ]; then
-            key="$RUNNER_TEMP/update.pem"
+            key="$RUNNER_TEMP/v2-signing/update.pem"
+            mkdir -p "$(dirname "$key")"
             trap 'rm -f "$key"' EXIT
             printf '%s\n' "$DESKTOP_UPDATE_KEY_PEM" >"$key"
             export DESKTOP_UPDATE_KEY="$key"
           fi
-          scripts/ci/desktop-release.sh manifest release "${{ needs.prepare.outputs.version }}"
-      - name: Build structured bilingual changelog feed
-        run: node scripts/ci/changelog.mjs build --version "${{ needs.prepare.outputs.version }}" --out release/changelog.json
+
+          scripts/ci/desktop-release.sh manifest release "$VERSION"
+          node scripts/ci/changelog.mjs build --version "$VERSION" --out release/changelog.json
+
+          node scripts/ci/unified-release-plan.mjs collect-built \
+            --in "$in_dir" \
+            --out "$out_dir/built.json"
+
+          assemble_args=(
+            --mode assemble-manifest
+            --version "$VERSION"
+            --channel "$CHANNEL"
+            --plan "$in_dir/plan/plan.json"
+            --built "$out_dir/built.json"
+            --base-url "https://github.com/$RELEASE_REPO/releases/download/$TAG"
+            --url-layout flat
+            --release-notes-url "https://github.com/$RELEASE_REPO/releases/tag/$TAG"
+            --min-shell "$MIN_SHELL_VERSION"
+            --rollback-safe "$ROLLBACK_SAFE"
+            --rollout-percent "$ROLLOUT_PERCENT"
+            --out "$out_dir/manifest"
+          )
+          if [ "$URGENT" = "true" ]; then
+            assemble_args+=(--urgent true)
+          fi
+          if [ "$HAS_PREV" = "true" ] && [ -f "$in_dir/plan/prev-app-manifest.json" ]; then
+            assemble_args+=(--prev-manifest "$in_dir/plan/prev-app-manifest.json")
+          fi
+          if [ -f release/manifest.json ]; then
+            assemble_args+=(--shell-manifest release/manifest.json)
+          fi
+          if [ -n "$key" ]; then
+            assemble_args+=(--sign-key "$key")
+          fi
+
+          node apps/desktop/scripts/build-app-bundles.mjs "${assemble_args[@]}"
+
+          stage_args=(
+            stage-assets
+            --manifest-dir "$out_dir/manifest"
+            --release-dir release
+          )
+          if [ "$DESKTOP_REQUIRE_UPDATE_KEY" = "true" ]; then
+            stage_args+=(--require-signature)
+          fi
+          node scripts/ci/unified-release-plan.mjs "${stage_args[@]}"
+      - name: Remove temporary signing keys
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/v2-signing"
       - run: scripts/ci/desktop-release.sh checksums release "${{ needs.prepare.outputs.version }}"
       # GITHUB_TOKEN can write only this repository; a release in another one
       # takes LINGER_RELEASE_TOKEN, which prepare checked.
-      - name: Create or update the GitHub Release
+      - name: Create or update the unified GitHub Release
         env:
           GH_TOKEN: ${{ env.RELEASE_REPO == github.repository && github.token || secrets.LINGER_RELEASE_TOKEN }}
         run: >-
           scripts/ci/desktop-release.sh github-release release
           "${{ needs.prepare.outputs.tag }}" "${{ needs.prepare.outputs.version }}"
+      - name: Write unified release summary
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          MIN_SHELL_REASON: ${{ needs.plan-bundles.outputs.min_shell_reason }}
+        run: >-
+          node scripts/ci/unified-release-plan.mjs summary
+          --manifest-dir "$PWD/.linger-runtime/unified-release-out/manifest"
+          --tag "$TAG"
+          --repo "$RELEASE_REPO"
+          --min-shell-reason "$MIN_SHELL_REASON"
+          --publish true
+          --out "$GITHUB_STEP_SUMMARY"
