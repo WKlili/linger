@@ -40,9 +40,9 @@ export type LiveEvent =
   | { type: "speech_started"; itemId: string }
   | { type: "transcript_delta"; itemId: string; text: string }
   | { type: "transcript_completed"; itemId: string; text: string }
-  | { type: "audio_started"; update: boolean }
+  | { type: "audio_started"; update: boolean; autoregressiveTts?: boolean }
   | { type: "audio_delta"; pcm: Int16Array }
-  | { type: "audio_done" }
+  | { type: "audio_done"; incomplete?: boolean }
   | {
       type: "text_delta";
       text: string;

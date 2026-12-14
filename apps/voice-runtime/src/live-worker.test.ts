@@ -241,6 +241,7 @@ async function harness(
     tasksPollMs?: number;
     browserStepBudgetMs?: number;
     client?: "web" | "mobile";
+    cascaded?: boolean;
     openSession?: (setup: LiveSetup) => Promise<LiveSession>;
   } = {},
 ) {
@@ -272,6 +273,7 @@ async function harness(
       ],
       tools: [{ name: "start_task", description: "d", parameters: {} }],
       ...(options.client ? { client: options.client } : {}),
+      ...(options.cascaded ? { live_engine: "cascaded" as const } : {}),
     })),
     reportLiveReply: vi.fn(async (reply: { event_id: string }) => ({
       event_id: reply.event_id,
@@ -3326,6 +3328,169 @@ describe("LiveVoiceWorker background work", () => {
       );
     test.source().queued = 0;
     await vi.waitFor(() => expect(test.ofType("playout_done")).toHaveLength(1));
+    await test.shutdown();
+  });
+
+  it.each(["", "Wait"])(
+    "holds shared VAD onset until a cascaded transcript confirms or dismisses it (%s)",
+    async (text) => {
+      const test = await harness({ cascaded: true });
+      test.source().queueFrames = true;
+      await answeredTurn(test);
+      test.session().emit({ type: "audio_delta", pcm: pcm(4800) });
+      await vi.waitFor(() =>
+        expect(test.source().frames.length).toBeGreaterThan(2),
+      );
+      for (let i = 0; i < 8; i++) test.track.frame(1);
+      await vi.waitFor(() => expect(test.source().clears).toBeGreaterThan(0));
+      test.session().emit({ type: "speech_started", itemId: "possible-echo" });
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      expect(test.ofType("reply_interrupted")).toHaveLength(0);
+      const frames = test.source().frames.length;
+      test
+        .session()
+        .emit({ type: "transcript_completed", itemId: "possible-echo", text });
+      if (text) {
+        await vi.waitFor(() =>
+          expect(test.ofType("reply_interrupted")).toHaveLength(1),
+        );
+        expect(test.source().frames.length).toBe(frames);
+      } else {
+        await vi.waitFor(() =>
+          expect(test.source().frames.length).toBeGreaterThan(frames),
+        );
+        expect(test.ofType("reply_interrupted")).toHaveLength(0);
+      }
+      expect(test.session().cancel).not.toHaveBeenCalled();
+      test.source().queued = 0;
+      await test.shutdown();
+    },
+  );
+
+  it("settles a completely silent MOSS reply without publishing a successful reply", async () => {
+    const test = await harness({ cascaded: true });
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "silent", text: "Hi" },
+        { type: "response_started" },
+        { type: "audio_done", incomplete: true },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    expect(test.ofType("reply_done")).toHaveLength(0);
+    expect(test.ofType("playout_done")).toHaveLength(0);
+    expect(test.source().frames).toHaveLength(0);
+    await test.shutdown();
+  });
+
+  it("marks a capped reply interrupted without discarding playable frames", async () => {
+    const test = await harness({ cascaded: true });
+    test.source().queueFrames = true;
+    await answeredTurn(test);
+    test
+      .session()
+      .emit(
+        { type: "audio_done", incomplete: true },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() => expect(test.source().queued).toBe(40));
+    expect(test.ofType("reply_interrupted")).toHaveLength(0);
+    expect(test.client.reportLiveReply).not.toHaveBeenCalled();
+    test.source().queued = 0;
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    expect(test.ofType("reply_done")).toHaveLength(0);
+    expect(test.source().frames).toHaveLength(2);
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply).toHaveBeenCalledWith(
+        expect.objectContaining({ interrupted: true }),
+        expect.anything(),
+      ),
+    );
+    await test.shutdown();
+  });
+
+  it("separates late MOSS frames from bounded waits and backs off only on repeated gaps", async () => {
+    vi.useFakeTimers();
+    const test = await harness({ cascaded: true });
+    const sendMs = (ms: number) =>
+      test.session().emit({ type: "audio_delta", pcm: pcm(ms * 24) });
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "u1", text: "Hi" },
+        { type: "response_started" },
+        { type: "audio_started", update: false, autoregressiveTts: true },
+      );
+    sendMs(200);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.source().frames).toHaveLength(10);
+    await vi.advanceTimersByTimeAsync(230);
+    sendMs(200);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(test.source().frames).toHaveLength(10);
+    sendMs(120);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.source().frames).toHaveLength(26);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        underrunMs: 130,
+        arrivalLateMs: 30,
+        queuedWaitMs: 100,
+      }),
+      "Voice live reply playback underrun",
+    );
+    await vi.advanceTimersByTimeAsync(350);
+    sendMs(320);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(test.source().frames).toHaveLength(26);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(test.source().frames).toHaveLength(42);
+    await vi.advanceTimersByTimeAsync(2600);
+    sendMs(320);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.source().frames).toHaveLength(58);
+    await vi.advanceTimersByTimeAsync(350);
+    sendMs(20);
+    test
+      .session()
+      .emit(
+        { type: "audio_done" },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.source().frames).toHaveLength(59);
+    expect(test.ofType("playout_done")).toHaveLength(1);
+    await test.shutdown();
+  });
+
+  it("discards a pending MOSS refill on barge-in", async () => {
+    vi.useFakeTimers();
+    const test = await harness({ cascaded: true });
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "u1", text: "Hi" },
+        { type: "response_started" },
+        { type: "audio_started", update: false, autoregressiveTts: true },
+        { type: "audio_delta", pcm: pcm(4800) },
+      );
+    await vi.advanceTimersByTimeAsync(240);
+    test.session().emit({ type: "audio_delta", pcm: pcm(1920) });
+    for (let i = 0; i < 8; i++) test.track.frame(1);
+    await vi.advanceTimersByTimeAsync(10);
+    test.session().emit({ type: "speech_started", itemId: "u2" });
+    test
+      .session()
+      .emit({ type: "transcript_completed", itemId: "u2", text: "Stop" });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(test.ofType("reply_interrupted")).toHaveLength(1);
+    expect(test.session().cancel).not.toHaveBeenCalled();
+    expect(test.source().frames).toHaveLength(10);
     await test.shutdown();
   });
 

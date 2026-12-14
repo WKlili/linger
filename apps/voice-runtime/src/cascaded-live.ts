@@ -709,6 +709,7 @@ export class CascadedLiveSession implements LiveSession {
       chunker: this.#tts.createClauseChunker(),
       tts: this.#tts.createTurnState({
         turnId,
+        afterTool: Boolean(params.afterTool),
         basePlaybackOffsetMs,
         update: params.update,
         previousSpokenTail: params.previousSpokenTail,
@@ -804,6 +805,7 @@ export class CascadedLiveSession implements LiveSession {
           this.#events.push({
             type: "audio_started",
             update: params.update,
+            autoregressiveTts: state.tts.autoregressiveTts,
           });
         },
         onTextDelta: (text) => {
@@ -866,12 +868,16 @@ export class CascadedLiveSession implements LiveSession {
     state: ReplyTurnRunState,
     llmResult: ConsumeTurnLlmResult,
   ): void {
-    if (state.tts.audioStarted) {
+    if (state.tts.audioStarted || state.tts.incomplete) {
       state.active.audioStarted = false;
-      this.#events.push({ type: "audio_done" });
+      this.#events.push({
+        type: "audio_done",
+        ...(state.tts.incomplete ? { incomplete: true } : {}),
+      });
     }
 
-    const fullSpoken = state.tts.spokenTexts
+    const fullSpoken = state.tts.spokenLedger
+      .map((entry) => entry.text)
       .reduce((acc, part) => joinSpeechSegments(acc, part), "")
       .trim();
     let assistantHistoryEntry: ConversationMessage | undefined;

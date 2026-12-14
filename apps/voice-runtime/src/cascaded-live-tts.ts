@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { log } from "@livekit/agents";
 import {
   applyBoundaryCrossfade,
@@ -28,6 +29,7 @@ import {
   LongSilenceCapper,
   remainingInterSegmentPauseMs,
 } from "./tts-silence.js";
+import { VoiceFailure } from "./voice-failure.js";
 
 const REPLY_SAMPLE_RATE = DICTATION_TTS_TARGET_SAMPLE_RATE; // 24 kHz
 const REPLY_FRAME_SAMPLES = 480; // 20 ms at 24 kHz
@@ -38,7 +40,12 @@ const MOSS_POST_SPEECH_SILENCE_ABORT_SECONDS = 2.5;
 const MOSS_FIRST_CLAUSE_MIN_WEIGHT = 80;
 const MOSS_FIRST_CLAUSE_FORCE_WEIGHT = 210;
 const MOSS_LATER_CLAUSE_MIN_WEIGHT = 120;
-const MOSS_LATER_CLAUSE_MAX_WEIGHT = 400;
+// Keep merged text within a single 30 s synthesis window even at normal speed.
+const MOSS_LATER_CLAUSE_MAX_WEIGHT = 220;
+// A short opening sound must not disable silence recovery for a long prompt.
+const MOSS_MAX_QUIET_SAMPLES = REPLY_SAMPLE_RATE * 3.5;
+const MOSS_FIRST_CHUNK_MS = 12_000;
+const MOSS_STREAM_IDLE_MS = 4_000;
 const MOSS_CONTINUATION_INTER_CLAUSE_PAUSE_MS = 240;
 // Whole-chunk CPU TTS (Kokoro) pays ~600-700 ms fixed ONNX overhead per call
 // and runs best on full sentences (like Kokoro-FastAPI / LiveKit sentence
@@ -80,10 +87,10 @@ export interface PendingInterClausePause {
 export interface TtsTurnPlaybackState {
   readonly autoregressiveTts: boolean;
   readonly mergeLaterMaxWeight: number;
-  readonly ttsContextId: string | undefined;
+  ttsContextId: string | undefined;
+  incomplete: boolean;
   readonly update: boolean;
-  readonly previousSpokenTail?: string;
-  readonly spokenTexts: string[];
+  lastCaption?: string;
   readonly spokenLedger: SpokenClauseLedgerEntry[];
   playedCursorMs: number;
   previousTail: Int16Array;
@@ -293,8 +300,12 @@ interface ClausePlaybackState {
   readonly clauseAbort: AbortController;
   readonly framer: ClauseFrameEmitter;
   samples: number;
-  capped: boolean;
-  capReason: "duration" | "post_speech_silence" | undefined;
+  capReason:
+    | "duration"
+    | "post_speech_silence"
+    | "no_progress"
+    | "timeout"
+    | undefined;
   firstChunk: boolean;
 }
 
@@ -309,6 +320,8 @@ export class CascadedTtsPlayer {
   readonly #warmupAbort = new AbortController();
   #speed: number;
   #streamSupported: boolean;
+  #voice: string | undefined;
+  #contextId: string | undefined;
 
   constructor(
     sessionId: string,
@@ -318,6 +331,7 @@ export class CascadedTtsPlayer {
     this.#sessionId = sessionId;
     this.#connectionId = connectionId;
     this.#config = config;
+    this.#voice = config.voice;
     this.#speed = config.speed ?? 1.0;
     this.#streamSupported = Boolean(config.synthesizeStream);
   }
@@ -335,6 +349,7 @@ export class CascadedTtsPlayer {
   createTurnState(params: {
     readonly turnId: string;
     readonly basePlaybackOffsetMs: number;
+    readonly afterTool?: boolean;
     readonly update: boolean;
     readonly previousSpokenTail?: string;
     readonly spokenLedger: SpokenClauseLedgerEntry[];
@@ -347,21 +362,18 @@ export class CascadedTtsPlayer {
       : isWholeChunkSentenceTts(this.#config.modelId)
         ? WHOLE_CHUNK_LATER_CLAUSE_MAX_WEIGHT
         : 0;
-    // Share one continuation context across all clauses of the same MOSS turn
-    // so later sentences inherit Clause 0's acoustic state (timbre/pitch/energy).
-    const ttsContextId = autoregressiveTts
-      ? `${this.#sessionId}:${this.#connectionId}:${params.turnId}`.slice(
-          0,
-          128,
-        )
-      : undefined;
+    // A tool introduces a new generation round within the same audible reply.
+    if (autoregressiveTts && (!params.afterTool || !this.#contextId)) {
+      this.#contextId =
+        `${this.#sessionId}:${this.#connectionId}:${params.turnId}`.slice(-128);
+    }
     return {
       autoregressiveTts,
       mergeLaterMaxWeight,
-      ttsContextId,
+      ttsContextId: this.#contextId,
+      incomplete: false,
       update: params.update,
-      previousSpokenTail: params.previousSpokenTail,
-      spokenTexts: [],
+      lastCaption: params.previousSpokenTail || undefined,
       spokenLedger: params.spokenLedger,
       playedCursorMs: params.basePlaybackOffsetMs,
       previousTail: new Int16Array(0),
@@ -370,6 +382,12 @@ export class CascadedTtsPlayer {
       firstAudioAtMs: undefined,
       firstClauseSynthStartedAtMs: undefined,
     };
+  }
+
+  #resetContext(state: TtsTurnPlaybackState): void {
+    this.#contextId =
+      `${this.#sessionId}:${this.#connectionId}:${randomUUID()}`.slice(-128);
+    state.ttsContextId = this.#contextId;
   }
 
   startWarmup(isClosed: () => boolean): void {
@@ -382,7 +400,7 @@ export class CascadedTtsPlayer {
     const input = {
       text: "ok",
       modelId: this.#config.modelId,
-      voice: this.#config.voice,
+      voice: this.#voice,
       speed: this.#speed,
       useGpu: this.#config.useGpu,
       keepLoadedSeconds: this.#config.keepLoadedSeconds,
@@ -443,13 +461,14 @@ export class CascadedTtsPlayer {
         params.pendingClauses,
         params.turnState.mergeLaterMaxWeight,
       );
-      await this.#playClause(params, clause);
+      await this.#playClause(params, clause, false);
     }
   }
 
   async #playClause(
     params: ConsumeTurnTtsParams,
     clause: EmittedSpeechClause,
+    retry: boolean,
   ): Promise<void> {
     const { turnState } = params;
     if (turnState.pendingPause) {
@@ -491,52 +510,132 @@ export class CascadedTtsPlayer {
       clauseAbort,
       framer: new ClauseFrameEmitter(),
       samples: 0,
-      capped: false,
       capReason: undefined,
       firstChunk: true,
     };
 
+    const moss = turnState.autoregressiveTts;
+    const startedAt = performance.now();
+    let firstVoicedMs: number | undefined;
+    let lastChunkAt: number | undefined;
+    let maxChunkGapMs = 0;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const armDeadline = (ms: number) => {
+      clearTimeout(deadline);
+      deadline = setTimeout(() => {
+        clauseState.capReason = "timeout";
+        clauseAbort.abort();
+      }, ms);
+      deadline.unref();
+    };
+    if (moss) {
+      const warmStream =
+        this.#streamSupported && (turnState.audioStarted || retry);
+      armDeadline(warmStream ? MOSS_STREAM_IDLE_MS : MOSS_FIRST_CHUNK_MS);
+    }
     try {
       for await (const rawPcm of chunks) {
         if (params.signal.aborted || !params.isActive()) return;
+        if (clauseState.capReason) break;
+        const now = performance.now();
+        const first = lastChunkAt === undefined;
+        if (lastChunkAt !== undefined)
+          maxChunkGapMs = Math.max(maxChunkGapMs, now - lastChunkAt);
+        lastChunkAt = now;
+        const voicedBefore = capper.voicedSamples;
         this.#consumeRawPcmSlices(params, clauseState, capper, rawPcm);
-        if (clauseState.capped) break;
-      }
-      if (params.signal.aborted || !params.isActive()) return;
-      if (!clauseState.capped) {
-        this.#emitClauseAudioChunk(params, clauseState, capper.flush(), false);
-      }
-      clauseState.framer.flush(
-        () => !params.signal.aborted && params.isActive(),
-        params.onAudioDelta,
-      );
-      if (clauseState.capped) {
-        this.#logClauseCapped(clause, clauseState, capper);
-      }
-      if (clauseState.samples > 0) {
-        const clauseDurationMs =
-          (clauseState.samples * 1_000) / REPLY_SAMPLE_RATE;
-        turnState.spokenLedger.push({
-          text: clause.text,
-          startMs: clauseStartMs,
-          durationMs: clauseDurationMs,
-        });
-        turnState.playedCursorMs += clauseDurationMs;
-        turnState.pendingPause = {
-          pauseAfterMs: clause.pauseAfterMs,
-          emittedTrailingQuietSamples: capper.emittedTrailingQuietSamples,
-        };
+        if (capper.voicedSamples > 0)
+          firstVoicedMs ??= Math.round(now - startedAt);
+        if (clauseState.capReason) break;
+        // Slow trickles of silence must not keep a stalled decoder alive.
+        if (moss && first) armDeadline(MOSS_STREAM_IDLE_MS);
+        else if (capper.voicedSamples > voicedBefore) deadline?.refresh();
       }
     } catch (error) {
-      if (!params.signal.aborted && params.isActive()) {
+      if (
+        moss &&
+        error instanceof VoiceFailure &&
+        error.code === "local_tts_empty_audio" &&
+        !clauseState.samples
+      ) {
+        clauseState.capReason ??= "no_progress";
+      } else if (!clauseAbort.signal.aborted && params.isActive()) {
         params.onProviderError(
           error instanceof Error
             ? error.message.slice(0, 200)
             : "TTS synthesis failed",
         );
+        if (moss) {
+          turnState.incomplete = true;
+          this.#resetContext(turnState);
+        }
+        return;
       }
     } finally {
+      clearTimeout(deadline);
       detachAbort();
+    }
+    if (params.signal.aborted || !params.isActive()) return;
+    if (!clauseState.capReason && (!moss || capper.voicedSamples > 0)) {
+      this.#emitClauseAudioChunk(params, clauseState, capper.flush(), false);
+    }
+    // A final fraction of a silent frame can wake an already drained track
+    // several seconds after the last word. Count only frames we delivered.
+    const discardQuietTail =
+      moss &&
+      clauseState.capReason &&
+      capper.currentQuietSamples >= REPLY_FRAME_SAMPLES;
+    const droppedSamples = discardQuietTail
+      ? clauseState.samples % REPLY_FRAME_SAMPLES
+      : 0;
+    if (discardQuietTail) {
+      clauseState.samples -= droppedSamples;
+    } else {
+      clauseState.framer.flush(
+        () => !params.signal.aborted && params.isActive(),
+        params.onAudioDelta,
+      );
+    }
+    if (moss && !clauseState.samples) {
+      clauseState.capReason ??= "no_progress";
+    }
+    if (moss || clauseState.capReason) {
+      this.#logClause(clauseState, capper, {
+        synthMs: Math.round(performance.now() - startedAt),
+        firstVoicedMs,
+        maxChunkGapMs: Math.round(maxChunkGapMs),
+        retry,
+      });
+    }
+    if (moss && clauseState.capReason) {
+      // A stopped decoder cannot provide reliable continuation state.
+      this.#resetContext(turnState);
+      if (
+        !clauseState.samples &&
+        !retry &&
+        clauseState.capReason !== "timeout"
+      ) {
+        return this.#playClause(params, clause, true);
+      }
+      turnState.incomplete = true;
+    }
+    if (clauseState.samples > 0) {
+      const durationMs = (clauseState.samples * 1_000) / REPLY_SAMPLE_RATE;
+      if (!moss || !clauseState.capReason) {
+        turnState.spokenLedger.push({
+          text: clause.text,
+          startMs: clauseStartMs,
+          durationMs,
+        });
+      }
+      turnState.playedCursorMs += durationMs;
+      turnState.pendingPause = {
+        pauseAfterMs: clause.pauseAfterMs,
+        emittedTrailingQuietSamples: Math.max(
+          0,
+          capper.emittedTrailingQuietSamples - droppedSamples,
+        ),
+      };
     }
   }
 
@@ -566,6 +665,20 @@ export class CascadedTtsPlayer {
           clauseState.caps.postSpeechSilenceAbortSamples;
       const hitDurationCap =
         capper.rawSamples >= clauseState.caps.maxRawSamples;
+      if (params.turnState.autoregressiveTts) {
+        if (
+          (!hitSilenceAbort &&
+            capper.currentQuietSamples >= MOSS_MAX_QUIET_SAMPLES) ||
+          (!capper.voicedSamples && hitDurationCap)
+        ) {
+          clauseState.capReason = "no_progress";
+          clauseState.clauseAbort.abort();
+          break;
+        }
+        // A silent prefix is not a first word. Only release captions and
+        // playout once the stream actually crosses the quiet floor.
+        if (!capper.voicedSamples) continue;
+      }
       if (
         this.#emitClauseAudioChunk(
           params,
@@ -577,13 +690,11 @@ export class CascadedTtsPlayer {
         break;
       }
       if (hitSilenceAbort) {
-        clauseState.capped = true;
         clauseState.capReason = "post_speech_silence";
         clauseState.clauseAbort.abort();
         break;
       }
       if (hitDurationCap) {
-        clauseState.capped = true;
         clauseState.capReason = "duration";
         clauseState.clauseAbort.abort();
         break;
@@ -599,16 +710,15 @@ export class CascadedTtsPlayer {
   ): boolean {
     if (
       capped.length === 0 ||
-      clauseState.capped ||
+      clauseState.capReason ||
       params.signal.aborted ||
       !params.isActive()
     ) {
-      return clauseState.capped;
+      return clauseState.capReason !== undefined;
     }
     const { turnState } = params;
     const remaining = clauseState.caps.maxRawSamples - clauseState.samples;
     if (remaining <= 0) {
-      clauseState.capped = true;
       clauseState.capReason ??= "duration";
       clauseState.clauseAbort.abort();
       return true;
@@ -617,7 +727,6 @@ export class CascadedTtsPlayer {
     if (capped.length >= remaining || forceFadeAndCut) {
       const take = Math.min(capped.length, remaining);
       bounded = applyTailFadeOut(capped.subarray(0, take));
-      clauseState.capped = true;
       clauseState.capReason ??= "duration";
       clauseState.clauseAbort.abort();
     }
@@ -653,15 +762,13 @@ export class CascadedTtsPlayer {
     clauseState.samples += smoothed.length;
     const tailLen = Math.min(CROSSFADE_TAIL_SAMPLES, smoothed.length);
     turnState.previousTail = smoothed.slice(smoothed.length - tailLen);
-    return clauseState.capped;
+    return clauseState.capReason !== undefined;
   }
 
   #emitClauseTextDelta(params: ConsumeTurnTtsParams, clauseText: string): void {
     const { turnState } = params;
-    const prevSpoken =
-      turnState.spokenTexts.at(-1) ??
-      (turnState.previousSpokenTail ? turnState.previousSpokenTail : undefined);
-    turnState.spokenTexts.push(clauseText);
+    const prevSpoken = turnState.lastCaption;
+    turnState.lastCaption = clauseText;
     const needsSpace =
       prevSpoken !== undefined &&
       !isUnspacedScriptCodePoint(lastCodePoint(prevSpoken)) &&
@@ -669,19 +776,28 @@ export class CascadedTtsPlayer {
     params.onTextDelta(needsSpace ? ` ${clauseText}` : clauseText);
   }
 
-  #logClauseCapped(
-    clause: EmittedSpeechClause,
+  #logClause(
     clauseState: ClausePlaybackState,
     capper: LongSilenceCapper,
+    timing: {
+      synthMs: number;
+      firstVoicedMs?: number;
+      maxChunkGapMs: number;
+      retry: boolean;
+    },
   ): void {
     safeLogInfo(
       {
         voiceSessionId: this.#sessionId,
         modelId: this.#config.modelId,
-        clauseIndex: clause.index,
-        capReason: clauseState.capReason ?? "duration",
+        clauseIndex: clauseState.clause.index,
+        capReason: clauseState.capReason,
+        ...timing,
         rawDurationMs: Math.round(
           (capper.rawSamples * 1_000) / REPLY_SAMPLE_RATE,
+        ),
+        silenceTrimmedMs: Math.round(
+          (capper.trimmedSamples * 1_000) / REPLY_SAMPLE_RATE,
         ),
         voicedDurationMs: Math.round(
           (capper.voicedSamples * 1_000) / REPLY_SAMPLE_RATE,
@@ -690,7 +806,9 @@ export class CascadedTtsPlayer {
           (clauseState.samples * 1_000) / REPLY_SAMPLE_RATE,
         ),
       },
-      "Voice cascaded live TTS clause capped",
+      clauseState.capReason
+        ? "Voice cascaded live TTS clause capped"
+        : "Voice cascaded live TTS clause metrics",
     );
   }
 
@@ -743,6 +861,14 @@ export class CascadedTtsPlayer {
     turnState.previousTail = new Int16Array(CROSSFADE_TAIL_SAMPLES);
   }
 
+  #checkVoice(voice?: string): void {
+    if (!voice || !isFrameStreamingAutoregressiveTts(this.#config.modelId))
+      return;
+    this.#voice ??= voice;
+    if (this.#voice !== voice)
+      throw new Error("MOSS returned a different voice");
+  }
+
   async *#streamClausePcm(
     text: string,
     signal: AbortSignal,
@@ -751,7 +877,7 @@ export class CascadedTtsPlayer {
     const input = {
       text,
       modelId: this.#config.modelId,
-      voice: this.#config.voice,
+      voice: this.#voice,
       speed: this.#speed,
       useGpu: this.#config.useGpu,
       keepLoadedSeconds: this.#config.keepLoadedSeconds,
@@ -770,6 +896,7 @@ export class CascadedTtsPlayer {
         for await (const chunk of streamFn(input)) {
           if (signal.aborted) return;
           if (chunk.pcm.length === 0) continue;
+          this.#checkVoice(chunk.voice);
           if (chunk.sampleRate === REPLY_SAMPLE_RATE) {
             yield chunk.pcm;
           } else {
@@ -801,6 +928,7 @@ export class CascadedTtsPlayer {
     const result: LocalTTSSynthesizeOutput =
       await this.#config.synthesize(input);
     if (!signal.aborted && result.pcm.length > 0) {
+      this.#checkVoice(result.voice);
       yield resamplePcm16(result.pcm, result.sampleRate, REPLY_SAMPLE_RATE);
     }
   }

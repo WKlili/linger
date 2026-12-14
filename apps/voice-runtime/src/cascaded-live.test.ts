@@ -919,6 +919,46 @@ describe("CascadedLiveSession", () => {
     await session.close();
   });
 
+  it("ends an all-silent MOSS turn as incomplete without announcing speech", async () => {
+    const asr = createFakeAsr();
+    const session = await CascadedLiveSession.open({
+      voiceSessionId: "vs_moss_quiet",
+      asr: asr.provider,
+      vad: createScriptedVad([]),
+      eotDetector: { predict: async () => 0.9 },
+      setup: {
+        instructions: "Speak.",
+        tools: [],
+        history: [],
+        tenantId: "tenant_1",
+      },
+      llmStream: async function* () {
+        yield { type: "delta", text: "Good morning." };
+        yield { type: "done", effort: "none" };
+      },
+      tts: {
+        modelId: "moss-tts-nano-100m",
+        synthesize: async () => ({
+          pcm: new Int16Array(24000),
+          sampleRate: 24000,
+        }),
+      },
+    });
+    const iter = session.events()[Symbol.asyncIterator]();
+    session.respond();
+    const events = await collectUntil(
+      iter,
+      (ev) => ev.type === "response_finished",
+    );
+    expect(events).toContainEqual({ type: "audio_done", incomplete: true });
+    expect(
+      events.some(
+        (ev) => ev.type === "audio_started" || ev.type === "text_delta",
+      ),
+    ).toBe(false);
+    await session.close();
+  });
+
   it("aborts MOSS post-speech silence runaways before phantom speech plays and advances to the next clause", async () => {
     const asr = createFakeAsr();
     const vad = createScriptedVad([]);
@@ -2071,6 +2111,7 @@ describe("CascadedLiveSession", () => {
     let releaseIntroTts!: () => void;
     let llmCallIndex = 0;
     const seenInputs: string[] = [];
+    const contexts: Array<string | undefined> = [];
 
     const session = await CascadedLiveSession.open({
       voiceSessionId: "vs_parallel_tools",
@@ -2117,7 +2158,9 @@ describe("CascadedLiveSession", () => {
         yield { type: "done", effort: "none" };
       },
       tts: {
-        synthesize: async ({ text }) => {
+        modelId: "moss-tts-nano-100m",
+        synthesize: async ({ text, contextId }) => {
+          contexts.push(contextId);
           if (text.includes("check the draft")) {
             await new Promise<void>((resolve) => {
               releaseIntroTts = resolve;
@@ -2173,6 +2216,8 @@ describe("CascadedLiveSession", () => {
     expect(seenInputs[1]).toContain("[tool_result call_id=call_parallel_1]");
     expect(seenInputs[1]).toContain("## Current Response");
 
+    expect(contexts[0]).toBeTruthy();
+    expect(contexts).toEqual([contexts[0], contexts[0]]);
     await session.close();
   });
 

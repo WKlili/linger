@@ -31,6 +31,7 @@ export interface LocalTTSSynthesizeOutput {
   readonly sampleRate: number;
   readonly durationSeconds?: number;
   readonly model?: string;
+  readonly voice?: string;
 }
 
 export type LocalTTSSynthesizeFn = (
@@ -548,6 +549,7 @@ export function createLocalTtsStreamer(
       targetSampleRate,
     );
     const model = response.headers.get("x-tts-model") ?? undefined;
+    const voice = response.headers.get("x-tts-voice") ?? undefined;
     const resampler = new StreamingPcm16Resampler(
       sourceSampleRate,
       targetSampleRate,
@@ -571,6 +573,7 @@ export function createLocalTtsStreamer(
             pcm,
             sampleRate: targetSampleRate,
             ...(model ? { model } : {}),
+            ...(voice ? { voice } : {}),
           };
         }
       }
@@ -581,6 +584,7 @@ export function createLocalTtsStreamer(
           pcm: tail,
           sampleRate: targetSampleRate,
           ...(model ? { model } : {}),
+          ...(voice ? { voice } : {}),
         };
       }
       if (yieldedSamples === 0) {
@@ -674,6 +678,7 @@ export function createLocalTtsSynthesizer(
     let body: {
       audio_wav_base64?: unknown;
       duration_seconds?: unknown;
+      voice?: unknown;
       model?: unknown;
     };
     try {
@@ -709,6 +714,7 @@ export function createLocalTtsSynthesizer(
       ...(typeof body.duration_seconds === "number"
         ? { durationSeconds: body.duration_seconds }
         : {}),
+      ...(typeof body.voice === "string" ? { voice: body.voice } : {}),
       ...(typeof body.model === "string" ? { model: body.model } : {}),
     };
   };

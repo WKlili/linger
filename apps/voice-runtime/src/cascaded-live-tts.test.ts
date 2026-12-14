@@ -1,0 +1,266 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CascadedTtsPlayer } from "./cascaded-live-tts.js";
+import type { LocalTTSSynthesizeStreamFn } from "./local-tts.js";
+import { VoiceFailure } from "./voice-failure.js";
+
+const text = "a".repeat(119);
+function setup(synthesizeStream: LocalTTSSynthesizeStreamFn) {
+  const player = new CascadedTtsPlayer("session", "connection", {
+    modelId: "moss-tts-nano-100m",
+    synthesizeStream,
+    synthesize: vi.fn(),
+  });
+  const turnState = player.createTurnState({
+    turnId: "turn_1",
+    update: false,
+    basePlaybackOffsetMs: 0,
+    spokenLedger: [],
+  });
+  const signal = new AbortController();
+  const params = {
+    turnState,
+    signal: signal.signal,
+    pendingClauses: [{ index: 0, text, pauseAfterMs: 0 }],
+    isLlmFinished: () => true,
+    isActive: () => true,
+    waitForClause: async () => {},
+    onAudioStarted: vi.fn(),
+    onTextDelta: vi.fn(),
+    onAudioDelta: vi.fn(),
+    onProviderError: vi.fn(),
+  };
+  return {
+    player,
+    turnState,
+    params,
+    signal,
+    run: () => player.consumeClauses(params),
+  };
+}
+
+function chunk(ms: number, amplitude = 0) {
+  return { pcm: new Int16Array(ms * 24).fill(amplitude), sampleRate: 24000 };
+}
+
+afterEach(() => vi.useRealTimers());
+
+describe("MOSS playout", () => {
+  it.each([2150, 2850, 2860])(
+    "bounds quiet after %i ms and continues without replay",
+    async (ms) => {
+      let quiet = 0;
+      const requests: string[] = [];
+      const t = setup(async function* (input) {
+        requests.push(input.text);
+        if (requests.length === 1) {
+          yield chunk(ms, 2000);
+          while (!input.signal.aborted && quiet < 17000) {
+            quiet += 80;
+            yield chunk(80);
+          }
+        } else yield chunk(240, 3000);
+      });
+      t.params.pendingClauses.push({
+        index: 1,
+        text: "Next.",
+        pauseAfterMs: 0,
+      });
+      await t.run();
+      expect(quiet).toBe(ms < 2856 ? 3520 : 2560);
+      expect(requests).toEqual([text, "Next."]);
+      expect(t.params.onAudioStarted).toHaveBeenCalledOnce();
+      expect(t.params.onTextDelta).toHaveBeenCalledTimes(2);
+      expect(t.turnState.spokenLedger.map((entry) => entry.text)).toEqual([
+        "Next.",
+      ]);
+      expect(t.turnState.incomplete).toBe(true);
+      expect(t.params.onProviderError).not.toHaveBeenCalled();
+    },
+  );
+
+  it("preserves resumed speech just below the continuous silence limit", async () => {
+    const t = setup(async function* () {
+      yield chunk(310, 2000);
+      yield chunk(1590);
+      yield chunk(670, 2000);
+      yield chunk(3440);
+      yield chunk(1200, 3500);
+    });
+    await t.run();
+    expect(t.params.onAudioDelta.mock.calls.at(-1)?.[0].at(-1)).toBe(3500);
+    expect(t.turnState.incomplete).toBe(false);
+    expect(t.turnState.spokenLedger).toHaveLength(1);
+  });
+
+  it("does not wake playback with a partial frame of trimmed silence", async () => {
+    const t = setup(async function* () {
+      yield chunk(2160, 2000);
+      yield chunk(6000);
+    });
+    await t.run();
+    expect(
+      t.params.onAudioDelta.mock.calls.every(([pcm]) => pcm.length === 480),
+    ).toBe(true);
+    expect(t.turnState.playedCursorMs).toBe(
+      t.params.onAudioDelta.mock.calls.length * 20,
+    );
+    expect(t.turnState.playedCursorMs).toBe(2740);
+  });
+
+  it("does not retry or advance after barge-in while waiting for speech", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const t = setup(async function* ({ signal }) {
+      calls++;
+      yield chunk(100);
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+    });
+    t.params.pendingClauses.push({ index: 1, text: "Next.", pauseAfterMs: 0 });
+    const done = t.run();
+    await vi.advanceTimersByTimeAsync(50);
+    t.signal.abort();
+    await done;
+    expect(calls).toBe(1);
+    expect(t.params.onTextDelta).not.toHaveBeenCalled();
+    expect(t.params.onProviderError).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not publish a silent stream as speech, even after a bounded retry", async () => {
+    let calls = 0;
+    const t = setup(async function* () {
+      calls++;
+      yield chunk(5000);
+    });
+    await t.run();
+    expect(calls).toBe(2);
+    expect(t.params.onTextDelta).not.toHaveBeenCalled();
+    expect(t.params.onAudioStarted).not.toHaveBeenCalled();
+    expect(t.params.onAudioDelta).not.toHaveBeenCalled();
+    expect(t.turnState.spokenLedger).toEqual([]);
+    expect(t.turnState.incomplete).toBe(true);
+  });
+
+  it("recovers a relay empty-audio error before any samples arrive", async () => {
+    let calls = 0;
+    const t = setup(async function* () {
+      if (++calls === 1)
+        throw new VoiceFailure("local_tts_empty_audio", "Empty");
+      yield chunk(240, 2000);
+    });
+    await t.run();
+    expect(calls).toBe(2);
+    expect(t.params.onProviderError).not.toHaveBeenCalled();
+    expect(t.turnState.spokenLedger).toHaveLength(1);
+    expect(t.turnState.incomplete).toBe(false);
+  });
+
+  it("retries an unheard clause once, without duplicating text or retaining a stalled decoder", async () => {
+    const ids: Array<string | undefined> = [];
+    const t = setup(async function* ({ contextId }) {
+      ids.push(contextId);
+      yield ids.length === 1 ? chunk(4100) : chunk(300, 2000);
+    });
+    await t.run();
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBeTruthy();
+    expect(ids[1]).not.toBe(ids[0]);
+    expect(t.params.onTextDelta).toHaveBeenCalledOnce();
+    expect(t.turnState.spokenLedger).toHaveLength(1);
+    expect(t.turnState.incomplete).toBe(false);
+  });
+
+  it("does not reset the stall deadline on occasional silent samples", async () => {
+    vi.useFakeTimers();
+    const t = setup(async function* ({ signal }) {
+      yield chunk(180, 2000);
+      for (let i = 0; i < 10 && !signal.aborted; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        yield chunk(20);
+      }
+    });
+    const done = t.run();
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(t.turnState.incomplete).toBe(true);
+    await done;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("allows a cold start but releases a stalled first request without retry", async () => {
+    vi.useFakeTimers();
+    let attempts = 0;
+    const t = setup(async function* ({ signal }) {
+      attempts++;
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      if (!signal.aborted) yield chunk(80, 1800);
+    });
+    const done = t.run();
+    await vi.advanceTimersByTimeAsync(11999);
+    expect(t.turnState.incomplete).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(t.turnState.incomplete).toBe(true);
+    expect(attempts).toBe(1);
+    expect(t.params.onAudioDelta).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("refreshes the deadline on new speech but not silence", async () => {
+    vi.useFakeTimers();
+    const t = setup(async function* ({ signal }) {
+      yield chunk(240, 2000);
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      yield chunk(240, 2000);
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      yield chunk(80);
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+    });
+    const done = t.run();
+    await vi.advanceTimersByTimeAsync(6999);
+    expect(t.turnState.incomplete).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(t.turnState.incomplete).toBe(true);
+    expect(t.turnState.spokenLedger).toHaveLength(0);
+  });
+
+  it("bounds a stream that stops delivering samples and leaves no running timer", async () => {
+    vi.useFakeTimers();
+    const t = setup(async function* ({ signal }) {
+      yield chunk(240, 2000);
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+    });
+    const done = t.run();
+    await vi.advanceTimersByTimeAsync(4100);
+    await done;
+    expect(t.turnState.incomplete).toBe(true);
+    expect(t.turnState.spokenLedger).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("pins the resolved voice across clauses and rejects a different speaker before playout", async () => {
+    const voices: Array<string | undefined> = [];
+    const t = setup(async function* ({ voice }) {
+      voices.push(voice);
+      yield {
+        ...chunk(200, 1800),
+        voice: voices.length === 1 ? "Ava" : "Adam",
+      };
+    });
+    t.params.pendingClauses.push({ index: 1, text: "Next.", pauseAfterMs: 0 });
+    await t.run();
+    expect(voices).toEqual([undefined, "Ava"]);
+    expect(t.params.onTextDelta).toHaveBeenCalledOnce();
+    expect(t.params.onProviderError).toHaveBeenCalledOnce();
+    expect(t.turnState.incomplete).toBe(true);
+  });
+});

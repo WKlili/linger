@@ -222,6 +222,7 @@ describe("local-tts WAV decoding, resampling, and relay client", () => {
             sample_rate: 48_000,
             duration_seconds: 0.02,
             model: "moss-tts-nano-100m",
+            voice: "Ava",
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         ),
@@ -254,6 +255,7 @@ describe("local-tts WAV decoding, resampling, and relay client", () => {
       "Bearer secret-token",
     );
     expect(result.sampleRate).toBe(24_000);
+    expect(result.voice).toBe("Ava");
     expect(result.pcm.length).toBe(480);
   });
 
@@ -326,6 +328,7 @@ describe("local-tts WAV decoding, resampling, and relay client", () => {
             "content-type": "audio/pcm",
             "x-audio-sample-rate": "48000",
             "x-tts-model": "moss-tts-nano-100m",
+            "x-tts-voice": "Ava",
           },
         },
       );
@@ -349,6 +352,7 @@ describe("local-tts WAV decoding, resampling, and relay client", () => {
     })) {
       expect(part.sampleRate).toBe(24_000);
       expect(part.model).toBe("moss-tts-nano-100m");
+      expect(part.voice).toBe("Ava");
       chunks.push(part.pcm);
     }
     const totalSamples = chunks.reduce((sum, c) => sum + c.length, 0);
