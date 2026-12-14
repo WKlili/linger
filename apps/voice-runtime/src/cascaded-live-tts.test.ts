@@ -78,6 +78,84 @@ describe("MOSS playout", () => {
     },
   );
 
+  it("plays a second sentence after a generated pause without replaying its opening", async () => {
+    const original = "Window closed. The music continues.";
+    const spoken: string[] = [];
+    const t = setup(async function* (input) {
+      spoken.push(input.text);
+      yield chunk(2200, 2000);
+      yield chunk(4650);
+      yield chunk(1650, 3500);
+    });
+    t.params.pendingClauses[0]!.text = original;
+    await t.run();
+    expect(spoken).toEqual(["Window closed, The music continues."]);
+    expect(t.params.onAudioDelta.mock.calls.at(-1)?.[0].at(-1)).toBe(3500);
+    expect(t.turnState.playedCursorMs).toBeLessThan(4600);
+    expect(t.turnState.incomplete).toBe(false);
+    expect(t.turnState.spokenLedger.map((entry) => entry.text)).toEqual([
+      original,
+    ]);
+    expect(t.params.onTextDelta).toHaveBeenCalledExactlyOnceWith(original);
+  });
+
+  it("keeps a bounded stop for endless quiet in a packed request", async () => {
+    let quiet = 0;
+    const t = setup(async function* ({ signal }) {
+      yield chunk(2000, 2000);
+      while (!signal.aborted && quiet < 12000) {
+        quiet += 80;
+        yield chunk(80);
+      }
+    });
+    t.params.pendingClauses[0]!.text = "Part one. Part two.";
+    await t.run();
+    expect(quiet).toBe(6000);
+    expect(t.turnState.incomplete).toBe(true);
+    expect(t.turnState.spokenLedger).toEqual([]);
+  });
+
+  it("keeps one voice generation for already queued sentences within the MOSS budget", async () => {
+    const spoken: string[] = [];
+    const t = setup(async function* (input) {
+      spoken.push(input.text);
+      yield chunk(230, 2000);
+    });
+    const chunker = t.player.createClauseChunker();
+    const opener = "a".repeat(82) + " 3.14. More? Yes... Later.";
+    const tail = "z".repeat(140) + ".";
+    t.params.pendingClauses = chunker.push(opener + " " + tail);
+    await t.run();
+    expect(spoken).toEqual([opener.replace("14.", "14,"), tail]);
+    expect(t.params.onTextDelta.mock.calls[0]?.[0]).toBe(opener);
+    expect(chunker.flush()).toEqual([]);
+  });
+
+  it("returns complete sentences immediately and leaves an unfinished tail in the chunker", () => {
+    const { player } = setup(vi.fn());
+    const chunker = player.createClauseChunker();
+    const first = "x".repeat(85) + ".";
+    const second = " Another.";
+    expect(
+      chunker.push(first + second + " Not yet").map((c) => c.text),
+    ).toEqual([first + second]);
+    expect(chunker.flush().map((c) => c.text)).toEqual(["Not yet"]);
+  });
+
+  it("keeps a silent prefix on the shorter limit even for multiple sentences", async () => {
+    let requests = 0;
+    const t = setup(async function* ({ signal }) {
+      requests++;
+      yield chunk(3800);
+      if (!signal.aborted) yield chunk(300, 2500);
+    });
+    t.params.pendingClauses[0]!.text = "A quiet start. A second thought.";
+    await t.run();
+    expect(requests).toBe(2);
+    expect(t.params.onAudioStarted).not.toHaveBeenCalled();
+    expect(t.turnState.incomplete).toBe(true);
+  });
+
   it("preserves resumed speech just below the continuous silence limit", async () => {
     const t = setup(async function* () {
       yield chunk(310, 2000);

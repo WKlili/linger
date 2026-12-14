@@ -48,6 +48,8 @@ export interface IncrementalTtsChunkerOptions {
   readonly firstClauseForceWeight?: number;
   readonly laterClauseMinWeight?: number;
   readonly laterClauseMaxWeight?: number;
+  /** Use the last complete sentence that already fits, without waiting for a new delta. */
+  readonly packBufferedSentences?: boolean;
   /**
    * When false, the opening clause waits for a terminal sentence boundary
    * rather than splitting on commas/semicolons unless `firstClauseForceWeight`
@@ -79,6 +81,7 @@ export class IncrementalTtsChunker {
   readonly #firstForceWeight: number;
   readonly #laterMinWeight: number;
   readonly #laterMaxWeight: number;
+  readonly #packBufferedSentences: boolean;
   readonly #splitFirstClauseOnComma: boolean;
   readonly #firstCommaMinWeight: number;
   #rawCarry = "";
@@ -96,6 +99,7 @@ export class IncrementalTtsChunker {
       options.laterClauseMinWeight ?? LATER_CLAUSE_MIN_WEIGHT;
     this.#laterMaxWeight =
       options.laterClauseMaxWeight ?? LATER_CLAUSE_MAX_WEIGHT;
+    this.#packBufferedSentences = options.packBufferedSentences ?? false;
     this.#splitFirstClauseOnComma = options.splitFirstClauseOnComma ?? true;
     this.#firstCommaMinWeight = Math.max(
       this.#firstMinWeight,
@@ -197,6 +201,7 @@ export class IncrementalTtsChunker {
     if (final) return buffer.length;
 
     let weight = 0;
+    let lastReadySentence = -1;
     let lastClauseIdx = -1;
     let lastSpaceIdx = -1;
     let lastUnspacedIdx = -1;
@@ -246,7 +251,10 @@ export class IncrementalTtsChunker {
           }
         }
         if (weight >= minWeight) {
-          return endIdx;
+          if (!this.#packBufferedSentences) return endIdx;
+          if (weight > forceWeight && lastReadySentence > 0)
+            return lastReadySentence;
+          lastReadySentence = endIdx;
         }
         i = endIdx;
         continue;
@@ -266,6 +274,7 @@ export class IncrementalTtsChunker {
       }
 
       if (weight >= forceWeight) {
+        if (lastReadySentence > 0) return lastReadySentence;
         if (lastClauseIdx > 0) return lastClauseIdx;
         if (lastSpaceIdx > 0) return lastSpaceIdx;
         if (lastUnspacedIdx > 0) return lastUnspacedIdx;
@@ -273,7 +282,7 @@ export class IncrementalTtsChunker {
       }
       i = nextIdx;
     }
-    return -1;
+    return lastReadySentence;
   }
 }
 

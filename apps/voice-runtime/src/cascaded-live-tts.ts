@@ -44,6 +44,13 @@ const MOSS_LATER_CLAUSE_MIN_WEIGHT = 120;
 const MOSS_LATER_CLAUSE_MAX_WEIGHT = 220;
 // A short opening sound must not disable silence recovery for a long prompt.
 const MOSS_MAX_QUIET_SAMPLES = REPLY_SAMPLE_RATE * 3.5;
+// A sentence boundary can produce several seconds of PCM in much less wall
+// time. The stream deadline still bounds the wait for the next spoken frame.
+const MOSS_PACKED_QUIET_SAMPLES = REPLY_SAMPLE_RATE * 6;
+const MOSS_MAX_RAW_SAMPLES = REPLY_SAMPLE_RATE * 30;
+const sentenceBoundaries = new Intl.Segmenter("und", {
+  granularity: "sentence",
+});
 const MOSS_FIRST_CHUNK_MS = 12_000;
 const MOSS_STREAM_IDLE_MS = 4_000;
 const MOSS_CONTINUATION_INTER_CLAUSE_PAUSE_MS = 240;
@@ -145,6 +152,23 @@ export function prepareTtsClauseText(
     .replace(/\u3002{2,}/gu, "\u3002");
 }
 
+function prepareSpeechPrompt(text: string, moss: boolean) {
+  if (!moss) return { prompt: text, packed: false };
+  const sentences = Array.from(
+    sentenceBoundaries.segment(text),
+    ({ segment }) => segment,
+  );
+  // A full stop inside a MOSS request can start a long silence or a new
+  // delivery. Preserve questions, decimals, ellipses and the final stop.
+  for (let i = 0; i < sentences.length - 1; i++) {
+    sentences[i] = sentences[i]!.replace(
+      /(?<=[\p{L}\p{N}])[.\u3002\uff0e](?=\s*$)/u,
+      (stop) => (stop === "." ? "," : "\uff0c"),
+    );
+  }
+  return { prompt: sentences.join(""), packed: sentences.length > 1 };
+}
+
 export function maxClauseAudioCaps(
   text: string,
   speed: number,
@@ -200,6 +224,7 @@ export function createCascadedClauseChunker(
       laterClauseMinWeight: MOSS_LATER_CLAUSE_MIN_WEIGHT,
       laterClauseMaxWeight: MOSS_LATER_CLAUSE_MAX_WEIGHT,
       splitFirstClauseOnComma: false,
+      packBufferedSentences: true,
     });
   }
   if (isWholeChunkSentenceTts(modelId)) {
@@ -229,7 +254,7 @@ export function mergeAdjacentClauses(
   maxWeight: number,
 ): EmittedSpeechClause {
   if (maxWeight <= 0 || first.index === 0) return first;
-  // Merge adjacent already-buffered later clauses up to the engine's sentence
+  // Merge adjacent already-buffered clauses up to the engine's sentence
   // budget so MOSS preserves continuous prosody and Kokoro avoids extra fixed
   // ONNX call overhead and choppy mid-reply underruns.
   let mergedText = first.text;
@@ -297,6 +322,7 @@ class ClauseFrameEmitter {
 interface ClausePlaybackState {
   readonly clause: EmittedSpeechClause;
   readonly caps: ClauseAudioCaps;
+  readonly packed: boolean;
   readonly clauseAbort: AbortController;
   readonly framer: ClauseFrameEmitter;
   samples: number;
@@ -496,8 +522,12 @@ export class CascadedTtsPlayer {
       clause.text,
       turnState.autoregressiveTts,
     );
-    const chunks = this.#streamClausePcm(
+    const { prompt, packed } = prepareSpeechPrompt(
       ttsText,
+      turnState.autoregressiveTts,
+    );
+    const chunks = this.#streamClausePcm(
+      prompt,
       clauseAbort.signal,
       turnState.ttsContextId,
     );
@@ -507,6 +537,7 @@ export class CascadedTtsPlayer {
     const clauseState: ClausePlaybackState = {
       clause,
       caps: maxClauseAudioCaps(clause.text, this.#speed),
+      packed,
       clauseAbort,
       framer: new ClauseFrameEmitter(),
       samples: 0,
@@ -657,18 +688,28 @@ export class CascadedTtsPlayer {
         Math.min(rawPcm.length, offset + SILENCE_INSPECT_SLICE_SAMPLES),
       );
       const capped = capper.push(slice);
+      const inPackedSpeech = clauseState.packed && capper.voicedSamples > 0;
       const hitSilenceAbort =
         params.turnState.autoregressiveTts &&
+        !inPackedSpeech &&
         capper.voicedSamples >=
           clauseState.caps.minVoicedBeforeSilenceAbortSamples &&
         capper.currentQuietSamples >=
           clauseState.caps.postSpeechSilenceAbortSamples;
-      const hitDurationCap =
-        capper.rawSamples >= clauseState.caps.maxRawSamples;
+      // Trimmed pauses do not consume the remaining speech budget. Still bound
+      // the total input even if the decoder alternates quiet and short noises.
+      const hitDurationCap = inPackedSpeech
+        ? capper.rawSamples >= MOSS_MAX_RAW_SAMPLES ||
+          capper.rawSamples - capper.trimmedSamples >=
+            clauseState.caps.maxRawSamples
+        : capper.rawSamples >= clauseState.caps.maxRawSamples;
       if (params.turnState.autoregressiveTts) {
         if (
           (!hitSilenceAbort &&
-            capper.currentQuietSamples >= MOSS_MAX_QUIET_SAMPLES) ||
+            capper.currentQuietSamples >=
+              (inPackedSpeech
+                ? MOSS_PACKED_QUIET_SAMPLES
+                : MOSS_MAX_QUIET_SAMPLES)) ||
           (!capper.voicedSamples && hitDurationCap)
         ) {
           clauseState.capReason = "no_progress";
