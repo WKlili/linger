@@ -172,6 +172,12 @@ take precedence.
   service-wide native home or shared app-server, E2B, or the Kubernetes cloud
   sandbox. Every Agent registration, update, and stored Ghost carries a Local
   placement; one without it is rejected.
+- Runner Gateway counts WebSocket `ping`/`pong` control frames as transport
+  liveness for accepted Runner connections, grants one bounded wake-drift grace
+  window with a `ping` probe when the heartbeat timer fires significantly past
+  its deadline (such as after host suspend/wake or an event-loop stall), and
+  closes timed-out Runner connections with RFC 6455 application close code
+  `4000`.
 - A Computer's model library is the Daemon's; Agent Service stores none of it
   (`runner-gateway/runner-local-models.ts`). It records each
   `runner.local_models` snapshot in TeamHub (`recordAgentRuntimeLocalModels`),

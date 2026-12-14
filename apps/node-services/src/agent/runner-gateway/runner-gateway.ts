@@ -119,6 +119,7 @@ import {
   type RunnerModelInvokeRequest,
 } from "./runner-model-invocation.js";
 import { RunnerSessionCompaction } from "./runner-session-compaction.js";
+export { RUNNER_HEARTBEAT_TIMEOUT_CLOSE_CODE } from "./runner-connections.js";
 export type {
   AgentRunnerIdentity,
   AgentRunnerPlacement,
@@ -231,7 +232,7 @@ export class RunnerGateway
           endpoint.model,
         );
       },
-      options.now ?? Date.now,
+      context.now,
       // A background model call is below every Run, so it is swapped out first.
       (endpoint, priority, count) => {
         if (

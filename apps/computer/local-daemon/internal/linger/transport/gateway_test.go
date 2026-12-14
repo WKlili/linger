@@ -600,6 +600,8 @@ func TestClassifyConnectionFailure(t *testing.T) {
 		{"schema rejected", &websocket.CloseError{Code: websocket.CloseProtocolError, Text: "Runner protocol violation"}, FailureIncompatible},
 		{"credential revoked", fmt.Errorf("receive: %w", &websocket.CloseError{Code: websocket.ClosePolicyViolation, Text: "Runner credential revoked"}), FailureUnavailable},
 		{"Gateway restarting", &websocket.CloseError{Code: websocket.CloseServiceRestart}, FailureUnavailable},
+		{"heartbeat timeout", &websocket.CloseError{Code: CloseHeartbeatTimeout, Text: "Runner heartbeat timed out"}, FailureUnavailable},
+		{"wrapped heartbeat timeout without reason", fmt.Errorf("receive: %w", &websocket.CloseError{Code: CloseHeartbeatTimeout}), FailureUnavailable},
 		{"connection dropped", &websocket.CloseError{Code: websocket.CloseAbnormalClosure}, FailureUnavailable},
 		// The Gateway rejecting this daemon's own credential header or hello is
 		// evidence against the release, not an outage.

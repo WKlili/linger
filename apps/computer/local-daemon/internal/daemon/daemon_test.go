@@ -1513,6 +1513,11 @@ func TestDaemonRedialsQuicklyAfterGatewayRestart(t *testing.T) {
 			want:    []int{0, 0, 0, 0},
 		},
 		{
+			name:    "heartbeat timeout close keeps escalating",
+			streams: []*fakeStream{{commands: []protocol.Command{welcome}, receiveErr: &websocket.CloseError{Code: transport.CloseHeartbeatTimeout, Text: "Runner heartbeat timed out"}}},
+			want:    []int{0, 1, 2, 3},
+		},
+		{
 			name:    "ordinary disconnect keeps escalating",
 			streams: []*fakeStream{{commands: []protocol.Command{welcome}}},
 			want:    []int{0, 1, 2, 3},

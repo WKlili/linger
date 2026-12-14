@@ -19,6 +19,8 @@ func TestIsGatewayRestart(t *testing.T) {
 		{"service restart", &websocket.CloseError{Code: websocket.CloseServiceRestart}, true},
 		{"wrapped going away", fmt.Errorf("receive: %w", &websocket.CloseError{Code: websocket.CloseGoingAway}), true},
 		{"wrapped service restart", fmt.Errorf("receive: %w", &websocket.CloseError{Code: websocket.CloseServiceRestart}), true},
+		{"heartbeat timeout", &websocket.CloseError{Code: CloseHeartbeatTimeout, Text: "Runner heartbeat timed out"}, false},
+		{"wrapped heartbeat timeout", fmt.Errorf("receive: %w", &websocket.CloseError{Code: CloseHeartbeatTimeout, Text: "Runner heartbeat timed out"}), false},
 		{"policy violation", &websocket.CloseError{Code: websocket.ClosePolicyViolation}, false},
 		{"abnormal closure", &websocket.CloseError{Code: websocket.CloseAbnormalClosure}, false},
 		{"upgrade required", &UpgradeRequiredError{Reason: "upgrade_required: protocol"}, false},

@@ -10,6 +10,7 @@ import {
   MINIMUM_CURRENT_COMPUTER_VERSION,
 } from "../../../src/agent/runner-gateway/local-computer-management.js";
 import {
+  RUNNER_HEARTBEAT_TIMEOUT_CLOSE_CODE,
   RunnerDaemonIdentityInUseError,
   RunnerGateway,
   RunnerUpgradeRequiredError,
@@ -829,7 +830,10 @@ describe("RunnerGateway", () => {
       expect(peer.closed).toEqual([]);
       await vi.advanceTimersByTimeAsync(14);
       expect(peer.closed).toEqual([
-        { code: 1001, reason: "Runner heartbeat timed out" },
+        {
+          code: RUNNER_HEARTBEAT_TIMEOUT_CLOSE_CODE,
+          reason: "Runner heartbeat timed out",
+        },
       ]);
     } finally {
       vi.useRealTimers();
@@ -847,10 +851,313 @@ describe("RunnerGateway", () => {
 
     await waitFor(() => peer.closed.length > 0);
     expect(peer.closed).toEqual([
-      { code: 1001, reason: "Runner heartbeat timed out" },
+      {
+        code: RUNNER_HEARTBEAT_TIMEOUT_CLOSE_CODE,
+        reason: "Runner heartbeat timed out",
+      },
     ]);
   });
+
+  it.each(["transport activity", "runner.heartbeat"] as const)(
+    "grants one wake-drift grace window with a ping probe and recovers on %s",
+    async (recovery) => {
+      vi.useFakeTimers();
+      let connection: RunnerGatewayConnection | undefined;
+      try {
+        let nowMs = 1_000_000;
+        const gateway = createTestRunnerGateway({
+          heartbeatIntervalMs: 1_000,
+          heartbeatTimeoutMs: 30,
+          heartbeatWakeDriftThresholdMs: 1_000,
+          heartbeatWakeGraceMs: 20,
+          now: () => nowMs,
+          createId: sequenceIds(),
+        });
+        const peer = new PingRecordingPeer();
+        connection = await acceptReadyConnection(gateway, peer);
+
+        // Simulate host suspend/wake so the heartbeat timer fires well past its deadline.
+        nowMs += 5_000;
+        await vi.advanceTimersByTimeAsync(30);
+        expect(peer.pings).toBe(1);
+        expect(peer.closed).toEqual([]);
+        expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(
+          true,
+        );
+
+        nowMs += 10;
+        await vi.advanceTimersByTimeAsync(10);
+        if (recovery === "transport activity") {
+          connection.recordTransportActivity?.();
+        } else {
+          await connection.receive({
+            type: "runner.heartbeat",
+            protocol_version: "2",
+            runner_id: "runner-local",
+            sent_at: "2026-07-29T00:00:01.000Z",
+            active_operation_ids: [],
+          });
+        }
+
+        // Recovery clears the grace window and re-arms the full heartbeat timeout.
+        nowMs += 15;
+        await vi.advanceTimersByTimeAsync(15);
+        expect(peer.closed).toEqual([]);
+        expect(peer.pings).toBe(1);
+        expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(
+          true,
+        );
+
+        // A later normal timeout without clock drift closes at heartbeatTimeoutMs.
+        nowMs += 15;
+        await vi.advanceTimersByTimeAsync(15);
+        expect(peer.pings).toBe(1);
+        expect(peer.closed).toEqual([
+          {
+            code: RUNNER_HEARTBEAT_TIMEOUT_CLOSE_CODE,
+            reason: "Runner heartbeat timed out",
+          },
+        ]);
+        expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(
+          false,
+        );
+        expect(() => connection?.recordTransportActivity?.()).not.toThrow();
+      } finally {
+        connection?.disconnect();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("closes after one wake-drift grace window even if clock drift repeats during grace", async () => {
+    vi.useFakeTimers();
+    let connection: RunnerGatewayConnection | undefined;
+    try {
+      let nowMs = 1_000_000;
+      const gateway = createTestRunnerGateway({
+        heartbeatIntervalMs: 1_000,
+        heartbeatTimeoutMs: 30,
+        heartbeatWakeDriftThresholdMs: 1_000,
+        heartbeatWakeGraceMs: 20,
+        now: () => nowMs,
+        createId: sequenceIds(),
+      });
+      const peer = new PingRecordingPeer();
+      connection = await acceptReadyConnection(gateway, peer);
+
+      nowMs += 5_000;
+      await vi.advanceTimersByTimeAsync(30);
+      expect(peer.pings).toBe(1);
+      expect(peer.closed).toEqual([]);
+
+      // A second large clock jump during grace must not grant another grace window.
+      nowMs += 5_000;
+      await vi.advanceTimersByTimeAsync(20);
+      expect(peer.pings).toBe(1);
+      expect(peer.closed).toEqual([
+        {
+          code: RUNNER_HEARTBEAT_TIMEOUT_CLOSE_CODE,
+          reason: "Runner heartbeat timed out",
+        },
+      ]);
+      expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(false);
+    } finally {
+      connection?.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not grant wake-drift grace on a backward clock jump", async () => {
+    vi.useFakeTimers();
+    let connection: RunnerGatewayConnection | undefined;
+    try {
+      let nowMs = 1_000_000;
+      const gateway = createTestRunnerGateway({
+        heartbeatIntervalMs: 1_000,
+        heartbeatTimeoutMs: 30,
+        heartbeatWakeDriftThresholdMs: 1_000,
+        heartbeatWakeGraceMs: 20,
+        now: () => nowMs,
+        createId: sequenceIds(),
+      });
+      const peer = new PingRecordingPeer();
+      connection = await acceptReadyConnection(gateway, peer);
+
+      nowMs -= 10_000;
+      await vi.advanceTimersByTimeAsync(30);
+      expect(peer.pings).toBe(0);
+      expect(peer.closed).toEqual([
+        {
+          code: RUNNER_HEARTBEAT_TIMEOUT_CLOSE_CODE,
+          reason: "Runner heartbeat timed out",
+        },
+      ]);
+      expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(false);
+    } finally {
+      connection?.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the grace timer when peer.ping() synchronously reports transport activity", async () => {
+    vi.useFakeTimers();
+    let connection: RunnerGatewayConnection | undefined;
+    try {
+      let nowMs = 1_000_000;
+      const gateway = createTestRunnerGateway({
+        heartbeatIntervalMs: 1_000,
+        heartbeatTimeoutMs: 50,
+        heartbeatWakeDriftThresholdMs: 1_000,
+        heartbeatWakeGraceMs: 20,
+        now: () => nowMs,
+        createId: sequenceIds(),
+      });
+      const peer = new PingRecordingPeer();
+      connection = await acceptReadyConnection(gateway, peer);
+      peer.onPing = () => connection?.recordTransportActivity?.();
+
+      nowMs += 5_000;
+      await vi.advanceTimersByTimeAsync(50);
+      expect(peer.pings).toBe(1);
+      expect(peer.closed).toEqual([]);
+
+      // Past heartbeatWakeGraceMs (20ms), the synchronously armed 50ms timer keeps the connection open.
+      nowMs += 30;
+      await vi.advanceTimersByTimeAsync(30);
+      expect(peer.closed).toEqual([]);
+      expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(true);
+
+      nowMs += 20;
+      await vi.advanceTimersByTimeAsync(20);
+      expect(peer.closed).toEqual([
+        {
+          code: RUNNER_HEARTBEAT_TIMEOUT_CLOSE_CODE,
+          reason: "Runner heartbeat timed out",
+        },
+      ]);
+    } finally {
+      connection?.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it("contains synchronous peer.ping() throws during wake-drift grace and still closes on silence", async () => {
+    vi.useFakeTimers();
+    let connection: RunnerGatewayConnection | undefined;
+    try {
+      let nowMs = 1_000_000;
+      const gateway = createTestRunnerGateway({
+        heartbeatIntervalMs: 1_000,
+        heartbeatTimeoutMs: 30,
+        heartbeatWakeDriftThresholdMs: 1_000,
+        heartbeatWakeGraceMs: 20,
+        now: () => nowMs,
+        createId: sequenceIds(),
+      });
+      const peer = new PingRecordingPeer();
+      connection = await acceptReadyConnection(gateway, peer);
+      peer.onPing = () => {
+        throw new Error("synchronous ping write error");
+      };
+
+      nowMs += 5_000;
+      await expect(vi.advanceTimersByTimeAsync(30)).resolves.toBe(vi);
+      expect(peer.pings).toBe(1);
+      expect(peer.closed).toEqual([]);
+      expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(true);
+
+      nowMs += 20;
+      await vi.advanceTimersByTimeAsync(20);
+      expect(peer.closed).toEqual([
+        {
+          code: RUNNER_HEARTBEAT_TIMEOUT_CLOSE_CODE,
+          reason: "Runner heartbeat timed out",
+        },
+      ]);
+      expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(false);
+    } finally {
+      connection?.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels an active grace timer on disconnect and connection replacement", async () => {
+    vi.useFakeTimers();
+    let replacement: RunnerGatewayConnection | undefined;
+    try {
+      let nowMs = 1_000_000;
+      const gateway = createTestRunnerGateway({
+        heartbeatIntervalMs: 1_000,
+        heartbeatTimeoutMs: 100,
+        heartbeatWakeDriftThresholdMs: 1_000,
+        heartbeatWakeGraceMs: 20,
+        now: () => nowMs,
+        createId: sequenceIds(),
+      });
+
+      const disconnectedPeer = new PingRecordingPeer();
+      const disconnected = await acceptReadyConnection(
+        gateway,
+        disconnectedPeer,
+      );
+      nowMs += 5_000;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(disconnectedPeer.pings).toBe(1);
+      disconnected.disconnect();
+      nowMs += 30;
+      await vi.advanceTimersByTimeAsync(30);
+      expect(disconnectedPeer.closed).toEqual([]);
+
+      const replacedPeer = new PingRecordingPeer();
+      const replaced = await acceptReadyConnection(gateway, replacedPeer);
+      nowMs += 5_000;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replacedPeer.pings).toBe(1);
+      expect(replacedPeer.closed).toEqual([]);
+
+      const replacementPeer = new PingRecordingPeer();
+      replacement = await acceptReadyConnection(gateway, replacementPeer);
+      expect(replacedPeer.closed).toEqual([
+        { code: 1012, reason: "Runner connection replaced" },
+      ]);
+
+      // Stale activity on the replaced connection is ignored and the old grace timer never fires.
+      expect(() => replaced.recordTransportActivity?.()).not.toThrow();
+      nowMs += 30;
+      await vi.advanceTimersByTimeAsync(30);
+      expect(replacedPeer.closed).toEqual([
+        { code: 1012, reason: "Runner connection replaced" },
+      ]);
+      expect(replacementPeer.closed).toEqual([]);
+      expect(gateway.isLocalComputerExecutionReady("runner-local")).toBe(true);
+    } finally {
+      replacement?.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    "rejects invalid wake-drift threshold or grace value (%s)",
+    (invalid) => {
+      expect(() =>
+        createTestRunnerGateway({ heartbeatWakeDriftThresholdMs: invalid }),
+      ).toThrow(TypeError);
+      expect(() =>
+        createTestRunnerGateway({ heartbeatWakeGraceMs: invalid }),
+      ).toThrow(TypeError);
+    },
+  );
 });
+
+class PingRecordingPeer extends RecordingPeer {
+  pings = 0;
+  onPing?: () => void;
+
+  ping(): void {
+    this.pings += 1;
+    this.onPing?.();
+  }
+}
 
 describe("RunnerGateway local Computer reconnect wait", () => {
   const localRequirement = () => ({

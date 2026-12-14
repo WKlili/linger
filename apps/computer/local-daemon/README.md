@@ -124,7 +124,10 @@ from an Operation wire request.
 The Daemon pings the Runner Gateway connection every 10 seconds with WebSocket
 control frames and drops it when no data or Pong arrives for 30 seconds, then
 reconnects with the usual backoff, so a half-open connection never leaves Runs
-waiting on TCP retransmission.
+waiting on TCP retransmission. Gateway heartbeat timeouts close with application
+code `4000` (classified as unavailable rather than a Gateway restart), so
+repeated heartbeat timeouts follow normal reconnect backoff instead of entering
+the Gateway-restart shortest-delay window.
 
 Opening the local Registration store deletes records of retired Runtimes such as
 Hermes; connecting and reconnecting report Registration observations only for

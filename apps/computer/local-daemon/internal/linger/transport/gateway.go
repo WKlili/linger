@@ -365,6 +365,10 @@ const (
 	credentialVerificationUnavailableReason = "Runner credential verification unavailable" //nolint:gosec // close reason text, not a credential
 )
 
+// CloseHeartbeatTimeout is the RFC 6455 application close code used by Runner
+// Gateway when closing a session for a heartbeat timeout.
+const CloseHeartbeatTimeout = 4000
+
 // IsGatewayRestart reports whether the Gateway closed the session because the
 // Agent Service is going away (1001) or restarting (1012).
 func IsGatewayRestart(err error) bool {
@@ -405,7 +409,8 @@ func ClassifyConnectionFailure(err error) ConnectionFailure {
 			}
 			return FailureOther
 		case websocket.CloseGoingAway, websocket.CloseAbnormalClosure,
-			websocket.CloseServiceRestart, websocket.CloseTryAgainLater:
+			websocket.CloseServiceRestart, websocket.CloseTryAgainLater,
+			CloseHeartbeatTimeout:
 			return FailureUnavailable
 		}
 		return FailureOther

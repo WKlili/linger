@@ -83,6 +83,9 @@ import {
   RunnerUpgradeRequiredError,
 } from "./runner-operation.js";
 
+/** RFC 6455 application close code used when a Runner misses its heartbeat deadline. */
+export const RUNNER_HEARTBEAT_TIMEOUT_CLOSE_CODE = 4000;
+
 export class RunnerConnections {
   readonly #startedAtMs = Date.now();
 
@@ -358,13 +361,18 @@ export class RunnerConnections {
         connection_epoch: connection.connectionEpoch,
         registrations,
       });
-      this.armHeartbeat(connection);
       await connection.agentRunnerReconciliation.start(
         this.owners
           .lifecycle()
           .connectionPlacements(connection.runnerId, placements),
         hello.agent_runners,
       );
+      if (
+        connection.connected &&
+        this.#connections.get(connection.runnerId) === connection
+      ) {
+        this.armHeartbeat(connection);
+      }
       return this.#connectionHandle(connection);
     } catch (error) {
       this.disconnect(connection);
@@ -619,6 +627,15 @@ export class RunnerConnections {
           throw new RunnerGatewayProtocolError(
             "Runner frame identity mismatch",
           );
+        }
+        this.armHeartbeat(connection);
+      },
+      recordTransportActivity: () => {
+        if (
+          !connection.connected ||
+          this.#connections.get(connection.runnerId) !== connection
+        ) {
+          return;
         }
         this.armHeartbeat(connection);
       },
@@ -1334,23 +1351,71 @@ export class RunnerConnections {
 
   armHeartbeat(connection: ConnectedRunner): void {
     this.#clearHeartbeat(connection);
-    connection.lastActivityAtMs = Date.now();
-    connection.heartbeatTimer = setTimeout(() => {
+    connection.lastActivityAtMs = this.context.now();
+    this.#scheduleHeartbeat(connection, this.context.heartbeatTimeoutMs, false);
+  }
+
+  #scheduleHeartbeat(
+    connection: ConnectedRunner,
+    delayMs: number,
+    inGrace: boolean,
+  ): void {
+    this.#clearHeartbeat(connection);
+    const expectedAtMs = this.context.now() + delayMs;
+    const timer = setTimeout(() => {
       if (
-        connection.connected &&
-        this.#connections.get(connection.runnerId) === connection
+        !connection.connected ||
+        this.#connections.get(connection.runnerId) !== connection ||
+        connection.heartbeatTimer !== timer
       ) {
-        logAgentEvent("warn", "runner.connection.heartbeat_timeout", {
+        return;
+      }
+      const timerDriftMs = Math.max(0, this.context.now() - expectedAtMs);
+      if (
+        !inGrace &&
+        timerDriftMs >= this.context.heartbeatWakeDriftThresholdMs
+      ) {
+        logAgentEvent("info", "runner.connection.heartbeat_wake_grace", {
           computerId: connection.runnerId,
           connectionEpoch: connection.connectionEpoch,
           lastActivityAtMs: connection.lastActivityAtMs,
           heartbeatTimeoutMs: this.context.heartbeatTimeoutMs,
+          timerDriftMs,
+          graceMs: this.context.heartbeatWakeGraceMs,
         });
-        connection.peer.close(1001, "Runner heartbeat timed out");
-        this.disconnect(connection);
+        // Schedule the grace timer before pinging so a synchronous activity
+        // callback or disconnect inside ping() clears it instead of being
+        // overwritten.
+        this.#scheduleHeartbeat(
+          connection,
+          this.context.heartbeatWakeGraceMs,
+          true,
+        );
+        try {
+          connection.peer.ping?.();
+        } catch {
+          // The grace timer is already armed and will close the connection if
+          // the peer stays silent.
+        }
+        return;
       }
-    }, this.context.heartbeatTimeoutMs);
-    connection.heartbeatTimer.unref();
+      logAgentEvent("warn", "runner.connection.heartbeat_timeout", {
+        computerId: connection.runnerId,
+        connectionEpoch: connection.connectionEpoch,
+        lastActivityAtMs: connection.lastActivityAtMs,
+        heartbeatTimeoutMs: this.context.heartbeatTimeoutMs,
+        timerDriftMs,
+        graceApplied: inGrace,
+        phase: connection.phase,
+      });
+      connection.peer.close(
+        RUNNER_HEARTBEAT_TIMEOUT_CLOSE_CODE,
+        "Runner heartbeat timed out",
+      );
+      this.disconnect(connection);
+    }, delayMs);
+    timer.unref();
+    connection.heartbeatTimer = timer;
   }
 
   #clearHeartbeat(connection: ConnectedRunner): void {
