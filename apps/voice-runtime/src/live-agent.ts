@@ -78,6 +78,9 @@ const CASCADED_LOCAL_TURN_CONTROLLER_OPTIONS = {
   fastCommitSilenceMs: 450,
   mediumCommitSilenceMs: CASCADED_LOCAL_ASR_SHORT_SEGMENT_CLOSE_MS,
   patientCommitSilenceMs: 950,
+  // A continuation already crossed an endpoint once. Give the speaker room
+  // for another breath without adding latency to the first endpoint.
+  resumedCommitSilenceMs: 1_500,
   shortUtteranceSilenceMs: 450,
 } as const;
 

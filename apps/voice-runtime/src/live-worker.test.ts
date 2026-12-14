@@ -3468,6 +3468,52 @@ describe("LiveVoiceWorker background work", () => {
     await test.shutdown();
   });
 
+  it("groups starved MOSS chunks and flushes the entire tail without dropping samples", async () => {
+    vi.useFakeTimers();
+    const test = await harness({ cascaded: true });
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "u1", text: "Continue" },
+        { type: "response_started" },
+        { type: "audio_started", update: false, autoregressiveTts: true },
+      );
+    const send = async (ms: number) => {
+      test.session().emit({ type: "audio_delta", pcm: pcm(ms * 24) });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    await send(200);
+    await vi.advanceTimersByTimeAsync(240);
+    await send(320);
+    await vi.advanceTimersByTimeAsync(360);
+    await send(400);
+    await vi.advanceTimersByTimeAsync(650);
+    expect(test.source().frames).toHaveLength(46);
+    await send(320);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(test.source().frames).toHaveLength(46);
+    await send(320);
+    expect(test.source().frames).toHaveLength(78);
+    await vi.advanceTimersByTimeAsync(900);
+    await send(320);
+    await vi.advanceTimersByTimeAsync(279);
+    expect(test.source().frames).toHaveLength(78);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(test.source().frames).toHaveLength(94);
+    await vi.advanceTimersByTimeAsync(400);
+    await send(80);
+    test
+      .session()
+      .emit(
+        { type: "audio_done" },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.source().frames).toHaveLength(98);
+    expect(test.ofType("playout_done")).toHaveLength(1);
+    await test.shutdown();
+  });
+
   it("discards a pending MOSS refill on barge-in", async () => {
     vi.useFakeTimers();
     const test = await harness({ cascaded: true });

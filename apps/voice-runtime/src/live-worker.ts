@@ -71,6 +71,12 @@ const playbackPrebuffer = { samples: replySampleRate * 0.2, waitMs: 180 };
 // interval between gaps returns the next recovery to the smaller target.
 const recoveryBuffer = { samples: replySampleRate * 0.32, waitMs: 240 };
 const repeatedRecoveryBuffer = { samples: replySampleRate * 0.4, waitMs: 300 };
+// On sustained starvation, absorb a whole burst instead of starting and
+// stopping on individual decoder chunks. A final frame never has to wait.
+const sustainedRecoveryBuffer = {
+  samples: replySampleRate * 0.64,
+  waitMs: 540,
+};
 const recoveryWindowMs = 2_500;
 /** Local speech this long means the user is talking (16 kHz samples). */
 const talkingSamples = 16_000 / 4;
@@ -329,6 +335,7 @@ interface Reply {
   tentativeItem?: string;
   autoregressiveTts?: boolean;
   lastUnderrunAt?: number;
+  consecutiveUnderruns?: number;
   /** `playout_done` has already been published for this reply. */
   playoutDone?: boolean;
   endRequested?: boolean;
@@ -1306,6 +1313,7 @@ export class LiveVoiceWorker {
           reply.outputStarted = true;
           reply.autoregressiveTts = event.autoregressiveTts;
           reply.lastUnderrunAt = undefined;
+          reply.consecutiveUnderruns = 0;
         }
         return;
       }
@@ -1816,16 +1824,28 @@ export class LiveVoiceWorker {
       reply.autoregressiveTts &&
       this.playingReply === reply &&
       this.playoutEndsAt !== undefined &&
-      firstAt >= this.playoutEndsAt &&
-      firstAt - this.playoutEndsAt <= playbackPrebuffer.waitMs
+      firstAt >= this.playoutEndsAt
     ) {
-      buffer =
+      const recent =
         reply.lastUnderrunAt !== undefined &&
-        firstAt - reply.lastUnderrunAt < recoveryWindowMs
-          ? repeatedRecoveryBuffer
-          : recoveryBuffer;
+        firstAt - reply.lastUnderrunAt < recoveryWindowMs;
+      const lateMs = firstAt - this.playoutEndsAt;
+      if (recent && (reply.consecutiveUnderruns ?? 0) >= 2) {
+        buffer = sustainedRecoveryBuffer;
+      } else if (lateMs <= playbackPrebuffer.waitMs) {
+        buffer = recent ? repeatedRecoveryBuffer : recoveryBuffer;
+      }
+      // Time already spent waiting for the model counts toward the gap.
+      buffer = {
+        samples: buffer.samples,
+        waitMs: Math.min(
+          buffer.waitMs,
+          sustainedRecoveryBuffer.waitMs - lateMs,
+        ),
+      };
     }
     if (
+      buffer.waitMs <= 0 ||
       queuedSamples >= buffer.samples ||
       !reply.streamingAudio ||
       (this.playingReply === reply &&
@@ -2011,6 +2031,11 @@ export class LiveVoiceWorker {
         this.stalls.totalMs += gapMs;
         this.stalls.maxMs = Math.max(this.stalls.maxMs, gapMs);
       } else if (sameReply) {
+        const last = frame.reply.lastUnderrunAt;
+        frame.reply.consecutiveUnderruns =
+          last !== undefined && frame.queuedAt - last < recoveryWindowMs
+            ? (frame.reply.consecutiveUnderruns ?? 0) + 1
+            : 1;
         frame.reply.lastUnderrunAt = frame.queuedAt;
         this.underruns.count++;
         this.underruns.totalMs += gapMs;

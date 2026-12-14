@@ -99,6 +99,7 @@ export interface TtsTurnPlaybackState {
   readonly update: boolean;
   lastCaption?: string;
   readonly spokenLedger: SpokenClauseLedgerEntry[];
+  readonly basePlaybackOffsetMs: number;
   playedCursorMs: number;
   previousTail: Int16Array;
   pendingPause: PendingInterClausePause | undefined;
@@ -163,7 +164,7 @@ function prepareSpeechPrompt(text: string, moss: boolean) {
   for (let i = 0; i < sentences.length - 1; i++) {
     sentences[i] = sentences[i]!.replace(
       /(?<=[\p{L}\p{N}])[.\u3002\uff0e](?=\s*$)/u,
-      (stop) => (stop === "." ? "," : "\uff0c"),
+      (stop) => (stop === "." ? "," : "\u3001"),
     );
   }
   return { prompt: sentences.join(""), packed: sentences.length > 1 };
@@ -401,6 +402,7 @@ export class CascadedTtsPlayer {
       update: params.update,
       lastCaption: params.previousSpokenTail || undefined,
       spokenLedger: params.spokenLedger,
+      basePlaybackOffsetMs: params.basePlaybackOffsetMs,
       playedCursorMs: params.basePlaybackOffsetMs,
       previousTail: new Int16Array(0),
       pendingPause: undefined,
@@ -536,7 +538,11 @@ export class CascadedTtsPlayer {
     const capper = new LongSilenceCapper(REPLY_SAMPLE_RATE);
     const clauseState: ClausePlaybackState = {
       clause,
-      caps: maxClauseAudioCaps(clause.text, this.#speed),
+      // MOSS may ignore the speed setting and still emit normal-rate audio.
+      caps: maxClauseAudioCaps(
+        clause.text,
+        turnState.autoregressiveTts ? Math.min(1, this.#speed) : this.#speed,
+      ),
       packed,
       clauseAbort,
       framer: new ClauseFrameEmitter(),
@@ -547,6 +553,51 @@ export class CascadedTtsPlayer {
 
     const moss = turnState.autoregressiveTts;
     const startedAt = performance.now();
+    // While previous audio is still playing, a broken take can be replaced
+    // without repeating words. Release early enough to keep playout fed.
+    const holdMs =
+      moss && !retry && turnState.firstAudioAtMs !== undefined
+        ? turnState.firstAudioAtMs +
+          clauseStartMs -
+          turnState.basePlaybackOffsetMs -
+          startedAt -
+          750
+        : 0;
+    const previousTail = turnState.previousTail;
+    const previousCaption = turnState.lastCaption;
+    let staged: (string | Int16Array)[] | undefined =
+      holdMs > 0 ? [] : undefined;
+    const discard = () => {
+      if (!staged) return;
+      staged = undefined;
+      turnState.previousTail = previousTail;
+      turnState.lastCaption = previousCaption;
+    };
+    const release = () => {
+      const pending = staged;
+      staged = undefined;
+      if (!pending) return;
+      for (const part of pending) {
+        if (params.signal.aborted || !params.isActive()) return;
+        if (typeof part === "string") params.onTextDelta(part);
+        else params.onAudioDelta(part);
+      }
+    };
+    const output: ConsumeTurnTtsParams = staged
+      ? {
+          ...params,
+          onTextDelta: (text) => {
+            if (staged) staged.push(text);
+            else params.onTextDelta(text);
+          },
+          onAudioDelta: (pcm) => {
+            if (staged) staged.push(pcm);
+            else params.onAudioDelta(pcm);
+          },
+        }
+      : params;
+    const releaseTimer = staged ? setTimeout(release, holdMs) : undefined;
+    releaseTimer?.unref();
     let firstVoicedMs: number | undefined;
     let lastChunkAt: number | undefined;
     let maxChunkGapMs = 0;
@@ -574,7 +625,7 @@ export class CascadedTtsPlayer {
           maxChunkGapMs = Math.max(maxChunkGapMs, now - lastChunkAt);
         lastChunkAt = now;
         const voicedBefore = capper.voicedSamples;
-        this.#consumeRawPcmSlices(params, clauseState, capper, rawPcm);
+        this.#consumeRawPcmSlices(output, clauseState, capper, rawPcm);
         if (capper.voicedSamples > 0)
           firstVoicedMs ??= Math.round(now - startedAt);
         if (clauseState.capReason) break;
@@ -591,6 +642,7 @@ export class CascadedTtsPlayer {
       ) {
         clauseState.capReason ??= "no_progress";
       } else if (!clauseAbort.signal.aborted && params.isActive()) {
+        discard();
         params.onProviderError(
           error instanceof Error
             ? error.message.slice(0, 200)
@@ -604,11 +656,22 @@ export class CascadedTtsPlayer {
       }
     } finally {
       clearTimeout(deadline);
+      clearTimeout(releaseTimer);
       detachAbort();
     }
     if (params.signal.aborted || !params.isActive()) return;
     if (!clauseState.capReason && (!moss || capper.voicedSamples > 0)) {
-      this.#emitClauseAudioChunk(params, clauseState, capper.flush(), false);
+      this.#emitClauseAudioChunk(output, clauseState, capper.flush(), false);
+    }
+    if (
+      staged &&
+      clauseState.capReason &&
+      clauseState.capReason !== "timeout"
+    ) {
+      discard();
+      clauseState.samples = 0;
+    } else {
+      release();
     }
     // A final fraction of a silent frame can wake an already drained track
     // several seconds after the last word. Count only frames we delivered.
@@ -619,7 +682,7 @@ export class CascadedTtsPlayer {
     const droppedSamples = discardQuietTail
       ? clauseState.samples % REPLY_FRAME_SAMPLES
       : 0;
-    if (discardQuietTail) {
+    if (discardQuietTail || !clauseState.samples) {
       clauseState.samples -= droppedSamples;
     } else {
       clauseState.framer.flush(

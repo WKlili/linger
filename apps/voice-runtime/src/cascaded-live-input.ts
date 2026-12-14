@@ -163,7 +163,10 @@ export class CascadedInputPipeline {
     }
 
     for (const activity of vadObservations) {
-      const turnEvents = await this.#turnController.onVadActivity(activity);
+      const turnEvents = await this.#turnController.onVadActivity(
+        activity,
+        this.#carriedUserText !== undefined,
+      );
       if (
         this.#callbacks.isClosed() ||
         this.#muted ||

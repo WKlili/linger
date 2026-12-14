@@ -99,6 +99,8 @@ export interface TurnControllerOptions {
   readonly patientCommitSilenceMs?: number;
   /** Cap wait for very short confirmations ("yes", "ok", etc.) to avoid stalls. */
   readonly shortUtteranceSilenceMs?: number;
+  /** Minimum silence after speech resumes before the previous answer was audible. */
+  readonly resumedCommitSilenceMs?: number;
   /** High-confidence threshold for fast commit. */
   readonly fastCommitProbability?: number;
   /** Medium-confidence threshold. */
@@ -134,6 +136,7 @@ export class AcousticTurnController {
   readonly #mediumCommitSilenceMs: number;
   readonly #patientCommitSilenceMs: number;
   readonly #shortUtteranceSilenceMs: number;
+  readonly #resumedCommitSilenceMs: number;
   readonly #fastCommitProbability: number;
   readonly #mediumCommitProbability: number;
   readonly #maxAsrWaitMs: number;
@@ -163,6 +166,7 @@ export class AcousticTurnController {
     this.#mediumCommitSilenceMs = options.mediumCommitSilenceMs ?? 450;
     this.#patientCommitSilenceMs = options.patientCommitSilenceMs ?? 900;
     this.#shortUtteranceSilenceMs = options.shortUtteranceSilenceMs ?? 240;
+    this.#resumedCommitSilenceMs = options.resumedCommitSilenceMs ?? 0;
     this.#fastCommitProbability = options.fastCommitProbability ?? 0.72;
     this.#mediumCommitProbability = options.mediumCommitProbability ?? 0.4;
     this.#maxAsrWaitMs = options.maxAsrWaitMs ?? 5_000;
@@ -320,6 +324,7 @@ export class AcousticTurnController {
    */
   async onVadActivity(
     activity: SpeechActivity,
+    resumed = false,
   ): Promise<TurnControllerEvent[]> {
     const events: TurnControllerEvent[] = [];
 
@@ -397,9 +402,12 @@ export class AcousticTurnController {
       return events;
     }
 
-    const commitTargetMs = this.#resolveCommitSilenceMs(
-      this.#eotProbability,
-      this.#latestTranscript,
+    const commitTargetMs = Math.max(
+      resumed ? this.#resumedCommitSilenceMs : 0,
+      this.#resolveCommitSilenceMs(
+        this.#eotProbability,
+        this.#latestTranscript,
+      ),
     );
 
     const transcriptReady =

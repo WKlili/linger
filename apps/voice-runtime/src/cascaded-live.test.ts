@@ -893,7 +893,7 @@ describe("CascadedLiveSession", () => {
 
     // The short final sentence fits in the opening request.
     expect(synthesizedClauses).toEqual([
-      "\u5f53\u7136\u5440\uff0c\u6211\u662f Linger\uff0c\u4f60\u7684\u529e\u516c\u642d\u5b50\uff0c\u6bd4\u5982\u4f60\u5f00\u5b8c\u4f1a\uff0c\u6211\u53ef\u4ee5\u5e2e\u4f60\u7ffb\u4e00\u4e0b\u8bb0\u5f55\uff0c\u6709\u9700\u8981\u968f\u65f6\u53eb\u6211\u5c31\u884c\u3002",
+      "\u5f53\u7136\u5440\u3001\u6211\u662f Linger\uff0c\u4f60\u7684\u529e\u516c\u642d\u5b50\u3001\u6bd4\u5982\u4f60\u5f00\u5b8c\u4f1a\uff0c\u6211\u53ef\u4ee5\u5e2e\u4f60\u7ffb\u4e00\u4e0b\u8bb0\u5f55\u3001\u6709\u9700\u8981\u968f\u65f6\u53eb\u6211\u5c31\u884c\u3002",
     ]);
 
     // Runaway 25 s stream on clause 1 must be capped cleanly and aborted
@@ -1204,12 +1204,12 @@ describe("CascadedLiveSession", () => {
     const asr = createFakeAsr();
     // Utterance part 1: 6 speech + 12 silence -> commits -> slow cold LLM starts.
     // While LLM is still thinking (zero audio yet), user continues speaking:
-    // 6 speech + 12 silence -> cancels silent LLM and merges part 1 + part 2.
+    // The resumed utterance should survive a second breath even at high EOT.
     const vad = createScriptedVad([
       ...Array<boolean>(6).fill(true),
       ...Array<boolean>(12).fill(false),
       ...Array<boolean>(6).fill(true),
-      ...Array<boolean>(12).fill(false),
+      ...Array<boolean>(48).fill(false),
     ]);
     const llmCalls: Array<{ input: string; aborted: boolean }> = [];
     let firstLlmSignal: AbortSignal | undefined;
@@ -1220,6 +1220,7 @@ describe("CascadedLiveSession", () => {
       vad,
       eotDetector: { predict: async () => 0.85 },
       turnControllerOptions: {
+        resumedCommitSilenceMs: 1_500,
         requireFinalForCommit: true,
         preemptSilenceMs: 160,
         fastCommitSilenceMs: 320,
@@ -1307,9 +1308,12 @@ describe("CascadedLiveSession", () => {
       startOffsetMs: 600,
       endOffsetMs: 800,
     });
-    for (let i = 0; i < 12; i += 1) {
+    for (let i = 0; i < 46; i += 1) {
       await session.appendAudio(frame32ms);
     }
+    expect(llmCalls).toHaveLength(1);
+    await session.appendAudio(frame32ms);
+    await session.appendAudio(frame32ms);
 
     const events = await collectUntil(
       iter,
@@ -1561,10 +1565,10 @@ describe("CascadedLiveSession", () => {
     // MOSS synthesis call.
     expect(synthesizedClauses).toHaveLength(2);
     expect(synthesizedClauses[0]).toBe(
-      "\u597d\u7684\uff0c\u6211\u5e2e\u4f60\u770b\u4e86\u4e00\u4e0b\u4eca\u5929\u4e0b\u5348\u7684\u5b89\u6392\uff0c\u4e09\u70b9\u6709\u4e2a\u4ea7\u54c1\u8bc4\u5ba1\u3002",
+      "\u597d\u7684\u3001\u6211\u5e2e\u4f60\u770b\u4e86\u4e00\u4e0b\u4eca\u5929\u4e0b\u5348\u7684\u5b89\u6392\u3001\u4e09\u70b9\u6709\u4e2a\u4ea7\u54c1\u8bc4\u5ba1\u3002",
     );
     expect(synthesizedClauses[1]).toBe(
-      "\u56db\u70b9\u534a\u8981\u548c\u8bbe\u8ba1\u5bf9\u4e00\u4e0b\u7a3f\u5b50\uff0c\u53e6\u5916\u6709\u4e00\u5c01\u90ae\u4ef6\u9700\u8981\u4f60\u786e\u8ba4\uff0c\u9700\u8981\u6211\u5148\u8d77\u8349\u56de\u590d\u5417\uff1f",
+      "\u56db\u70b9\u534a\u8981\u548c\u8bbe\u8ba1\u5bf9\u4e00\u4e0b\u7a3f\u5b50\u3001\u53e6\u5916\u6709\u4e00\u5c01\u90ae\u4ef6\u9700\u8981\u4f60\u786e\u8ba4\u3001\u9700\u8981\u6211\u5148\u8d77\u8349\u56de\u590d\u5417\uff1f",
     );
 
     await session.close();
@@ -4654,7 +4658,7 @@ describe("CascadedLiveSession", () => {
     );
 
     expect(synthesizedClauses).toEqual([
-      "\u306f\u3044\uff0c\u5348\u5f8c3~5\u6642\u306b\u4f1a\u8b70\u304c\u3042\u308a\u307e\u3059\uff0c\u30ea\u30de\u30a4\u30f3\u30c9\u3057\u307e\u3057\u3087\u3046\u304b\uff1f",
+      "\u306f\u3044\u3001\u5348\u5f8c3~5\u6642\u306b\u4f1a\u8b70\u304c\u3042\u308a\u307e\u3059\u3001\u30ea\u30de\u30a4\u30f3\u30c9\u3057\u307e\u3057\u3087\u3046\u304b\uff1f",
       "\u4e86\u89e3",
     ]);
     const replyText = events

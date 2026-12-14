@@ -45,6 +45,18 @@ function chunk(ms: number, amplitude = 0) {
 afterEach(() => vi.useRealTimers());
 
 describe("MOSS playout", () => {
+  it("preserves normal-rate audio when the engine ignores a faster speed", async () => {
+    const t = setup(async function* () {
+      yield chunk(9000, 2000);
+      yield chunk(200, 3500);
+    });
+    t.player.setSpeed(2);
+    await t.run();
+    expect(t.params.onAudioDelta.mock.calls.at(-1)?.[0].at(-1)).toBe(3500);
+    expect(t.turnState.incomplete).toBe(false);
+    expect(t.turnState.spokenLedger).toHaveLength(1);
+  });
+
   it.each([2150, 2850, 2860])(
     "bounds quiet after %i ms and continues without replay",
     async (ms) => {
@@ -97,6 +109,96 @@ describe("MOSS playout", () => {
       original,
     ]);
     expect(t.params.onTextDelta).toHaveBeenCalledExactlyOnceWith(original);
+  });
+
+  it("replaces a stalled take while earlier speech plays, emitting each caption once", async () => {
+    let calls = 0;
+    const t = setup(async function* () {
+      calls++;
+      if (calls === 1) {
+        yield chunk(8400, 2000);
+      } else if (calls === 2) {
+        yield chunk(2360, 5000);
+        yield chunk(4000);
+      } else {
+        yield chunk(7200, 3000);
+      }
+    });
+    const next = "b".repeat(119);
+    t.params.pendingClauses.push({ index: 1, text: next, pauseAfterMs: 0 });
+    await t.run();
+    expect(calls).toBe(3);
+    expect(t.params.onTextDelta.mock.calls).toEqual([[text], [" " + next]]);
+    expect(
+      t.params.onAudioDelta.mock.calls.some(([p]) => p.includes(5000)),
+    ).toBe(false);
+    expect(t.turnState.spokenLedger.map((entry) => entry.text)).toEqual([
+      text,
+      next,
+    ]);
+    expect(t.turnState.incomplete).toBe(false);
+  });
+
+  it("releases a slow take before playout runs dry and never repeats audible words", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const t = setup(async function* () {
+      calls++;
+      if (calls === 1) {
+        yield chunk(2000, 2000);
+        return;
+      }
+      yield chunk(400, 3000);
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      yield chunk(4000);
+    });
+    t.params.pendingClauses.push({ index: 1, text, pauseAfterMs: 0 });
+    const run = t.run();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(t.params.onTextDelta).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1900);
+    expect(t.params.onTextDelta).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(550);
+    await run;
+    expect(calls).toBe(2);
+    expect(t.turnState.incomplete).toBe(true);
+  });
+
+  it("uses a light separator inside packed text without rewriting captions", async () => {
+    const original = "One\uff0ctwo\u3002Three\uff0cfour\u3002";
+    const t = setup(async function* ({ text }) {
+      expect(text).toBe("One\uff0ctwo\u3001Three\uff0cfour\u3002");
+      yield chunk(320, 3000);
+    });
+    t.params.pendingClauses[0]!.text = original;
+    await t.run();
+    expect(t.params.onTextDelta).toHaveBeenCalledExactlyOnceWith(original);
+  });
+
+  it("discards staged audio and its caption on barge-in", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const t = setup(async function* ({ signal }) {
+      if (++calls === 1) {
+        yield chunk(5000, 2000);
+        return;
+      }
+      yield chunk(500, 3200);
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+    });
+    t.params.pendingClauses.push({ index: 1, text, pauseAfterMs: 0 });
+    const run = t.run();
+    await vi.advanceTimersByTimeAsync(100);
+    t.signal.abort();
+    await run;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(t.params.onTextDelta).toHaveBeenCalledOnce();
+    expect(
+      t.params.onAudioDelta.mock.calls.some(([p]) => p.includes(3200)),
+    ).toBe(false);
+    expect(calls).toBe(2);
   });
 
   it("keeps a bounded stop for endless quiet in a packed request", async () => {
