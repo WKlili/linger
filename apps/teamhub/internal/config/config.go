@@ -41,6 +41,7 @@ type Config struct {
 	SSEHeartbeatInterval time.Duration
 	SSEQueueCapacity     int
 	SSEReplayBatchSize   int
+	SSEReplayMaxEvents   int
 	// NodeServicesURL is the one origin of the Node Services process, whose
 	// Agent Service, LLM Wiki, and Memory roles share a listener.
 	NodeServicesURL string
@@ -343,6 +344,7 @@ func Default() Config {
 		SSEHeartbeatInterval:        15 * time.Second,
 		SSEQueueCapacity:            64,
 		SSEReplayBatchSize:          200,
+		SSEReplayMaxEvents:          200,
 		ArtifactStorageRoot:         ".local/teamhub/artifacts",
 		ArtifactMaxBytes:            50 << 20,
 		CaptureMaxBytes:             1 << 30,

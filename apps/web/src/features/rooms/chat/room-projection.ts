@@ -17,7 +17,10 @@ import type {
   TeamHubRoomPage,
 } from "@/features/teamhub/teamhub-types";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
-import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
+import {
+  TeamHubError,
+  type TeamHubClient,
+} from "@/features/teamhub/teamhub-client";
 import { tenantWorkItemsDashboardQueryKey } from "@/features/work-items/work-item-queries";
 
 import {
@@ -52,7 +55,7 @@ export function createRoomProjection({
   messages?: Pick<TeamHubClient, "api">;
   /** Called for each Message that arrives after the page's snapshot. */
   onMessageCreated?: (message: TeamHubMessage) => void;
-  onRoomAccessInvalidated?: () => Promise<void> | void;
+  onRoomAccessInvalidated?: () => Promise<boolean | void> | boolean | void;
   /** Called when an Agent publishes the Room's team.md. */
   onTeamMdPublished?: () => void;
   queryClient: QueryClient;
@@ -91,6 +94,102 @@ export function createRoomProjection({
     getLastAppliedRoomSeq() {
       return lastAppliedRoomSeq;
     },
+    async resync(targetRoomSeq: number) {
+      if (targetRoomSeq <= lastAppliedRoomSeq) {
+        return;
+      }
+      if (!messages) {
+        throw new Error("Message client is unavailable.");
+      }
+      const messagesQueryKey = roomMessagesQueryKey(tenantId, roomId);
+      await queryClient.cancelQueries({
+        exact: true,
+        queryKey: messagesQueryKey,
+      });
+      let tail: TeamHubMessagePage;
+      try {
+        tail = await teamHubData(
+          messages.api.GET("/v0/rooms/{roomId}/messages", {
+            params: {
+              path: { roomId },
+              query: { limit: 50 },
+            },
+          }),
+        );
+      } catch (error) {
+        if (
+          error instanceof TeamHubError &&
+          error.status === 404 &&
+          onRoomAccessInvalidated
+        ) {
+          await onRoomAccessInvalidated();
+          return;
+        }
+        throw error;
+      }
+      if (
+        tail.items.some(
+          (message) =>
+            message.room_id !== roomId ||
+            message.tenant_id !== tenantId ||
+            message.author.tenant_id !== tenantId,
+        )
+      ) {
+        throw new Error("Room resync snapshot outside scope.");
+      }
+      if (tail.snapshot_room_seq < targetRoomSeq) {
+        throw new Error(
+          `Room resync snapshot stale: expected at least ${targetRoomSeq}, received ${tail.snapshot_room_seq}.`,
+        );
+      }
+      const stillAccessible = await onRoomAccessInvalidated?.();
+      if (stillAccessible === false) {
+        return;
+      }
+      queryClient.setQueryData<InfiniteData<TeamHubMessagePage>>(
+        messagesQueryKey,
+        {
+          pageParams: [undefined],
+          pages: [tail],
+        },
+      );
+      lastAppliedRoomSeq = tail.snapshot_room_seq;
+      await Promise.all([
+        // Refresh cached single-message queries (e.g. linked messages) whose
+        // reactions or thread summaries may have changed during skipped events.
+        refreshQueriesInBackground(queryClient, {
+          predicate: (query) =>
+            query.queryKey.length > messagesQueryKey.length &&
+            messagesQueryKey.every(
+              (part, index) => query.queryKey[index] === part,
+            ),
+        }),
+        refreshQueriesInBackground(queryClient, {
+          queryKey: roomMembersQueryKey(tenantId, roomId),
+        }),
+        refreshQueriesInBackground(queryClient, {
+          queryKey: tenantActorsQueryKey(tenantId),
+        }),
+        refreshQueriesInBackground(queryClient, {
+          queryKey: tenantAgentsQueryKey(tenantId),
+        }),
+        refreshQueriesInBackground(queryClient, {
+          queryKey: tenantAgentAvailabilityQueryKey(tenantId),
+        }),
+        refreshQueriesInBackground(queryClient, {
+          queryKey: roomDocumentsQueryKey(tenantId, roomId),
+        }),
+        refreshQueriesInBackground(queryClient, {
+          queryKey: roomRoutinesQueryKey(tenantId, roomId),
+        }),
+        refreshQueriesInBackground(queryClient, {
+          queryKey: roomTeamMdQueryKey(tenantId, roomId),
+        }),
+        refreshQueriesInBackground(queryClient, {
+          queryKey: roomBackgroundTasksQueryKey(tenantId, roomId),
+        }),
+      ]);
+    },
   };
 }
 
@@ -103,7 +202,7 @@ async function projectEvent(
   access: {
     currentActorId?: string;
     onMessageCreated?: (message: TeamHubMessage) => void;
-    onRoomAccessInvalidated?: () => Promise<void> | void;
+    onRoomAccessInvalidated?: () => Promise<boolean | void> | boolean | void;
     onTeamMdPublished?: () => void;
   },
 ) {

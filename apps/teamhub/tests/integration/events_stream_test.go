@@ -30,7 +30,14 @@ type eventsStreamHint struct {
 	RoomSeq  int64  `json:"room_seq"`
 }
 
-func newEventsStreamEnv(t *testing.T, heartbeat time.Duration) (*testEnv, *pgxpool.Pool) {
+type eventsStreamRoomResync struct {
+	TenantID string `json:"tenant_id"`
+	RoomID   string `json:"room_id"`
+	RoomSeq  int64  `json:"room_seq"`
+	Reason   string `json:"reason"`
+}
+
+func newEventsStreamEnv(t *testing.T, heartbeat time.Duration, edits ...func(*config.Config)) (*testEnv, *pgxpool.Pool) {
 	t.Helper()
 	artifactRoot := integrationArtifactRoot(t)
 	databaseURL := newIntegrationDatabase(t)
@@ -39,7 +46,7 @@ func newEventsStreamEnv(t *testing.T, heartbeat time.Duration) (*testEnv, *pgxpo
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	application, err := newIntegrationApp(t.Context(), config.ForTest(func(c *config.Config) {
+	allEdits := append([]func(*config.Config){func(c *config.Config) {
 		c.ArtifactStorageRoot = artifactRoot
 		c.DatabaseURL = databaseURL
 		c.SessionTTL = time.Hour
@@ -47,7 +54,8 @@ func newEventsStreamEnv(t *testing.T, heartbeat time.Duration) (*testEnv, *pgxpo
 		c.SSEHeartbeatInterval = heartbeat
 		c.SSEQueueCapacity = 64
 		c.SSEReplayBatchSize = 2
-	}))
+	}}, edits...)
+	application, err := newIntegrationApp(t.Context(), config.ForTest(allEdits...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,4 +238,79 @@ func TestEventsStreamDropsCursorOfAnUnreadableRoom(t *testing.T) {
 			return
 		}
 	}
+}
+
+func TestEventsStreamCapsReplayWhenRoomResyncEnabled(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, _ := newEventsStreamEnv(t, time.Hour, func(c *config.Config) {
+		c.SSEReplayBatchSize = 2
+		c.SSEReplayMaxEvents = 3
+	})
+	alice := env.login("alice", alicePassword)
+	otherDevice := env.login("alice", alicePassword)
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
+	roomID := env.createRoom(alice, acmeTenant, "Replay cap "+suffix, "events-cap-"+suffix)
+	after := currentEventWatermark(t, env, otherDevice, "/v0/rooms/"+roomID+"/events", "latest_room_seq")
+	for index := range 5 {
+		env.createMessage(alice, roomID, fmt.Sprintf("backlog %d", index), fmt.Sprintf("events-cap-%s-%d", suffix, index))
+	}
+
+	t.Run("invalid room_resync value is rejected", func(t *testing.T) {
+		status, _, body := env.request(otherDevice, http.MethodGet, "/v0/events?room="+roomID+":"+strconv.FormatInt(after, 10)+"&room_resync=maybe", nil, "")
+		if status != http.StatusBadRequest {
+			t.Fatalf("status=%d body=%s", status, body)
+		}
+	})
+
+	t.Run("legacy client without room_resync still receives full replay", func(t *testing.T) {
+		response := openSSE(t, otherDevice, env.server.URL+"/v0/events?room="+roomID+":"+strconv.FormatInt(after, 10), 10*time.Second)
+		defer response.Body.Close()
+		reader := bufio.NewReader(response.Body)
+		for expected := after + 1; expected <= after+5; expected++ {
+			if event := nextEventsStreamRoomEvent(t, reader); event.RoomID != roomID || event.RoomSeq != expected {
+				t.Fatalf("legacy replay event=%+v want room_seq=%d", event, expected)
+			}
+		}
+		if resync := nextSSEEvent(t, reader, "stream.resync"); resync.Data != `{"reason":"connected"}` {
+			t.Fatalf("resync=%+v", resync)
+		}
+	})
+
+	t.Run("room_resync skips replay over cap and follows live events after watermark", func(t *testing.T) {
+		response := openSSE(t, otherDevice, env.server.URL+"/v0/events?room="+roomID+":"+strconv.FormatInt(after, 10)+"&room_resync=true", 10*time.Second)
+		defer response.Body.Close()
+		reader := bufio.NewReader(response.Body)
+
+		var sawRoomResync bool
+		for {
+			record, err := readSSERecordResult(reader)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			switch record.Event {
+			case "room.event":
+				t.Fatalf("unexpected historical room.event despite replay cap: %+v", record)
+			case "room.resync":
+				var ev eventsStreamRoomResync
+				decode(t, []byte(record.Data), &ev)
+				if ev.TenantID != acmeTenant || ev.RoomID != roomID || ev.RoomSeq != after+5 || ev.Reason != "replay_limit" {
+					t.Fatalf("room.resync=%+v want room_seq=%d", ev, after+5)
+				}
+				sawRoomResync = true
+			case "stream.resync":
+				if !sawRoomResync {
+					t.Fatalf("stream.resync arrived before room.resync: %+v", record)
+				}
+				if record.Data != `{"reason":"connected"}` {
+					t.Fatalf("stream.resync=%+v", record)
+				}
+				goto live
+			}
+		}
+	live:
+		env.createMessage(alice, roomID, "after cap", "events-cap-live-"+suffix)
+		if event := nextEventsStreamRoomEvent(t, reader); event.RoomID != roomID || event.RoomSeq != after+6 {
+			t.Fatalf("live event=%+v want room_seq=%d", event, after+6)
+		}
+	})
 }

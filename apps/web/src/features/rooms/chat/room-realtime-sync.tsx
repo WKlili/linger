@@ -85,10 +85,11 @@ export function RoomRealtimeSync({
         throw new Error(translate(roomSurfaceMessages.roomOutsideScope));
       }
       queryClient.setQueryData(roomQueryKey(tenantId, roomId), room);
+      return true;
     } catch (error) {
       if (error instanceof TeamHubError && error.status === 404) {
         leaveUnavailableRoom();
-        return;
+        return false;
       }
       throw error;
     }
@@ -135,6 +136,10 @@ export function RoomRealtimeSync({
                 : translate(roomSurfaceMessages.roomRefreshFailed),
             ),
           );
+        },
+        onRoomResync: async (roomSeq) => {
+          await projection.resync(roomSeq);
+          onAppliedRoomSeq?.(projection.getLastAppliedRoomSeq());
         },
         onStatusChange: (nextStatus) => {
           setStatus(nextStatus);

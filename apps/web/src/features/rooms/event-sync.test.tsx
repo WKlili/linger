@@ -330,6 +330,38 @@ describe("TeamHub event signals", () => {
     rooms.stop();
     documents.stop();
   });
+
+  it("refreshes Tenant room list, activity, and work items on room.resync", async () => {
+    const queryClient = new QueryClient();
+    const rooms = observe(queryClient, tenantRoomsQueryKey("tenant-a"));
+    const activity = observe(
+      queryClient,
+      tenantRoomActivityQueryKey("tenant-a"),
+    );
+    const workItems = observe(queryClient, [
+      "teamhub",
+      "tenant-a",
+      "work-items",
+    ]);
+    await vi.waitFor(() => expect(workItems.fetch).toHaveBeenCalledOnce());
+
+    await applyTeamHubEventSignal(queryClient, {
+      resync: {
+        reason: "replay_limit",
+        room_id: "room-1",
+        room_seq: 500,
+        tenant_id: "tenant-a",
+      },
+      type: "room.resync",
+    });
+
+    await vi.waitFor(() => expect(rooms.fetch).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(activity.fetch).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(workItems.fetch).toHaveBeenCalledTimes(2));
+    rooms.stop();
+    activity.stop();
+    workItems.stop();
+  });
 });
 
 describe("TeamHub event sync lifecycle", () => {

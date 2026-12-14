@@ -102,6 +102,13 @@ export function createRunStatusTransport({
           void load();
           return;
         }
+        if (signal.type === "room.resync") {
+          if (signal.resync.room_id === input.roomId) {
+            seenRoomSeq = Math.max(seenRoomSeq, signal.resync.room_seq);
+            void load();
+          }
+          return;
+        }
         if (signal.type === "resource.invalidated") {
           const { hint } = signal;
           if (

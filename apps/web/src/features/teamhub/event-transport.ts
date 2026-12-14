@@ -14,6 +14,7 @@ import type {
   TeamHubInvalidationResource,
   TeamHubResourceInvalidation,
   TeamHubRoomEvent,
+  TeamHubRoomResync,
 } from "./teamhub-types";
 
 // The browser's single business SSE, GET /v0/events. Displayed
@@ -33,6 +34,10 @@ export interface RoomRealtimeSubscription {
   // The Room's summary, read state, or the Account's access to it changed;
   // the subscriber rereads the Room to learn which.
   onRoomInvalidated: () => void;
+  // TeamHub skipped historical replay past its cap and advanced the stream
+  // cursor to roomSeq; the subscriber reloads its tail snapshot before the
+  // next room.event applies.
+  onRoomResync?: (roomSeq: number) => Promise<void> | void;
   onStatusChange?: (status: RoomRealtimeStatus) => void;
   roomId: string;
 }
@@ -40,6 +45,8 @@ export interface RoomRealtimeSubscription {
 export type TeamHubEventSignal =
   // A Room Event of a subscribed Room, after its subscribers applied it.
   | { event: TeamHubRoomEvent; type: "room.event" }
+  // A subscribed Room skipped historical replay and reloaded its latest tail.
+  | { resync: TeamHubRoomResync; type: "room.resync" }
   | { hint: TeamHubResourceInvalidation; type: "resource.invalidated" }
   // Hints before this point may be missing: refetch every displayed
   // hint-scoped resource once.
@@ -159,6 +166,33 @@ export function createTeamHubEventTransport(
     }
   };
 
+  const receiveRoomResync = async (
+    handle: StreamHandle,
+    data: string,
+    connection: EventStreamConnection,
+  ) => {
+    const resync = parseRoomResync(data);
+    if (!resync || !handle.roomIds.has(resync.room_id)) return;
+    for (const entry of [...(rooms.get(resync.room_id) ?? [])]) {
+      const cursor = entry.input.getLastAppliedRoomSeq();
+      if (resync.room_seq <= cursor) continue;
+      if (!entry.input.onRoomResync) {
+        throw new Error(
+          `Room resync unsupported for ${resync.room_id} at ${resync.room_seq}.`,
+        );
+      }
+      await entry.input.onRoomResync(resync.room_seq);
+      if (!connection.isCurrent()) return;
+    }
+    if (
+      connection.isCurrent() &&
+      resync.room_seq > (signaledRoomSeq.get(resync.room_id) ?? 0)
+    ) {
+      signaledRoomSeq.set(resync.room_id, resync.room_seq);
+      signal({ resync, type: "room.resync" });
+    }
+  };
+
   const receiveHint = (handle: StreamHandle, data: string) => {
     const hint = parseInvalidation(data);
     // A resource type this client does not know, such as one a newer TeamHub
@@ -240,6 +274,10 @@ export function createTeamHubEventTransport(
           enqueue(connection, () => receiveHint(handle, data)),
         "room.event": (data, connection) =>
           enqueue(connection, () => receiveRoomEvent(handle, data)),
+        "room.resync": (data, connection) =>
+          enqueue(connection, () =>
+            receiveRoomResync(handle, data, connection),
+          ),
         "stream.resync": (data, connection) =>
           enqueue(connection, () => receiveResync(handle, data, connection)),
       },
@@ -269,11 +307,25 @@ export function createTeamHubEventTransport(
           }
         }
         const url = teamHubUrl(baseUrl, "/v0/events");
+        let attachedRooms = 0;
+        let allSupportRoomResync = true;
         for (const roomId of handle.roomIds) {
           const cursor = roomCursor(roomId);
           if (cursor !== undefined) {
             url.searchParams.append("room", `${roomId}:${cursor}`);
+            attachedRooms += 1;
+            const entries = rooms.get(roomId);
+            if (
+              !entries ||
+              entries.size === 0 ||
+              ![...entries].every((entry) => entry.input.onRoomResync)
+            ) {
+              allSupportRoomResync = false;
+            }
           }
+        }
+        if (attachedRooms > 0 && allSupportRoomResync) {
+          url.searchParams.set("room_resync", "true");
         }
         return url;
       },
@@ -346,6 +398,21 @@ function sameMembers(left: ReadonlySet<string>, right: ReadonlySet<string>) {
 // trusts their shape and only skips what it does not know.
 function parseRoomEvent(data: string) {
   return JSON.parse(data) as TeamHubRoomEvent;
+}
+
+function parseRoomResync(data: string): TeamHubRoomResync | undefined {
+  const resync = JSON.parse(data) as Partial<TeamHubRoomResync>;
+  if (
+    typeof resync.tenant_id !== "string" ||
+    typeof resync.room_id !== "string" ||
+    typeof resync.room_seq !== "number" ||
+    !Number.isSafeInteger(resync.room_seq) ||
+    resync.room_seq < 0 ||
+    typeof resync.reason !== "string"
+  ) {
+    return undefined;
+  }
+  return resync as TeamHubRoomResync;
 }
 
 function parseInvalidation(
