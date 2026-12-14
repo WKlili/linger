@@ -457,7 +457,11 @@ export class DesktopIpcModule implements Module {
     handle(IPC.updateInfo, () => versionInfo());
     handle(IPC.updateSetChannel, async (channel) => {
       const parsed = channelInput.parse(channel);
+      const previous = ctx.config.get().updateChannel ?? "stable";
       ctx.config.update({ updateChannel: parsed });
+      if (parsed !== previous) {
+        ctx.bus.emit("update.channel_changed", parsed);
+      }
       void bundleUpdater?.check();
       return versionInfo();
     });

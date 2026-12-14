@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -58,6 +59,10 @@ func runLocalModelsCLI(ctx context.Context, args []string, environment map[strin
 }
 
 func runLocalModelsStopCLI(ctx context.Context, args []string, environment map[string]string, stdout io.Writer) int {
+	return runLocalModelsStopCLIWithKeys(ctx, args, environment, stdout, nil)
+}
+
+func runLocalModelsStopCLIWithKeys(ctx context.Context, args []string, environment map[string]string, stdout io.Writer, publicKeys map[string]ed25519.PublicKey) int {
 	flags := flag.NewFlagSet("localmodels stop", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var timeout time.Duration
@@ -97,12 +102,14 @@ func runLocalModelsStopCLI(ctx context.Context, args []string, environment map[s
 	moduleDir = strings.TrimSpace(moduleDir)
 	foundationsRoot = strings.TrimSpace(foundationsRoot)
 
+	configuredChannel := ""
 	if configPath != "" {
 		cfg, err := computerconfig.Load(configPath, environment)
 		if err != nil {
 			writeLocalModelsCLIError(stdout, asJSON, fmt.Sprintf("Could not load Computer config: %v", err))
 			return 2
 		}
+		configuredChannel = cfg.LocalModelsUpdateChannel
 		if daemonStateDir == "" {
 			daemonStateDir = cfg.StateDirectory
 		}
@@ -182,7 +189,7 @@ func runLocalModelsStopCLI(ctx context.Context, args []string, environment map[s
 			StateDirectory:  stateDir,
 			BaseDirectory:   baseDir,
 		}
-		handle, _ := resolveStartupLocalModelsTool(configured, environment, false)
+		handle, _ := resolveStartupLocalModelsToolWithChannel(configured, configuredChannel, environment, false, publicKeys)
 		tool = handle.Current()
 	}
 	res, err := localmodels.StopAllOffline(runCtx, tool, environment, localmodels.StopOptions{

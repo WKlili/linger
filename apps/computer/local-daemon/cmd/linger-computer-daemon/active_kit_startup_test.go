@@ -161,15 +161,48 @@ func TestResolveStartupLocalModelsToolUsesVerifiedActiveKit(t *testing.T) {
 		BaseDirectory:   filepath.Join(base, "models"),
 	}
 
-	// 1. Compatible Linger app version boots on verified active.json kit.
-	handle, res := resolveStartupLocalModelsToolWithKeys(bundledTool, map[string]string{
+	// 0. Unsolicited next active.json is rejected & retired under default stable policy.
+	defaultHandle, defaultRes := resolveStartupLocalModelsToolWithKeys(bundledTool, map[string]string{
 		"LINGER_APP_VERSION": "0.2.5",
+	}, true, keys)
+	if defaultRes.Origin != localmodels.KitOriginBundled || !defaultRes.RetiredStale || defaultRes.Reason != "active_channel_disallowed" || defaultHandle.Current().Python != bundledPy {
+		t.Fatalf("expected unsolicited next active kit to retire under default stable policy, got res=%+v tool=%+v", defaultRes, defaultHandle.Current())
+	}
+	if _, err := os.Stat(localmodels.ActiveKitFilePath(toolsRoot)); !os.IsNotExist(err) {
+		t.Fatalf("expected unsolicited next active.json to be retired")
+	}
+
+	// Re-write active.json and opt into next channel via LINGER_LOCALMODELS_UPDATE_CHANNEL.
+	if err := localmodels.WriteActiveKitRecord(toolsRoot, localmodels.ActiveKitRecord{
+		Schema:      localmodels.ActiveKitRecordSchema,
+		ManifestRaw: string(raw),
+		Signature:   sig,
+		Target:      target,
+		KitDir:      activeDir,
+		UpdatedAt:   "2026-12-06T01:02:03Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Compatible Linger app version with opted-in next channel boots on verified active.json kit.
+	handle, res := resolveStartupLocalModelsToolWithKeys(bundledTool, map[string]string{
+		"LINGER_APP_VERSION":                "0.2.5",
+		"LINGER_LOCALMODELS_UPDATE_CHANNEL": localmodels.KitChannelNext,
 	}, true, keys)
 	if res.Origin != localmodels.KitOriginActive || handle.ActiveOrigin() != localmodels.KitOriginActive {
 		t.Fatalf("expected active origin, got res=%+v origin=%q", res, handle.ActiveOrigin())
 	}
 	if cur := handle.Current(); cur == nil || cur.Python != activePy || cur.ModuleDirectory != activeMod {
 		t.Fatalf("expected active python/moduleDir, got %+v", cur)
+	}
+
+	// Desktop beta channel env also enables next active.json.
+	betaHandle, betaRes := resolveStartupLocalModelsToolWithKeys(bundledTool, map[string]string{
+		"LINGER_APP_VERSION":    "0.2.5",
+		"LINGER_UPDATE_CHANNEL": "beta",
+	}, true, keys)
+	if betaRes.Origin != localmodels.KitOriginActive || betaHandle.Current().Python != activePy {
+		t.Fatalf("expected LINGER_UPDATE_CHANNEL=beta to allow next active kit, got res=%+v", betaRes)
 	}
 
 	// 2. Dev override bypasses active.json without retiring it.
@@ -186,7 +219,8 @@ func TestResolveStartupLocalModelsToolUsesVerifiedActiveKit(t *testing.T) {
 
 	// 3. Untrusted production verification fails closed to bundledTool.
 	prodHandle, prodRes := resolveStartupLocalModelsTool(bundledTool, map[string]string{
-		"LINGER_APP_VERSION": "0.2.5",
+		"LINGER_APP_VERSION":                "0.2.5",
+		"LINGER_LOCALMODELS_UPDATE_CHANNEL": localmodels.KitChannelNext,
 	}, true)
 	if prodRes.Origin != localmodels.KitOriginBundled || prodHandle.Current().Python != bundledPy {
 		t.Fatalf("expected untrusted active.json to fail closed to bundled, got %+v", prodRes)
@@ -194,13 +228,33 @@ func TestResolveStartupLocalModelsToolUsesVerifiedActiveKit(t *testing.T) {
 
 	// 4. Incompatible LINGER_APP_VERSION retires active.json cleanly on startup.
 	incompatHandle, incompatRes := resolveStartupLocalModelsToolWithKeys(bundledTool, map[string]string{
-		"LINGER_APP_VERSION": "0.2.0",
+		"LINGER_APP_VERSION":                "0.2.0",
+		"LINGER_LOCALMODELS_UPDATE_CHANNEL": localmodels.KitChannelNext,
 	}, true, keys)
-	if incompatRes.Origin != localmodels.KitOriginBundled || !incompatRes.RetiredStale || incompatHandle.Current().Python != bundledPy {
+	if incompatRes.Origin != localmodels.KitOriginBundled || !incompatRes.RetiredStale || incompatRes.Reason != "active_incompatible" || incompatHandle.Current().Python != bundledPy {
 		t.Fatalf("expected incompatible LINGER_APP_VERSION retirement, got %+v", incompatRes)
 	}
 	if _, err := os.Stat(localmodels.ActiveKitFilePath(toolsRoot)); !os.IsNotExist(err) {
 		t.Fatalf("expected active.json to be retired on incompatible LINGER_APP_VERSION")
+	}
+
+	// 5. Explicit CLI opt-in (RequestedChannel: "next") persists on startup even under default stable policy.
+	if err := localmodels.WriteActiveKitRecord(toolsRoot, localmodels.ActiveKitRecord{
+		Schema:           localmodels.ActiveKitRecordSchema,
+		ManifestRaw:      string(raw),
+		Signature:        sig,
+		Target:           target,
+		KitDir:           activeDir,
+		UpdatedAt:        "2026-12-06T01:02:03Z",
+		RequestedChannel: localmodels.KitChannelNext,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	explicitHandle, explicitRes := resolveStartupLocalModelsToolWithKeys(bundledTool, map[string]string{
+		"LINGER_APP_VERSION": "0.2.5",
+	}, true, keys)
+	if explicitRes.Origin != localmodels.KitOriginActive || explicitRes.RetiredStale || explicitHandle.Current().Python != activePy {
+		t.Fatalf("expected explicit requestedChannel=next to persist under default stable policy, got res=%+v", explicitRes)
 	}
 }
 

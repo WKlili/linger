@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 
 import type { Language } from "../i18n/language.js";
-import type { IMessageStatus } from "../shared/api.js";
+import type { IMessageStatus, UpdateChannel } from "../shared/api.js";
 import type { ComputerUseApp } from "./computer-daemon.js";
 import type { ConfigStore } from "./config.js";
 import type { Logger } from "./log.js";
@@ -50,6 +50,7 @@ export interface BusEvents {
   "setup.open": [];
   "status.changed": [status: { tone: string; label: string }];
   "update.changed": [state: string];
+  "update.channel_changed": [channel: UpdateChannel];
   "update.progress": [];
   // V2 modular incremental update events.
   "bundle.staged": [appVersion: string, changedModules: readonly string[]];

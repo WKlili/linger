@@ -296,10 +296,10 @@ func TestRunLocalModelsUpdateCLIStandaloneEndToEnd(t *testing.T) {
 		"TEST_GATEWAY_TOKEN": makeTestGatewayToken("runner-cli-1"),
 	}
 
-	// 1. Standalone --check (Daemon is not running).
+	// 1. Standalone --check with explicit --channel next (Daemon is not running).
 	var out bytes.Buffer
 	code := runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
-		"--check", "--config", configPath, "--json",
+		"--check", "--channel", "next", "--config", configPath, "--json",
 	}, env, &out, hooks)
 	if code != 0 {
 		t.Fatalf("standalone --check exit=%d out=%s", code, out.String())
@@ -312,10 +312,10 @@ func TestRunLocalModelsUpdateCLIStandaloneEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected standalone --check resp: %+v", checkResp)
 	}
 
-	// 2. Standalone --apply updates active.json and computer.json.
+	// 2. Standalone --apply with explicit --channel next updates active.json and computer.json.
 	out.Reset()
 	code = runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
-		"--apply", "--config", configPath, "--json",
+		"--apply", "--channel", "next", "--config", configPath, "--json",
 	}, env, &out, hooks)
 	if code != 0 {
 		t.Fatalf("standalone --apply exit=%d out=%s", code, out.String())
@@ -335,11 +335,15 @@ func TestRunLocalModelsUpdateCLIStandaloneEndToEnd(t *testing.T) {
 	if !strings.Contains(reloaded.LocalModels.Python, v120SHA) {
 		t.Fatalf("computer.json python was not updated to v120 kit: %q", reloaded.LocalModels.Python)
 	}
-	if _, err := localmodels.ReadVerifiedActiveKit(toolsRoot, localmodels.VerifyKitManifestOptions{
+	verifiedActive, err := localmodels.ReadVerifiedActiveKit(toolsRoot, localmodels.VerifyKitManifestOptions{
 		PublicKeys:    keys,
 		LingerVersion: "0.2.5",
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("active.json failed verification: %v", err)
+	}
+	if verifiedActive.Record.RequestedChannel != localmodels.KitChannelNext {
+		t.Fatalf("expected active.json requestedChannel=%q, got %q", localmodels.KitChannelNext, verifiedActive.Record.RequestedChannel)
 	}
 
 	// 3. Standalone --rollback using ONLY --config computer.json (without
@@ -370,6 +374,178 @@ func TestRunLocalModelsUpdateCLIStandaloneEndToEnd(t *testing.T) {
 	}
 }
 
+func TestRunLocalModelsUpdateCLIExplicitNextChannelOverFormal020PersistsAcrossRestart(t *testing.T) {
+	home := t.TempDir()
+	toolsRoot := filepath.Join(home, "tools", "localmodels")
+	lmState := filepath.Join(home, "runtime", "localmodels", "state")
+	lmBase := filepath.Join(home, "runtime", "localmodels", "models")
+	daemonState := filepath.Join(home, "daemon-state")
+	for _, dir := range []string{toolsRoot, lmState, lmBase, daemonState} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Formal 0.2.0 bundled baseline (no LINGER_LOCALMODELS_UPDATE_CHANNEL override).
+	v020SHA := strings.Repeat("3", 64)
+	_, bundledPy, bundledMod := createRunnableCLIKitDir(t, toolsRoot, v020SHA, "0.2.0", strings.Repeat("3", 40))
+	configPath := writeTestComputerConfig(t, daemonState, bundledPy, bundledMod, lmState, lmBase)
+
+	seed := bytes.Repeat([]byte{0x59}, ed25519.SeedSize)
+	priv := ed25519.NewKeyFromSeed(seed)
+	pub := priv.Public().(ed25519.PublicKey)
+	keyID := "cli-020-next-key"
+	keys := map[string]ed25519.PublicKey{keyID: pub}
+
+	rcCommit := strings.Repeat("4", 40)
+	rcBytes, rcSHA, rcManifestSHA := buildRunnableCLIKitTarball(t, "0.2.1rc1", "0.2.1-rc.1", rcCommit)
+	target := localmodels.CurrentKitTarget()
+	manifestDoc := map[string]any{
+		"schema":       2,
+		"keyId":        keyID,
+		"channel":      localmodels.KitChannelNext,
+		"sequence":     210,
+		"publishedAt":  "2026-12-12T00:00:00Z",
+		"version":      "0.2.1rc1",
+		"npmVersion":   "0.2.1-rc.1",
+		"sourceCommit": rcCommit,
+		"compatibility": map[string]any{
+			"cliContract":      "3.1",
+			"archiveLayout":    "npm-package-v1",
+			"minLingerVersion": "0.2.2",
+			"maxLingerVersion": nil,
+			"minDaemonVersion": "0.2.2",
+			"kitPythonMinor":   "3.12",
+			"maxCatalogModels": 256,
+			"diskSchemas": map[string]string{
+				"runtimeIndex":  "localmodels.runtime-index/v1",
+				"libraryStatus": "localmodels.library-status/v1",
+				"libraryJob":    "localmodels.library-job/v1",
+				"speechStatus":  "localmodels.speech-status/v1",
+				"ttsStatus":     "localmodels.tts-status/v1",
+			},
+			"httpContracts": map[string]int{"speechSidecar": 1, "ttsSidecar": 1},
+		},
+		"rollout": map[string]any{"percent": 100, "salt": "0.2.1rc1"},
+		"runtimeVersions": map[string]string{
+			"claude": "2.1.290",
+			"codex":  "0.170.0",
+			"pi":     "1.3.0",
+		},
+		"runtimeBaselines": map[string]string{
+			"claude": "2.1.282",
+			"codex":  "0.166.0",
+			"pi":     "1.2.0",
+		},
+		"kits": map[string]any{
+			target: map[string]any{
+				"url":            "https://releases.heylinger.com/cli/localmodels/0.2.1rc1/" + target + ".tgz",
+				"sha256":         rcSHA,
+				"bytes":          len(rcBytes),
+				"sourceCommit":   rcCommit,
+				"manifestSha256": rcManifestSHA,
+			},
+		},
+	}
+	rawManifest, err := json.Marshal(manifestDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, rawManifest))
+
+	var nextFeedHits atomic.Int32
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cli/localmodels/channels/v4/next/manifest.json":
+			nextFeedHits.Add(1)
+			_, _ = w.Write(rawManifest)
+		case "/cli/localmodels/channels/v4/next/manifest.json.sig":
+			_, _ = w.Write([]byte(sig))
+		case "/cli/localmodels/0.2.1rc1/" + target + ".tgz":
+			_, _ = w.Write(rcBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	routedClient := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, ts.Listener.Addr().String())
+			},
+		},
+	}
+	hooks := localModelsUpdateCLIHooks{
+		publicKeys:         keys,
+		httpClient:         routedClient,
+		disableNpmFallback: false,
+	}
+	env := map[string]string{
+		"LINGER_APP_VERSION": "0.2.5",
+		"TEST_GATEWAY_TOKEN": makeTestGatewayToken("runner-cli-1"),
+	}
+
+	// Default --check without --channel must NOT touch /next/.
+	var out bytes.Buffer
+	_ = runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
+		"--check", "--config", configPath, "--json",
+	}, env, &out, hooks)
+	if nextFeedHits.Load() != 0 {
+		t.Fatalf("default --check queried next channel %d times; expected 0", nextFeedHits.Load())
+	}
+
+	// Explicit --check --channel next discovers 0.2.1rc1 on formal 0.2.0 baseline.
+	out.Reset()
+	code := runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
+		"--check", "--channel", "next", "--config", configPath, "--json",
+	}, env, &out, hooks)
+	if code != 0 {
+		t.Fatalf("--check --channel next exit=%d out=%s", code, out.String())
+	}
+	var checkResp localModelsUpdateCLIResponse
+	if err := json.Unmarshal(out.Bytes(), &checkResp); err != nil {
+		t.Fatal(err)
+	}
+	if !checkResp.OK || checkResp.Status.State != localmodels.KitUpdateStateAvailable || checkResp.Status.AvailableVersion != "0.2.1rc1" {
+		t.Fatalf("unexpected --check --channel next resp: %+v", checkResp)
+	}
+
+	// Explicit --apply --channel next installs 0.2.1rc1 and persists requestedChannel="next".
+	out.Reset()
+	code = runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
+		"--apply", "--channel", "next", "--config", configPath, "--json",
+	}, env, &out, hooks)
+	if code != 0 {
+		t.Fatalf("--apply --channel next exit=%d out=%s", code, out.String())
+	}
+	var applyResp localModelsUpdateCLIResponse
+	if err := json.Unmarshal(out.Bytes(), &applyResp); err != nil {
+		t.Fatal(err)
+	}
+	if !applyResp.OK || applyResp.Status.State != localmodels.KitUpdateStateUpToDate || applyResp.Status.CurrentVersion != "0.2.1rc1" {
+		t.Fatalf("unexpected --apply --channel next resp: %+v", applyResp)
+	}
+
+	// Simulated daemon restart under default stable env retains the explicitly applied next kit!
+	reloaded, err := computerconfig.Load(configPath, env)
+	if err != nil {
+		t.Fatalf("reload config after --apply --channel next: %v", err)
+	}
+	restartedTool := &localmodels.Tool{
+		Python:          reloaded.LocalModels.Python,
+		ModuleDirectory: reloaded.LocalModels.ModuleDirectory,
+		StateDirectory:  reloaded.LocalModels.StateDirectory,
+		BaseDirectory:   reloaded.LocalModels.BaseDirectory,
+	}
+	handle, restartRes := resolveStartupLocalModelsToolWithChannel(restartedTool, reloaded.LocalModelsUpdateChannel, env, true, keys)
+	if restartRes.Origin != localmodels.KitOriginActive || restartRes.RetiredStale || !strings.Contains(handle.Current().Python, rcSHA) {
+		t.Fatalf("explicit --channel next kit did not survive restart: res=%+v tool=%+v", restartRes, handle.Current())
+	}
+}
+
 func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
 	home := t.TempDir()
 	toolsRoot := filepath.Join(home, "tools", "localmodels")
@@ -391,9 +567,11 @@ func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
 	}
 
 	rawEnv := map[string]string{
-		"LINGER_APP_VERSION":              "0.2.2",
-		"LINGER_LOCALMODELS_KIT_FEED_URL": "https://releases.heylinger.com/cli/localmodels/0.2.0rc1/manifest.json",
-		"HTTPS_PROXY":                     "",
+		"LINGER_APP_VERSION":                "0.2.2",
+		"LINGER_LOCALMODELS_KIT_FEED_URL":   "https://releases.heylinger.com/cli/localmodels/0.2.0rc1/manifest.json",
+		"LINGER_LOCALMODELS_UPDATE_CHANNEL": "next",
+		"LINGER_UPDATE_CHANNEL":             "beta",
+		"HTTPS_PROXY":                       "",
 	}
 	providerEnv := computerconfig.RuntimeEnvironment(rawEnv, "")
 	if providerEnv["LINGER_APP_VERSION"] != "" {
@@ -402,10 +580,16 @@ func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
 	if providerEnv["LINGER_LOCALMODELS_KIT_FEED_URL"] != "" {
 		t.Fatalf("expected RuntimeEnvironment to strip LINGER_LOCALMODELS_KIT_FEED_URL, got %q", providerEnv["LINGER_LOCALMODELS_KIT_FEED_URL"])
 	}
+	if providerEnv["LINGER_LOCALMODELS_UPDATE_CHANNEL"] != "" || providerEnv["LINGER_UPDATE_CHANNEL"] != "" {
+		t.Fatalf("expected RuntimeEnvironment to strip channel env vars, got %+v", providerEnv)
+	}
 
 	handle, _ := resolveStartupLocalModelsTool(bundledTool, rawEnv, false)
 	opts := buildDaemonKitUpdaterOptions(
-		computerconfig.Config{ComputerID: "comp-test"},
+		computerconfig.Config{
+			ComputerID:               "comp-test",
+			LocalModelsUpdateChannel: localmodels.ResolveConfiguredKitChannel("", rawEnv),
+		},
 		"",
 		handle,
 		bundledTool,
@@ -422,6 +606,9 @@ func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
 	}
 	if opts.FeedBaseURL != "https://releases.heylinger.com/cli/localmodels/0.2.0rc1/manifest.json" {
 		t.Fatalf("expected FeedBaseURL from raw env, got %q", opts.FeedBaseURL)
+	}
+	if opts.UpdateChannel != localmodels.KitChannelNext {
+		t.Fatalf("expected UpdateChannel=next from computer config, got %q", opts.UpdateChannel)
 	}
 
 	// Verify the built updater rejects a kit requiring minLingerVersion 0.3.0.
@@ -623,11 +810,12 @@ func TestReconcileStartupLocalModelsConfigRevertsComputerJSONOnRetirement(t *tes
 	}
 
 	env := map[string]string{
-		"LINGER_APP_VERSION": "0.2.5",
-		"TEST_GATEWAY_TOKEN": makeTestGatewayToken("runner-cli-1"),
+		"LINGER_APP_VERSION":                "0.2.5",
+		"LINGER_LOCALMODELS_UPDATE_CHANNEL": localmodels.KitChannelNext,
+		"TEST_GATEWAY_TOKEN":                makeTestGatewayToken("runner-cli-1"),
 	}
 	handle, res := resolveStartupLocalModelsToolWithKeys(v2Tool, env, true, keys)
-	if !res.RetiredStale || res.Origin != localmodels.KitOriginBundled || handle.Current().Python != v1Py {
+	if !res.RetiredStale || res.Reason != "active_incompatible" || res.Origin != localmodels.KitOriginBundled || handle.Current().Python != v1Py {
 		t.Fatalf("expected incompatible active kit retired and fallen back to v1 %q, got handle=%q res=%+v", v1Py, handle.Current().Python, res)
 	}
 	reconcileStartupLocalModelsConfig(configPath, v2Tool, res)

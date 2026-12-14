@@ -33,15 +33,19 @@ import {
   MINIMUM_RUNTIME_BASELINES,
   activeKitFilePath,
   allowedChannelsForBaseline,
+  allowedChannelsForPolicy,
   compareKitVersion,
   currentKitTarget,
   isChannelAllowedForBaseline,
+  isChannelAllowedForPolicy,
   isInRollout,
   isKitCompatibilityError,
   localmodelsToolsRoot,
+  normalizeKitChannel,
   parseEd25519SpkiBase64,
   productionKitPublicKeys,
   readVerifiedActiveKit,
+  resolveConfiguredKitChannel,
   resolveEffectiveToolSource,
   rolloutBucketFor,
   verifyAndValidateLocalmodelsManifest,
@@ -376,6 +380,7 @@ describe("localmodels Schema v2 shared manifest vectors", () => {
         channel: string;
         candidateVersion: string;
         baselineVersion: string;
+        configuredChannel?: string;
         expectAllowed: boolean;
       }>;
       rolloutCases: Array<{
@@ -436,14 +441,26 @@ describe("localmodels Schema v2 shared manifest vectors", () => {
     }
 
     for (const tc of fixture.channelCases) {
+      const label = `${tc.channel} ${tc.candidateVersion} over ${tc.baselineVersion} (policy=${tc.configuredChannel ?? "default"})`;
       expect(
-        isChannelAllowedForBaseline(
+        isChannelAllowedForPolicy(
           tc.channel,
           tc.candidateVersion,
           tc.baselineVersion,
+          tc.configuredChannel,
         ),
-        `${tc.channel} ${tc.candidateVersion} over ${tc.baselineVersion}`,
+        label,
       ).toBe(tc.expectAllowed);
+      if (tc.configuredChannel === undefined) {
+        expect(
+          isChannelAllowedForBaseline(
+            tc.channel,
+            tc.candidateVersion,
+            tc.baselineVersion,
+          ),
+          label,
+        ).toBe(tc.expectAllowed);
+      }
     }
 
     for (const tc of fixture.rolloutCases) {
@@ -462,10 +479,61 @@ describe("localmodels Schema v2 shared manifest vectors", () => {
     ).toThrow(KitManifestError);
 
     expect(allowedChannelsForBaseline("0.1.0")).toEqual(["stable"]);
-    expect(allowedChannelsForBaseline("0.1.0.dev112")).toEqual([
-      "next",
-      "stable",
-    ]);
+    expect(allowedChannelsForBaseline("0.2.0")).toEqual(["stable"]);
+    expect(allowedChannelsForBaseline("0.1.0.dev112")).toEqual(["stable"]);
+    expect(allowedChannelsForBaseline("0.2.0rc4")).toEqual(["stable"]);
+    expect(allowedChannelsForBaseline("")).toEqual(["stable"]);
+    expect(allowedChannelsForBaseline(undefined)).toEqual(["stable"]);
+
+    expect(allowedChannelsForPolicy(undefined)).toEqual(["stable"]);
+    expect(allowedChannelsForPolicy("stable")).toEqual(["stable"]);
+    expect(allowedChannelsForPolicy("unknown")).toEqual(["stable"]);
+    expect(allowedChannelsForPolicy("next")).toEqual(["next", "stable"]);
+    expect(allowedChannelsForPolicy("beta")).toEqual(["next", "stable"]);
+    expect(allowedChannelsForPolicy("canary")).toEqual(["next", "stable"]);
+
+    expect(normalizeKitChannel("beta")).toBe("next");
+    expect(normalizeKitChannel("CANARY")).toBe("next");
+    expect(normalizeKitChannel("next")).toBe("next");
+    expect(normalizeKitChannel("stable")).toBe("stable");
+    expect(normalizeKitChannel("bogus")).toBeUndefined();
+
+    expect(resolveConfiguredKitChannel(undefined, {})).toBe("stable");
+    expect(resolveConfiguredKitChannel("beta", {})).toBe("next");
+    expect(resolveConfiguredKitChannel("canary", {})).toBe("next");
+    expect(
+      resolveConfiguredKitChannel("stable", {
+        LINGER_UPDATE_CHANNEL: "beta",
+      }),
+    ).toBe("next");
+    expect(
+      resolveConfiguredKitChannel("canary", {
+        LINGER_LOCALMODELS_UPDATE_CHANNEL: "stable",
+        LINGER_UPDATE_CHANNEL: "canary",
+      }),
+    ).toBe("stable");
+    expect(
+      resolveConfiguredKitChannel("stable", {
+        LINGER_LOCALMODELS_UPDATE_CHANNEL: "next",
+      }),
+    ).toBe("next");
+    expect(
+      resolveConfiguredKitChannel("invalid", {
+        LINGER_LOCALMODELS_UPDATE_CHANNEL: "invalid",
+        LINGER_UPDATE_CHANNEL: "invalid",
+      }),
+    ).toBe("stable");
+    expect(
+      resolveConfiguredKitChannel("next", {
+        LINGER_LOCALMODELS_UPDATE_CHANNEL: "bogus",
+        LINGER_UPDATE_CHANNEL: "canary",
+      }),
+    ).toBe("stable");
+    expect(
+      resolveConfiguredKitChannel("next", {
+        LINGER_UPDATE_CHANNEL: "bogus",
+      }),
+    ).toBe("stable");
   });
 
   it("keeps MINIMUM_RUNTIME_BASELINES aligned with Go native.MinimumVersions", async () => {
@@ -631,38 +699,92 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
       updatedAt: "2026-12-06T01:02:03Z",
     });
 
-    // 1. Active newer than bundled -> selects active.
+    // 1. Unsolicited next active kit on default stable policy is rejected even over a .devN baseline.
+    const resDefaultRejected = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        retireStale: false,
+      },
+    );
+    expect(resDefaultRejected.origin).toBe("bundled");
+    expect(resDefaultRejected.reason).toBe("active_channel_disallowed");
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+
+    // 2. Opted-in next policy (Desktop beta/canary or LINGER_LOCALMODELS_UPDATE_CHANNEL=next) selects active.
     const resActive = await resolveEffectiveToolSource(
       home,
       bundled.toolSource,
       {
         publicKeys: signer.publicKeys,
         lingerVersion: "0.2.5",
+        updateChannel: "beta",
         retireStale: true,
       },
     );
     expect(resActive.origin).toBe("active");
     expect(resActive.source?.sha256).toBe(activeSha);
 
-    // 2. installedPinnedTool & localmodelsComputerTool pick active kit over older bundled baseline.
+    // 3. installedPinnedTool & localmodelsComputerTool pick active kit when updateChannel opts into next.
     const pinned = await installedPinnedTool(home, bundled.toolSource, {
       publicKeys: signer.publicKeys,
+      updateChannel: "canary",
     });
     expect(pinned?.python).toBe(active.python);
 
     const compTool = await localmodelsComputerTool(home, bundled.toolSource, {
       lingerVersion: "0.2.5",
+      updateChannel: "next",
       publicKeys: signer.publicKeys,
     });
     expect(compTool?.python).toBe(active.python);
     expect(compTool?.moduleDirectory).toBe(active.moduleDir);
 
-    // 3. Stable baseline rejects next channel active kit and retires active.json.
-    const stableBaseline: LocalmodelsToolSource = {
+    // 4. Formal 0.2.0 baseline also accepts opted-in next active kit when Desktop is beta/canary.
+    const formalBaseline: LocalmodelsToolSource = {
       ...bundled.toolSource,
-      version: "0.1.0",
+      version: "0.2.0",
     };
-    const resChannel = await resolveEffectiveToolSource(home, stableBaseline, {
+    const nextOverFormal = await createInstalledKitDir(
+      toolsRoot,
+      "7".repeat(64),
+      "0.2.1rc1",
+      commitNew,
+    );
+    const nextOverFormalManifest = buildSignedManifestRaw(signer, {
+      channel: "next",
+      version: "0.2.1rc1",
+      npmVersion: "0.2.1-rc.1",
+      sha256: "7".repeat(64),
+      sourceCommit: commitNew,
+      manifestSha256: nextOverFormal.manifestSha256,
+      minLingerVersion: "0.2.2",
+    });
+    await writeActiveKitRecord(toolsRoot, {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestRaw: nextOverFormalManifest.manifestRaw,
+      signature: nextOverFormalManifest.signature,
+      target: currentKitTarget(),
+      kitDir: nextOverFormal.kitDir,
+      updatedAt: "2026-12-06T01:02:03Z",
+    });
+    const resNextOverFormal = await resolveEffectiveToolSource(
+      home,
+      formalBaseline,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        updateChannel: "beta",
+        retireStale: true,
+      },
+    );
+    expect(resNextOverFormal.origin).toBe("active");
+    expect(resNextOverFormal.source?.version).toBe("0.2.1rc1");
+
+    // 5. Switching back to default stable policy rejects non-explicit next active kit and retires active.json.
+    const resChannel = await resolveEffectiveToolSource(home, formalBaseline, {
       publicKeys: signer.publicKeys,
       lingerVersion: "0.2.5",
       retireStale: true,
@@ -672,18 +794,67 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     expect(resChannel.reason).toBe("active_channel_disallowed");
     expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
 
-    // 4. Shell upgrade overtake (bundled >= active) retires active.json cleanly.
+    // 6a. Explicit empty string requestedChannel ("") in active.json is accepted as omitted/unset (Go parity).
+    await writeFile(
+      activeKitFilePath(toolsRoot),
+      JSON.stringify({
+        schema: ACTIVE_KIT_RECORD_SCHEMA,
+        manifestRaw: nextOverFormalManifest.manifestRaw,
+        signature: nextOverFormalManifest.signature,
+        target: currentKitTarget(),
+        kitDir: nextOverFormal.kitDir,
+        updatedAt: "2026-12-06T01:02:03Z",
+        requestedChannel: "",
+      }),
+      { mode: 0o600 },
+    );
+    const verifiedEmptyRequested = await readVerifiedActiveKit(toolsRoot, {
+      publicKeys: signer.publicKeys,
+      lingerVersion: "0.2.5",
+    });
+    expect(verifiedEmptyRequested?.record.requestedChannel).toBeUndefined();
+    const resEmptyRequestedBeta = await resolveEffectiveToolSource(
+      home,
+      formalBaseline,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        updateChannel: "beta",
+        retireStale: false,
+      },
+    );
+    expect(resEmptyRequestedBeta.origin).toBe("active");
+    expect(
+      resEmptyRequestedBeta.active?.record.requestedChannel,
+    ).toBeUndefined();
+
+    // 6. Explicit CLI --channel next (requestedChannel: "next") persists on 0.2.0 baseline even under default stable policy.
     await writeActiveKitRecord(toolsRoot, {
       schema: ACTIVE_KIT_RECORD_SCHEMA,
-      manifestRaw,
-      signature,
+      manifestRaw: nextOverFormalManifest.manifestRaw,
+      signature: nextOverFormalManifest.signature,
       target: currentKitTarget(),
-      kitDir: active.kitDir,
+      kitDir: nextOverFormal.kitDir,
       updatedAt: "2026-12-06T01:02:03Z",
+      requestedChannel: "next",
     });
+    const resExplicitNext = await resolveEffectiveToolSource(
+      home,
+      formalBaseline,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        retireStale: true,
+      },
+    );
+    expect(resExplicitNext.origin).toBe("active");
+    expect(resExplicitNext.source?.version).toBe("0.2.1rc1");
+    expect(resExplicitNext.active?.record.requestedChannel).toBe("next");
+
+    // 7. Shell upgrade overtake (bundled >= active) retires even an explicit-next active.json cleanly.
     const newerBundled: LocalmodelsToolSource = {
       ...bundled.toolSource,
-      version: "0.1.0.dev120",
+      version: "0.2.1",
     };
     const resOvertake = await resolveEffectiveToolSource(home, newerBundled, {
       publicKeys: signer.publicKeys,
@@ -781,7 +952,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
       commitNew,
     );
     const { manifestRaw, signature } = buildSignedManifestRaw(signer, {
-      channel: "next",
+      channel: "stable",
       version: "0.1.0.dev115",
       npmVersion: "0.1.0-dev.115",
       sha256: activeSha,

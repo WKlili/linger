@@ -37,10 +37,11 @@ type manifestVectorsFixture struct {
 		ExpectCompare int    `json:"expectCompare"`
 	} `json:"versionCases"`
 	ChannelCases []struct {
-		Channel          string `json:"channel"`
-		CandidateVersion string `json:"candidateVersion"`
-		BaselineVersion  string `json:"baselineVersion"`
-		ExpectAllowed    bool   `json:"expectAllowed"`
+		Channel           string `json:"channel"`
+		CandidateVersion  string `json:"candidateVersion"`
+		BaselineVersion   string `json:"baselineVersion"`
+		ConfiguredChannel string `json:"configuredChannel"`
+		ExpectAllowed     bool   `json:"expectAllowed"`
 	} `json:"channelCases"`
 	RolloutCases []struct {
 		ComputerID     string `json:"computerId"`
@@ -138,11 +139,22 @@ func TestSharedManifestVectors(t *testing.T) {
 	}
 
 	for _, tc := range fixture.ChannelCases {
-		t.Run("channel/"+tc.Channel+"_"+tc.CandidateVersion+"_over_"+tc.BaselineVersion, func(t *testing.T) {
-			got := IsChannelAllowedForBaseline(tc.Channel, tc.CandidateVersion, tc.BaselineVersion)
+		policyLabel := tc.ConfiguredChannel
+		if policyLabel == "" {
+			policyLabel = "default"
+		}
+		t.Run("channel/"+tc.Channel+"_"+tc.CandidateVersion+"_over_"+tc.BaselineVersion+"_policy_"+policyLabel, func(t *testing.T) {
+			got := IsChannelAllowedForPolicy(tc.Channel, tc.CandidateVersion, tc.BaselineVersion, tc.ConfiguredChannel)
 			if got != tc.ExpectAllowed {
-				t.Fatalf("IsChannelAllowedForBaseline(%q, %q, %q) = %v, want %v",
-					tc.Channel, tc.CandidateVersion, tc.BaselineVersion, got, tc.ExpectAllowed)
+				t.Fatalf("IsChannelAllowedForPolicy(%q, %q, %q, %q) = %v, want %v",
+					tc.Channel, tc.CandidateVersion, tc.BaselineVersion, tc.ConfiguredChannel, got, tc.ExpectAllowed)
+			}
+			if tc.ConfiguredChannel == "" {
+				gotBaseline := IsChannelAllowedForBaseline(tc.Channel, tc.CandidateVersion, tc.BaselineVersion)
+				if gotBaseline != tc.ExpectAllowed {
+					t.Fatalf("IsChannelAllowedForBaseline(%q, %q, %q) = %v, want %v",
+						tc.Channel, tc.CandidateVersion, tc.BaselineVersion, gotBaseline, tc.ExpectAllowed)
+				}
 			}
 		})
 	}
@@ -194,10 +206,53 @@ func TestKitManifestEdgeCases(t *testing.T) {
 		t.Fatalf("expected unknown_key_id with empty PublicKeys, got %v", err)
 	}
 
-	if got := AllowedChannelsForBaseline("0.1.0"); len(got) != 1 || got[0] != KitChannelStable {
-		t.Fatalf("AllowedChannelsForBaseline(0.1.0) = %v, want [stable]", got)
+	for _, baseline := range []string{"0.1.0", "0.2.0", "0.1.0.dev112", "0.2.0rc4", ""} {
+		if got := AllowedChannelsForBaseline(baseline); len(got) != 1 || got[0] != KitChannelStable {
+			t.Fatalf("AllowedChannelsForBaseline(%q) = %v, want [stable]", baseline, got)
+		}
 	}
-	if got := AllowedChannelsForBaseline("0.1.0.dev112"); len(got) != 2 || got[0] != KitChannelNext || got[1] != KitChannelStable {
-		t.Fatalf("AllowedChannelsForBaseline(0.1.0.dev112) = %v, want [next stable]", got)
+
+	for _, policy := range []string{"", "stable", "STABLE", "unknown", "nightly"} {
+		if got := AllowedChannelsForPolicy(policy); len(got) != 1 || got[0] != KitChannelStable {
+			t.Fatalf("AllowedChannelsForPolicy(%q) = %v, want [stable]", policy, got)
+		}
+	}
+	if got, ok := NormalizeKitChannel("stable"); !ok || got != KitChannelStable {
+		t.Fatalf("NormalizeKitChannel(stable) = (%q, %v), want (stable, true)", got, ok)
+	}
+	for _, unknown := range []string{"", "unknown", "nightly"} {
+		if got, ok := NormalizeKitChannel(unknown); ok || got != "" {
+			t.Fatalf("NormalizeKitChannel(%q) = (%q, %v), want (\"\", false)", unknown, got, ok)
+		}
+	}
+	for _, policy := range []string{"next", "NEXT", "beta", "Beta", "canary", "CANARY"} {
+		if got := AllowedChannelsForPolicy(policy); len(got) != 2 || got[0] != KitChannelNext || got[1] != KitChannelStable {
+			t.Fatalf("AllowedChannelsForPolicy(%q) = %v, want [next stable]", policy, got)
+		}
+		if got, ok := NormalizeKitChannel(policy); !ok || got != KitChannelNext {
+			t.Fatalf("NormalizeKitChannel(%q) = (%q, %v), want (next, true)", policy, got, ok)
+		}
+	}
+
+	// Verify channel precedence: LINGER_LOCALMODELS_UPDATE_CHANNEL > LINGER_UPDATE_CHANNEL > configured > stable.
+	if got := ResolveConfiguredKitChannel("", nil); got != KitChannelStable {
+		t.Fatalf("ResolveConfiguredKitChannel default = %q, want stable", got)
+	}
+	if got := ResolveConfiguredKitChannel("beta", nil); got != KitChannelNext {
+		t.Fatalf("ResolveConfiguredKitChannel(beta) = %q, want next", got)
+	}
+	if got := ResolveConfiguredKitChannel("stable", map[string]string{EnvDesktopUpdateChannel: "canary"}); got != KitChannelNext {
+		t.Fatalf("ResolveConfiguredKitChannel desktop env override = %q, want next", got)
+	}
+	if got := ResolveConfiguredKitChannel("next", map[string]string{
+		EnvDesktopUpdateChannel:     "canary",
+		EnvLocalModelsUpdateChannel: "stable",
+	}); got != KitChannelStable {
+		t.Fatalf("ResolveConfiguredKitChannel explicit localmodels env override = %q, want stable", got)
+	}
+	if got := ResolveConfiguredKitChannel("next", map[string]string{
+		EnvLocalModelsUpdateChannel: "bogus",
+	}); got != KitChannelStable {
+		t.Fatalf("ResolveConfiguredKitChannel unknown explicit env must fail closed to stable, got %q", got)
 	}
 }

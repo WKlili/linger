@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -201,4 +204,146 @@ exit 1
 		t.Fatalf("daemon-localmodels.lock remained held after SIGTERM: %v", err)
 	}
 	unlock()
+}
+
+func TestResolveSetupToolHonorsConfigLocalModelsUpdateChannel(t *testing.T) {
+	seed := bytes.Repeat([]byte{0x71}, ed25519.SeedSize)
+	priv := ed25519.NewKeyFromSeed(seed)
+	pub := priv.Public().(ed25519.PublicKey)
+	keyID := "setup-cli-channel-key"
+	keys := map[string]ed25519.PublicKey{keyID: pub}
+
+	home := t.TempDir()
+	toolsRoot := filepath.Join(home, "tools", "localmodels")
+	lmState := filepath.Join(home, "runtime", "localmodels", "state")
+	lmBase := filepath.Join(home, "runtime", "localmodels", "models")
+	daemonState := filepath.Join(home, "daemon-state")
+	for _, dir := range []string{toolsRoot, lmState, lmBase, daemonState} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	bundledSHA := strings.Repeat("1", 64)
+	activeSHA := strings.Repeat("2", 64)
+	_, bundledPy, bundledMod, _ := createStartupKitFixture(t, toolsRoot, bundledSHA, "0.2.0", strings.Repeat("a", 40))
+	activeDir, activePy, activeMod, activeManifestSHA := createStartupKitFixture(t, toolsRoot, activeSHA, "0.2.1-rc.1", strings.Repeat("b", 40))
+
+	target := localmodels.CurrentKitTarget()
+	manifestDoc := map[string]any{
+		"schema":       2,
+		"keyId":        keyID,
+		"channel":      localmodels.KitChannelNext,
+		"sequence":     210,
+		"publishedAt":  "2026-12-12T00:00:00Z",
+		"version":      "0.2.1rc1",
+		"npmVersion":   "0.2.1-rc.1",
+		"sourceCommit": strings.Repeat("b", 40),
+		"compatibility": map[string]any{
+			"cliContract":      "3.1",
+			"archiveLayout":    "npm-package-v1",
+			"minLingerVersion": "0.2.2",
+			"maxLingerVersion": nil,
+			"minDaemonVersion": "0.2.2",
+			"kitPythonMinor":   "3.12",
+			"maxCatalogModels": 256,
+			"diskSchemas": map[string]string{
+				"runtimeIndex":  "localmodels.runtime-index/v1",
+				"libraryStatus": "localmodels.library-status/v1",
+				"libraryJob":    "localmodels.library-job/v1",
+				"speechStatus":  "localmodels.speech-status/v1",
+				"ttsStatus":     "localmodels.tts-status/v1",
+			},
+			"httpContracts": map[string]int{"speechSidecar": 1, "ttsSidecar": 1},
+		},
+		"rollout": map[string]any{"percent": 100, "salt": "0.2.1rc1"},
+		"runtimeVersions": map[string]string{
+			"claude": "2.1.290",
+			"codex":  "0.170.0",
+			"pi":     "1.3.0",
+		},
+		"runtimeBaselines": map[string]string{
+			"claude": "2.1.282",
+			"codex":  "0.166.0",
+			"pi":     "1.2.0",
+		},
+		"kits": map[string]any{
+			target: map[string]any{
+				"url":            "https://releases.heylinger.com/cli/localmodels/0.2.1rc1/" + target + ".tgz",
+				"sha256":         activeSHA,
+				"bytes":          1024,
+				"sourceCommit":   strings.Repeat("b", 40),
+				"manifestSha256": activeManifestSHA,
+			},
+		},
+	}
+	rawManifest, err := json.Marshal(manifestDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, rawManifest))
+	if err := localmodels.WriteActiveKitRecord(toolsRoot, localmodels.ActiveKitRecord{
+		Schema:      localmodels.ActiveKitRecordSchema,
+		ManifestRaw: string(rawManifest),
+		Signature:   sig,
+		Target:      target,
+		KitDir:      activeDir,
+		UpdatedAt:   "2026-12-12T00:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	writeCfg := func(updateChannel string) string {
+		t.Helper()
+		cfgDir := t.TempDir()
+		if err := os.Chmod(cfgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		lmCfg := map[string]any{
+			"python":           bundledPy,
+			"module_directory": bundledMod,
+			"state_directory":  lmState,
+			"base_directory":   lmBase,
+		}
+		if updateChannel != "" {
+			lmCfg["update_channel"] = updateChannel
+		}
+		raw, err := json.Marshal(map[string]any{
+			"runner_id":        "runner-setup-ch",
+			"display_name":     "Setup Channel Test",
+			"gateway":          map[string]any{"url": "wss://gateway.example.com/ws", "token_env": "TEST_GATEWAY_TOKEN"},
+			"state_directory":  daemonState,
+			"workspace_grants": []any{},
+			"local_models":     lmCfg,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := filepath.Join(cfgDir, "computer.json")
+		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return cfgPath
+	}
+
+	env := map[string]string{
+		"LINGER_APP_VERSION": "0.2.5",
+		"TEST_GATEWAY_TOKEN": makeTestGatewayToken("runner-setup-ch"),
+	}
+
+	// Default config without update_channel rejects unsolicited next active.json -> bundled.
+	var out bytes.Buffer
+	defaultPaths := setupCLIPaths{configPath: writeCfg("")}
+	code, defaultTool := resolveSetupToolWithKeys(&out, &defaultPaths, env, localmodelsPrepareSchema(), keys)
+	if code != 0 || defaultTool.Python != bundledPy {
+		t.Fatalf("default config resolved code=%d tool=%+v, want bundled %q", code, defaultTool, bundledPy)
+	}
+
+	// Hand-edited computer.json with local_models.update_channel="next" selects active next kit.
+	out.Reset()
+	nextPaths := setupCLIPaths{configPath: writeCfg(localmodels.KitChannelNext)}
+	code, nextTool := resolveSetupToolWithKeys(&out, &nextPaths, env, localmodelsPrepareSchema(), keys)
+	if code != 0 || nextTool.Python != activePy || nextTool.ModuleDirectory != activeMod {
+		t.Fatalf("next config resolved code=%d tool=%+v, want active (%q, %q)", code, nextTool, activePy, activeMod)
+	}
 }

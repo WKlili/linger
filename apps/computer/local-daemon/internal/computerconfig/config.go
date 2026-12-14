@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
@@ -40,6 +41,11 @@ type Config struct {
 	// LocalModels locates the localmodels tool the installer prepared; nil
 	// when this Computer has none.
 	LocalModels *LocalModels
+	// LocalModelsUpdateChannel holds the effective release channel policy
+	// ("stable" or "next") resolved from LINGER_LOCALMODELS_UPDATE_CHANNEL,
+	// LINGER_UPDATE_CHANNEL, optional local_models.update_channel, or default
+	// fail-closed "stable".
+	LocalModelsUpdateChannel string
 	// UIFeatures holds rollout toggles parsed from LINGER_COMPUTER_UI_FEATURES.
 	UIFeatures UIFeatures
 }
@@ -100,6 +106,7 @@ type encodedLocalModels struct {
 	ModuleDirectory string `json:"module_directory"`
 	StateDirectory  string `json:"state_directory"`
 	BaseDirectory   string `json:"base_directory"`
+	UpdateChannel   string `json:"update_channel,omitempty"`
 }
 
 type encodedDesktop struct {
@@ -165,6 +172,7 @@ func Load(path string, environment map[string]string) (Config, error) {
 		desktop = &Desktop{TeamHubCLIDirectory: value.Desktop.TeamHubCLIDirectory, CuaSocket: socket}
 	}
 	var localModels *LocalModels
+	configuredChannel := ""
 	if value.LocalModels != nil {
 		encoded := value.LocalModels
 		for _, path := range []string{encoded.Python, encoded.ModuleDirectory, encoded.StateDirectory, encoded.BaseDirectory} {
@@ -172,11 +180,13 @@ func Load(path string, environment map[string]string) (Config, error) {
 				return Config{}, errors.New("local_models paths must be absolute")
 			}
 		}
+		configuredChannel = encoded.UpdateChannel
 		localModels = &LocalModels{
 			Python: encoded.Python, ModuleDirectory: encoded.ModuleDirectory,
 			StateDirectory: encoded.StateDirectory, BaseDirectory: encoded.BaseDirectory,
 		}
 	}
+	localModelsUpdateChannel := localmodels.ResolveConfiguredKitChannel(configuredChannel, environment)
 	var token string
 	if value.Gateway.TokenFile != "" {
 		if !filepath.IsAbs(value.Gateway.TokenFile) {
@@ -239,7 +249,8 @@ func Load(path string, environment map[string]string) (Config, error) {
 		RuntimePaths:    value.RuntimePaths,
 		EnabledRuntimes: enabledRuntimes, PreferredRuntime: value.PreferredRuntime,
 		WorkspaceGrants: value.WorkspaceGrants, Owners: owners, Desktop: desktop, LocalModels: localModels,
-		UIFeatures: UIFeaturesFromEnv(environment),
+		LocalModelsUpdateChannel: localModelsUpdateChannel,
+		UIFeatures:               UIFeaturesFromEnv(environment),
 	}, nil
 }
 

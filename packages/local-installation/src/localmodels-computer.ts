@@ -38,6 +38,7 @@ export async function localmodelsComputerTool(
   options: {
     signal?: AbortSignal;
     lingerVersion?: string;
+    updateChannel?: string;
     publicKeys?: Readonly<Record<string, KeyObject | string>>;
     /** When false, returns an already-installed verified kit without downloading. Defaults to true. */
     installIfMissing?: boolean;
@@ -54,6 +55,9 @@ export async function localmodelsComputerTool(
         ...(options.lingerVersion
           ? { lingerVersion: options.lingerVersion }
           : {}),
+        ...(options.updateChannel !== undefined
+          ? { updateChannel: options.updateChannel }
+          : {}),
         ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}),
       });
     } catch {
@@ -67,6 +71,9 @@ export async function localmodelsComputerTool(
     const effective = await resolveEffectiveToolSource(home, source, {
       ...(options.lingerVersion
         ? { lingerVersion: options.lingerVersion }
+        : {}),
+      ...(options.updateChannel !== undefined
+        ? { updateChannel: options.updateChannel }
         : {}),
       ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}),
       retireStale: true,

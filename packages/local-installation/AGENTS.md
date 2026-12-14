@@ -754,9 +754,14 @@ profile and logs separate `runtime` and `profile` elapsed seconds when done.
 against the pinned Ed25519 `keyId` registry and resolves
 `<home>/tools/localmodels/active.json` (`linger.localmodels-active/v1`)
 fail-closed against the Shell's bundled `LocalmodelsToolSource` (activating
-verified kits newer than bundled, retiring overtaken or incompatible records
-when `retireStale` is enabled, and enforcing channel gating and
-`LINGER_APP_VERSION` compatibility). `ensureLocalmodelsTool`,
+verified kits newer than bundled, retiring overtaken, channel-disallowed, or
+incompatible records when `retireStale` is enabled, and enforcing channel
+policy and `LINGER_APP_VERSION` compatibility). Default channel policy is
+fail-closed `["stable"]` regardless of bundled version (including `.devN` or
+empty baselines); `next` manifests are accepted only under an explicit `next`
+policy (`LINGER_LOCALMODELS_UPDATE_CHANNEL` > `LINGER_UPDATE_CHANNEL` /
+Desktop `beta`/`canary` > configured `updateChannel`) or an explicit
+`requestedChannel: "next"` persisted in `active.json`. `ensureLocalmodelsTool`,
 `installedPinnedTool`, `localmodelsComputerTool`, and `managed-runtimes.ts`
 reconcile through `resolveEffectiveToolSource`. Passing
 `installIfMissing: false` to `localmodelsComputerTool` returns an

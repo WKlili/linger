@@ -11,6 +11,11 @@ import { createInterface } from "node:readline";
 import { finished } from "node:stream";
 
 import {
+  ENV_LOCALMODELS_UPDATE_CHANNEL,
+  resolveConfiguredKitChannel,
+  type KitChannel,
+} from "@linger/local-installation/localmodels-active";
+import {
   localModelsConfig,
   localmodelsToolFromEnvironment,
   type LocalmodelsComputerTool,
@@ -94,6 +99,12 @@ export interface ComputerDaemonOptions {
   // into standard HTTP_PROXY / HTTPS_PROXY / NO_PROXY when the environment has
   // no explicit HTTPS_PROXY.
   readonly resolveProxy?: (url: string) => Promise<string>;
+  // Reconciles persisted localmodels runtimeEnvironment against distribution.json
+  // and active.json before writing computer/config.json on daemon launch/restart.
+  readonly reconcileLocalmodelsRuntime?: (
+    ctx: ModuleContext,
+    env: Readonly<Record<string, string>>,
+  ) => Promise<void>;
 }
 
 // One desktop application currently controlled by an active Computer Use task.
@@ -304,6 +315,7 @@ export class ComputerDaemonModule implements Module {
   #cancelIdleRestart?: () => void;
   #restarting: Promise<void> = Promise.resolve();
   #env: Readonly<Record<string, string>> | undefined;
+  #launchedKitChannel: KitChannel | undefined;
   #failure: string | undefined;
   // Consecutive launches that never reported a status.
   #startFailures = 0;
@@ -409,10 +421,25 @@ export class ComputerDaemonModule implements Module {
     const envWithDev = this.#options.devLocalmodels
       ? applyDevLocalmodelsEnvironment(baseEnv, this.#options.devLocalmodels)
       : baseEnv;
-    return {
+    const merged: Record<string, string> = {
       ...envWithDev,
       ...(this.#extraEnv ?? {}),
     };
+    merged[ENV_LOCALMODELS_UPDATE_CHANNEL] = resolveConfiguredKitChannel(
+      config.updateChannel,
+      merged,
+    );
+    return merged;
+  }
+
+  #onUpdateChannelChanged(): void {
+    if (!this.#env || !this.#ctx) return;
+    const nextChannel = resolveConfiguredKitChannel(
+      this.#ctx.config.get().updateChannel,
+      { ...this.#env, ...(this.#extraEnv ?? {}) },
+    );
+    if (this.#launchedKitChannel === nextChannel) return;
+    this.#requestRestart(true);
   }
 
   async start(ctx: ModuleContext): Promise<void> {
@@ -420,11 +447,14 @@ export class ComputerDaemonModule implements Module {
     this.#unsubscribe.push(
       // A different (or no) computer identity applies at once.
       ctx.bus.on("computer.changed", () => this.#requestRestart(false)),
-      // New folders or a new name wait for running tasks instead of
-      // cancelling them.
+      // New folders, a new name, or a release-channel change wait for running
+      // tasks instead of cancelling them.
       ctx.bus.on("grants.changed", () => this.#requestRestart(true)),
       ctx.bus.on("computer.renamed", () => this.#requestRestart(true)),
       ctx.bus.on("computer.runtime", () => this.#requestRestart(true)),
+      ctx.bus.on("update.channel_changed", () =>
+        this.#onUpdateChannelChanged(),
+      ),
     );
     const env = this.#options.env ?? {};
     const protect = this.#protect();
@@ -567,7 +597,7 @@ export class ComputerDaemonModule implements Module {
     let startingDriver: HostDriver | undefined;
     let closeProxy: (() => void) | undefined;
     try {
-      const config = ctx.config.get();
+      let config = ctx.config.get();
       if (!config.computerId || !config.tenantId) {
         this.#setConnection("disconnected");
         this.#setState("stopped");
@@ -581,7 +611,34 @@ export class ComputerDaemonModule implements Module {
         this.#setState("stopped");
         return;
       }
+      if (this.#options.reconcileLocalmodelsRuntime) {
+        const rawEnv = { ...this.#env, ...(this.#extraEnv ?? {}) };
+        try {
+          await this.#options.reconcileLocalmodelsRuntime(ctx, rawEnv);
+        } catch (error) {
+          ctx.log.warn("computer_daemon.localmodels_reconcile_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        if (
+          this.#stopping ||
+          this.#child ||
+          this.#driver ||
+          generation !== this.#launchGeneration
+        )
+          return;
+        config = ctx.config.get();
+        if (!config.computerId || !config.tenantId) {
+          this.#setConnection("disconnected");
+          this.#setState("stopped");
+          return;
+        }
+      }
       let env = this.#launchEnvironment(this.#env, config);
+      this.#launchedKitChannel = resolveConfiguredKitChannel(
+        config.updateChannel,
+        env,
+      );
       if (this.#options.resolveProxy) {
         const startedAt = Date.now();
         const directUrls = [

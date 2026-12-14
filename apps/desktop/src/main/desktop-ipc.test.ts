@@ -1241,6 +1241,29 @@ describe("DesktopIpcModule changelog", () => {
     expect(f.updater.check).not.toHaveBeenCalled();
     await f.host.stop("quit");
   });
+
+  it("emits update.channel_changed on IPC.updateSetChannel only when the channel changes", async () => {
+    const f = await fixture({}, { shellVersion: "0.2.5" });
+    const events: string[] = [];
+    f.bus.on("update.channel_changed", (ch) => events.push(ch));
+
+    // Setting the already-active default channel ("stable") does not emit.
+    await f.invoke(IPC.updateSetChannel, SERVER, "stable");
+    expect(events).toEqual([]);
+
+    // Switching stable -> beta persists config and emits once.
+    const betaInfo = await f.invoke(IPC.updateSetChannel, SERVER, "beta");
+    expect(betaInfo).toMatchObject({ channel: "beta" });
+    expect(f.host.ctx.config.get().updateChannel).toBe("beta");
+    expect(events).toEqual(["beta"]);
+
+    // Switching beta -> canary emits; repeating canary does not.
+    await f.invoke(IPC.updateSetChannel, SERVER, "canary");
+    await f.invoke(IPC.updateSetChannel, SERVER, "canary");
+    expect(events).toEqual(["beta", "canary"]);
+
+    await f.host.stop("quit");
+  });
 });
 
 describe("DesktopIpcModule voiceWindow", () => {

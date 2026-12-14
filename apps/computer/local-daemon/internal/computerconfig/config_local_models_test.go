@@ -114,3 +114,81 @@ func TestUpdateLocalModelsToolAtomicallyPreservesOtherFields(t *testing.T) {
 		t.Fatal("expected error when config has no local_models section")
 	}
 }
+
+func TestLocalModelsUpdateChannelPrecedenceAndPreservation(t *testing.T) {
+	root := t.TempDir()
+	oldPy := filepath.Join(root, "tools", "old", "python3")
+	oldMod := filepath.Join(root, "tools", "old", "modules")
+	newPy := filepath.Join(root, "tools", "new", "python3")
+	newMod := filepath.Join(root, "tools", "new", "modules")
+	stateDir := filepath.Join(root, "lm-state")
+	baseDir := filepath.Join(root, "lm-models")
+
+	// Default config and env fail closed to "stable".
+	defaultPath, baseEnv := writeLocalModelsConfigFixture(t, fmt.Sprintf(
+		`,"local_models":{"python":%q,"module_directory":%q,"state_directory":%q,"base_directory":%q}`,
+		oldPy, oldMod, stateDir, baseDir,
+	))
+	loaded, err := Load(defaultPath, baseEnv)
+	if err != nil {
+		t.Fatalf("Load default: %v", err)
+	}
+	if loaded.LocalModelsUpdateChannel != "stable" {
+		t.Fatalf("default LocalModelsUpdateChannel = %q, want stable", loaded.LocalModelsUpdateChannel)
+	}
+
+	// Config local_models.update_channel accepts beta/canary/next -> "next" and survives UpdateLocalModelsTool.
+	betaPath, betaEnv := writeLocalModelsConfigFixture(t, fmt.Sprintf(
+		`,"local_models":{"python":%q,"module_directory":%q,"state_directory":%q,"base_directory":%q,"update_channel":"beta"}`,
+		oldPy, oldMod, stateDir, baseDir,
+	))
+	if err := UpdateLocalModelsTool(betaPath, newPy, newMod); err != nil {
+		t.Fatalf("UpdateLocalModelsTool: %v", err)
+	}
+	loadedBeta, err := Load(betaPath, betaEnv)
+	if err != nil {
+		t.Fatalf("Load beta config: %v", err)
+	}
+	if loadedBeta.LocalModelsUpdateChannel != "next" {
+		t.Fatalf("beta config LocalModelsUpdateChannel = %q, want next", loadedBeta.LocalModelsUpdateChannel)
+	}
+
+	// LINGER_UPDATE_CHANNEL overrides config, and LINGER_LOCALMODELS_UPDATE_CHANNEL overrides both.
+	desktopOverrideEnv := map[string]string{
+		"TEST_TOKEN":            baseEnv["TEST_TOKEN"],
+		"LINGER_UPDATE_CHANNEL": "canary",
+	}
+	loadedDesktop, err := Load(defaultPath, desktopOverrideEnv)
+	if err != nil {
+		t.Fatalf("Load desktop override: %v", err)
+	}
+	if loadedDesktop.LocalModelsUpdateChannel != "next" {
+		t.Fatalf("LINGER_UPDATE_CHANNEL=canary -> %q, want next", loadedDesktop.LocalModelsUpdateChannel)
+	}
+
+	explicitStableEnv := map[string]string{
+		"TEST_TOKEN":                        betaEnv["TEST_TOKEN"],
+		"LINGER_UPDATE_CHANNEL":             "canary",
+		"LINGER_LOCALMODELS_UPDATE_CHANNEL": "stable",
+	}
+	loadedExplicit, err := Load(betaPath, explicitStableEnv)
+	if err != nil {
+		t.Fatalf("Load explicit stable override: %v", err)
+	}
+	if loadedExplicit.LocalModelsUpdateChannel != "stable" {
+		t.Fatalf("LINGER_LOCALMODELS_UPDATE_CHANNEL=stable -> %q, want stable", loadedExplicit.LocalModelsUpdateChannel)
+	}
+
+	// Unknown channel values fail closed to "stable".
+	unknownEnv := map[string]string{
+		"TEST_TOKEN":                        betaEnv["TEST_TOKEN"],
+		"LINGER_LOCALMODELS_UPDATE_CHANNEL": "nightly",
+	}
+	loadedUnknown, err := Load(betaPath, unknownEnv)
+	if err != nil {
+		t.Fatalf("Load unknown env: %v", err)
+	}
+	if loadedUnknown.LocalModelsUpdateChannel != "stable" {
+		t.Fatalf("unknown LINGER_LOCALMODELS_UPDATE_CHANNEL -> %q, want stable", loadedUnknown.LocalModelsUpdateChannel)
+	}
+}

@@ -540,11 +540,17 @@
       "channel": "next",
       "candidateVersion": "0.1.0.dev115",
       "baselineVersion": "0.1.0.dev112",
-      "expectAllowed": true
+      "expectAllowed": false
     },
     {
       "channel": "stable",
       "candidateVersion": "0.1.0",
+      "baselineVersion": "0.1.0.dev112",
+      "expectAllowed": true
+    },
+    {
+      "channel": "stable",
+      "candidateVersion": "0.1.0.dev114",
       "baselineVersion": "0.1.0.dev112",
       "expectAllowed": true
     },
@@ -570,7 +576,68 @@
       "channel": "next",
       "candidateVersion": "0.1.0.dev112",
       "baselineVersion": "",
+      "expectAllowed": false
+    },
+    {
+      "channel": "stable",
+      "candidateVersion": "0.1.0.dev112",
+      "baselineVersion": "",
+      "expectAllowed": false
+    },
+    {
+      "channel": "stable",
+      "candidateVersion": "0.2.0",
+      "baselineVersion": "",
       "expectAllowed": true
+    },
+    {
+      "channel": "next",
+      "candidateVersion": "0.2.1rc1",
+      "baselineVersion": "0.2.0",
+      "configuredChannel": "next",
+      "expectAllowed": true
+    },
+    {
+      "channel": "next",
+      "candidateVersion": "0.2.1.dev1",
+      "baselineVersion": "0.2.0",
+      "configuredChannel": "beta",
+      "expectAllowed": true
+    },
+    {
+      "channel": "next",
+      "candidateVersion": "0.2.1.dev1",
+      "baselineVersion": "0.2.0",
+      "configuredChannel": "canary",
+      "expectAllowed": true
+    },
+    {
+      "channel": "stable",
+      "candidateVersion": "0.2.1",
+      "baselineVersion": "0.2.0",
+      "configuredChannel": "next",
+      "expectAllowed": true
+    },
+    {
+      "channel": "next",
+      "candidateVersion": "0.1.0.dev115",
+      "baselineVersion": "0.1.0.dev112",
+      "configuredChannel": "next",
+      "expectAllowed": true
+    },
+    {
+      "channel": "next",
+      "candidateVersion": "0.2.0rc1",
+      "baselineVersion": "",
+      "configuredChannel": "next",
+      "expectAllowed": true
+    },
+    {
+      "channel": "next",
+      "candidateVersion": "0.2.1rc1",
+      "baselineVersion": "0.2.0",
+      "configuredChannel": "unknown",
+      "expectAllowed": false
     }
   ],
   "rolloutCases": [

@@ -1,5 +1,10 @@
 import { spawn } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  type KeyObject,
+} from "node:crypto";
 import {
   closeSync,
   createReadStream,
@@ -60,7 +65,9 @@ import {
   inspectNativeProcess,
 } from "@linger/local-installation/native-process";
 import {
+  ENV_LOCALMODELS_UPDATE_CHANNEL,
   isValidSemver,
+  resolveConfiguredKitChannel,
   resolveEffectiveToolSource,
 } from "@linger/local-installation/localmodels-active";
 import {
@@ -72,6 +79,7 @@ import {
   bundledToolArchivePath,
   configuredDevTool,
   ensureLocalmodelsTool,
+  installedPinnedTool,
   localmodelsBaseDirectory,
   localmodelsStateDirectory,
   readPublishedTool,
@@ -617,6 +625,9 @@ export interface LocalServerOptions {
   // services resume (used by V2 ReleaseOrchestrator to complete interrupted
   // pre-commit upgrade rollback before LocalServer boots services).
   readonly beforeResume?: () => Promise<void>;
+  // Optional Ed25519 signing keys for localmodels active.json verification;
+  // defaults to the pinned production key registry.
+  readonly kitPublicKeys?: Readonly<Record<string, KeyObject | string>>;
 }
 
 // The starter Room the server makes for a new owner, with their Agents.
@@ -816,6 +827,7 @@ export class LocalServerModule implements Module {
   #offDaemon: (() => void) | undefined;
   #offDaemonConnection: (() => void) | undefined;
   #offComputerChanged: (() => void) | undefined;
+  #reconcileChannelChain: Promise<void> = Promise.resolve();
   #daemonFailure: string | undefined;
   #daemonConnection: string | undefined;
   #signIn: RuntimeSignIn | undefined;
@@ -1100,6 +1112,10 @@ export class LocalServerModule implements Module {
           ...(!process.env.LINGER_APP_VERSION && appVersion
             ? { LINGER_APP_VERSION: appVersion }
             : {}),
+          [ENV_LOCALMODELS_UPDATE_CHANNEL]: resolveConfiguredKitChannel(
+            this.#ctx?.config.get().updateChannel,
+            process.env,
+          ),
         };
       }),
       readPublishedTool(
@@ -2278,6 +2294,10 @@ export class LocalServerModule implements Module {
     if (!env.LINGER_APP_VERSION && appVersion) {
       env.LINGER_APP_VERSION = appVersion;
     }
+    env[ENV_LOCALMODELS_UPDATE_CHANNEL] = resolveConfiguredKitChannel(
+      this.#ctx?.config.get().updateChannel,
+      env,
+    );
     return env;
   }
 
@@ -2296,6 +2316,10 @@ export class LocalServerModule implements Module {
     if (!base.LINGER_APP_VERSION && appVersion) {
       base.LINGER_APP_VERSION = appVersion;
     }
+    base[ENV_LOCALMODELS_UPDATE_CHANNEL] = resolveConfiguredKitChannel(
+      this.#ctx?.config.get().updateChannel,
+      base,
+    );
     return base;
   }
 
@@ -6454,6 +6478,229 @@ export class LocalServerModule implements Module {
     return true;
   }
 
+  // Reconciles config.runtimeEnvironment against distribution.json and
+  // active.json for the effective localmodels update channel, retiring
+  // disallowed next kits strictly after ComputerDaemon stops the old daemon
+  // and before it writes computer/config.json.
+  reconcileLocalmodelsRuntimeEnvironment(options?: {
+    readonly ctx?: ModuleContext;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+  }): Promise<boolean> {
+    let result = false;
+    const next = this.#reconcileChannelChain
+      .catch(() => undefined)
+      .then(async () => {
+        result =
+          await this.#reconcileLocalmodelsRuntimeEnvironmentUnlocked(options);
+      });
+    this.#reconcileChannelChain = next.catch(() => undefined);
+    return next.then(() => result);
+  }
+
+  async #reconcileLocalmodelsRuntimeEnvironmentUnlocked(options?: {
+    readonly ctx?: ModuleContext;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+  }): Promise<boolean> {
+    const ctx = options?.ctx ?? this.#ctx;
+    if (!ctx || this.#abort.signal.aborted || configuredDevTool()) return false;
+    const initialConfig = ctx.config.get();
+    const configuredTool = localmodelsToolFromEnvironment(
+      initialConfig.runtimeEnvironment,
+    );
+    if (!configuredTool) return false;
+
+    const record = await this.#readRecord();
+    if (this.#abort.signal.aborted) return false;
+    const targetHome =
+      record &&
+      (!initialConfig.serverUrl ||
+        sameOrigin(initialConfig.serverUrl, record.origin))
+        ? record.home
+        : this.#home;
+    const toolsRoot = path.resolve(targetHome, "tools", "localmodels");
+    const rel = path.relative(
+      toolsRoot,
+      path.resolve(configuredTool.moduleDirectory),
+    );
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+      return false;
+    }
+
+    const distributionFile = path.join(
+      this.#options.installerDirectory,
+      "distribution.json",
+    );
+    const source = await readPublishedTool(distributionFile);
+    if (!source || this.#abort.signal.aborted) return false;
+
+    const lingerVersion = await this.#resolveAppVersion();
+    if (this.#abort.signal.aborted) return false;
+    const latestBeforeResolve = ctx.config.get();
+    const updateChannel = resolveConfiguredKitChannel(
+      latestBeforeResolve.updateChannel,
+      options?.env ?? process.env,
+    );
+    const effective = await resolveEffectiveToolSource(targetHome, source, {
+      ...(lingerVersion ? { lingerVersion } : {}),
+      updateChannel,
+      retireStale: true,
+      ...(this.#options.platform ? { platform: this.#options.platform } : {}),
+      ...(this.#options.arch ? { arch: this.#options.arch } : {}),
+      ...(this.#options.kitPublicKeys
+        ? { publicKeys: this.#options.kitPublicKeys }
+        : {}),
+    });
+    if (!effective.source || this.#abort.signal.aborted) return false;
+
+    const platform = this.#options.platform ?? process.platform;
+    const expectedKitDir = path.resolve(toolsRoot, effective.source.sha256);
+    const configuredKitDir = kitDirForModuleDirectory(
+      configuredTool.moduleDirectory,
+    );
+    if (
+      effective.origin === "bundled" &&
+      !effective.retiredStale &&
+      sameKitDirectory(configuredKitDir, expectedKitDir, platform) &&
+      (await isExistingLocalmodelsTool(configuredTool))
+    ) {
+      return false;
+    }
+
+    let resolvedTool: { python: string; moduleDir: string } | undefined;
+    if (effective.origin === "active" && effective.active) {
+      resolvedTool = {
+        python: effective.active.python,
+        moduleDir: effective.active.moduleDir,
+      };
+    } else {
+      try {
+        const installed = await installedPinnedTool(
+          targetHome,
+          effective.source,
+          {
+            ...(lingerVersion ? { lingerVersion } : {}),
+            updateChannel,
+            ...(this.#options.platform
+              ? { platform: this.#options.platform }
+              : {}),
+            ...(this.#options.arch ? { arch: this.#options.arch } : {}),
+            ...(this.#options.kitPublicKeys
+              ? { publicKeys: this.#options.kitPublicKeys }
+              : {}),
+          },
+        );
+        if (installed) {
+          resolvedTool = {
+            python: installed.python,
+            moduleDir: installed.moduleDir,
+          };
+        }
+      } catch {
+        resolvedTool = undefined;
+      }
+    }
+    if (this.#abort.signal.aborted) return false;
+
+    const currentConfig = ctx.config.get();
+    const currentTool = localmodelsToolFromEnvironment(
+      currentConfig.runtimeEnvironment,
+    );
+    if (!currentTool) return false;
+
+    if (resolvedTool) {
+      const candidateEnvironment: Record<string, string> = {
+        ...(currentConfig.runtimeEnvironment ?? {}),
+        ...localmodelsToolEnvironment({
+          python: resolvedTool.python,
+          moduleDirectory: resolvedTool.moduleDir,
+          stateDirectory: currentTool.stateDirectory,
+          baseDirectory: currentTool.baseDirectory,
+        }),
+      };
+      if (
+        isDeepStrictEqual(
+          currentConfig.runtimeEnvironment ?? {},
+          candidateEnvironment,
+        )
+      ) {
+        return false;
+      }
+      // Cancel any in-flight background kit staging from the prior channel
+      // before updating runtimeEnvironment so it cannot overwrite the change.
+      await this.#cancelBackgroundLocalmodelsTool();
+      if (this.#abort.signal.aborted) return false;
+      const latestConfig = ctx.config.get();
+      const latestTool = localmodelsToolFromEnvironment(
+        latestConfig.runtimeEnvironment,
+      );
+      if (!latestTool) return false;
+      const nextEnvironment: Record<string, string> = {
+        ...(latestConfig.runtimeEnvironment ?? {}),
+        ...localmodelsToolEnvironment({
+          python: resolvedTool.python,
+          moduleDirectory: resolvedTool.moduleDir,
+          stateDirectory: latestTool.stateDirectory,
+          baseDirectory: latestTool.baseDirectory,
+        }),
+      };
+      if (
+        isDeepStrictEqual(
+          latestConfig.runtimeEnvironment ?? {},
+          nextEnvironment,
+        )
+      ) {
+        return false;
+      }
+      ctx.config.update({ runtimeEnvironment: nextEnvironment });
+      ctx.log.info("local_server.runtime_tool_reconciled", {
+        sha256: effective.source.sha256.slice(0, 12),
+        origin: effective.origin,
+        reason: effective.reason,
+        retiredStale: effective.retiredStale,
+        updateChannel,
+      });
+      return true;
+    }
+
+    const currentKitDir =
+      kitDirForModuleDirectory(currentTool.moduleDirectory) ??
+      path.dirname(path.resolve(currentTool.moduleDirectory));
+    if (sameKitDirectory(currentKitDir, expectedKitDir, platform)) {
+      return false;
+    }
+    // Preserve working kit paths across Shell upgrades when the newly pinned
+    // bundled kit is not yet unpacked on disk (both no_active_record and
+    // bundled_overtook_active); only clear stale paths when the active kit is
+    // disallowed by channel policy, incompatible, or failed verification.
+    if (
+      effective.reason !== "active_channel_disallowed" &&
+      effective.reason !== "active_incompatible" &&
+      effective.reason !== "active_unverified"
+    ) {
+      return false;
+    }
+    await this.#cancelBackgroundLocalmodelsTool();
+    if (this.#abort.signal.aborted) return false;
+    const latestConfig = ctx.config.get();
+    if (!localmodelsToolFromEnvironment(latestConfig.runtimeEnvironment)) {
+      return false;
+    }
+    const nextEnvironment: Record<string, string> = {
+      ...(latestConfig.runtimeEnvironment ?? {}),
+    };
+    delete nextEnvironment.LINGER_LOCALMODELS_PYTHON;
+    delete nextEnvironment.LINGER_LOCALMODELS_MODULE_DIR;
+    this.#runtimeToolVerifiedByInstaller = false;
+    ctx.config.update({ runtimeEnvironment: nextEnvironment });
+    ctx.log.info("local_server.runtime_tool_cleared_stale", {
+      reason: effective.reason,
+      retiredStale: effective.retiredStale,
+      updateChannel,
+    });
+    this.#scheduleBackgroundLocalmodelsTool(targetHome);
+    return true;
+  }
+
   #cancelBackgroundLocalmodelsTool(): Promise<void> {
     const active = this.#backgroundTool;
     if (!active) return Promise.resolve();
@@ -6535,7 +6782,16 @@ export class LocalServerModule implements Module {
     if (signal.aborted) return;
     const effective = await resolveEffectiveToolSource(home, source, {
       ...(lingerVersion ? { lingerVersion } : {}),
+      updateChannel: resolveConfiguredKitChannel(
+        this.#ctx?.config.get().updateChannel,
+        process.env,
+      ),
       retireStale: true,
+      ...(this.#options.platform ? { platform: this.#options.platform } : {}),
+      ...(this.#options.arch ? { arch: this.#options.arch } : {}),
+      ...(this.#options.kitPublicKeys
+        ? { publicKeys: this.#options.kitPublicKeys }
+        : {}),
     });
     if (!effective.source || signal.aborted) return;
     const startedAt = Date.now();
@@ -9152,6 +9408,17 @@ function normalizeRequestedAt(
 }
 
 const KIT_SHA256_DIR_PATTERN = /^[a-f0-9]{64}$/;
+
+function sameKitDirectory(
+  left: string | undefined,
+  right: string,
+  platform: NodeJS.Platform,
+): boolean {
+  if (!left) return false;
+  return platform === "win32"
+    ? left.toLowerCase() === right.toLowerCase()
+    : left === right;
+}
 
 function kitDirForModuleDirectory(moduleDirectory: string): string | undefined {
   let current = path.resolve(moduleDirectory);

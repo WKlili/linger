@@ -147,16 +147,30 @@
     refresh wired `SpeechLibrary`/`TtsLibrary` publishers without restarting the
     Daemon. `KitUpdater` performs silent background metadata-only checks (90 s
     initial delay plus bounded jitter, 6 h interval; disabled under
-    `LINGER_LOCALMODELS_DEV_*`) against signed channel feeds (probing
-    `channels/v4/<ch>/` first, falling back to root `channels/<ch>/` only when
-    v4 is absent or ineligible for non-kill-switch reasons such as partial
-    rollout exclusion or a higher version floor — never bypassing an explicit
-    `rollout.percent == 0` kill-switch or a locally rejected version in
-    `rejected.json` — and going straight to region-ordered npm dist-tag
-    fallback on transport/5xx errors; optional `LINGER_LOCALMODELS_KIT_FEED_URL`
-    overrides
-    the default feed URL), never auto-downloading or auto-applying without an
-    explicit trigger. On apply, it reuses any already-verified shared Python
+    `LINGER_LOCALMODELS_DEV_*`) against signed channel feeds. Channel
+    subscription defaults fail-closed to `["stable"]` regardless of bundled
+    baseline version (including `.devN`, `rc`, formal semver, or empty
+    baselines); opting into `next` requires an explicit channel policy
+    (`LINGER_LOCALMODELS_UPDATE_CHANNEL` > `LINGER_UPDATE_CHANNEL` / Desktop
+    `beta`/`canary` > `computer.json` `local_models.update_channel`, which
+    polls `["next", "stable"]`), an explicit `--channel next` CLI/control
+    request (which persists `requestedChannel: "next"` in `active.json` so it
+    survives restarts even on a formal baseline until overtaken or rolled back,
+    while unsolicited `next` records under default `stable` are retired with
+    `active_channel_disallowed`), or a direct `/manifest.json` feed URL.
+    Channel checks probe `channels/v4/<ch>/` first, falling back to root
+    `channels/<ch>/` only when v4 is absent (HTTP 403/404) or ineligible for
+    non-kill-switch reasons such as partial rollout exclusion or a higher
+    version floor — never bypassing an explicit `rollout.percent == 0`
+    kill-switch, a locally rejected version in `rejected.json`, or a v4
+    verification/policy failure (such as an invalid Ed25519 signature).
+    Explicit HTTP 403/404 responses on v4 (even if the legacy root probe
+    encounters a 5xx or transport error) or on root mean the channel
+    pointer is unpublished and never fall back to npm dist-tags; region-ordered
+    npm dist-tag fallback runs strictly on transport/DNS/timeout or HTTP 5xx
+    CDN outages (optional `LINGER_LOCALMODELS_KIT_FEED_URL` overrides
+    the default feed URL). `KitUpdater` never auto-downloads or auto-applies
+    without an explicit trigger. On apply, it reuses any already-verified shared Python
     runtime for `npm-package-v2` kits (downloading only the thin kit on cache
     hit) or downloads via region-ordered mirrors over
     `netguard`-hardened HTTPS with exact SHA-256 verification, unpacks safely

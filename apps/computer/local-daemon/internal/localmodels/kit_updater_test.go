@@ -327,6 +327,7 @@ func TestKitUpdaterSilentCheckAndBackgroundPollNoTarballDownload(t *testing.T) {
 		ComputerID:         "comp-1",
 		LingerVersion:      "0.2.5",
 		DaemonVersion:      "0.75.0",
+		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
 		DisableNpmFallback: true,
@@ -432,6 +433,7 @@ func TestKitUpdaterIncompatibleManifestSurfacesReasonAndMinLinger(t *testing.T) 
 				ComputerID:         "comp-1",
 				LingerVersion:      "0.2.5",
 				DaemonVersion:      "0.75.0",
+				UpdateChannel:      KitChannelNext,
 				PublicKeys:         env.signer.publicKeys(),
 				HTTPClient:         newRoutedTLSClient(ts),
 				DisableNpmFallback: true,
@@ -479,6 +481,7 @@ func TestKitUpdaterRolloutZeroKillSwitchBlocksManualCheck(t *testing.T) {
 		ComputerID:         "comp-1",
 		LingerVersion:      "0.2.5",
 		DaemonVersion:      "0.75.0",
+		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
 		DisableNpmFallback: true,
@@ -543,6 +546,7 @@ func TestKitUpdaterAntiRollbackSequenceGuard(t *testing.T) {
 		ComputerID:         "comp-1",
 		LingerVersion:      "0.2.5",
 		DaemonVersion:      "0.75.0",
+		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
 		DisableNpmFallback: true,
@@ -579,7 +583,7 @@ func TestKitUpdaterNpmDistTagFallbackAndMetaTarball(t *testing.T) {
 			mu.Unlock()
 			switch {
 			case strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/"):
-				http.Error(w, "forbidden", http.StatusForbidden)
+				http.Error(w, "cdn outage", http.StatusServiceUnavailable)
 			case r.Host == "registry.npmmirror.com" && r.URL.Path == "/@simplexai/localmodels/next":
 				_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.120"}`))
 			case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev120/manifest.json":
@@ -718,6 +722,7 @@ func TestKitUpdaterMirrorFailoverPermissionsAndBytecodeMtime(t *testing.T) {
 		ComputerID:         "comp-1",
 		LingerVersion:      "0.2.5",
 		DaemonVersion:      "0.75.0",
+		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
 		DisableNpmFallback: true,
@@ -786,6 +791,7 @@ func TestKitUpdaterFailClosedSecurityRejections(t *testing.T) {
 			ToolsRoot:          env.toolsRoot,
 			StateDirectory:     env.stateDir,
 			BaseDirectory:      env.baseDir,
+			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
 			DisableNpmFallback: true,
@@ -830,6 +836,7 @@ func TestKitUpdaterFailClosedSecurityRejections(t *testing.T) {
 			ToolsRoot:          env.toolsRoot,
 			StateDirectory:     env.stateDir,
 			BaseDirectory:      env.baseDir,
+			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
 			DisableNpmFallback: true,
@@ -884,6 +891,7 @@ func TestKitUpdaterFailClosedSecurityRejections(t *testing.T) {
 			ToolsRoot:          env.toolsRoot,
 			StateDirectory:     env.stateDir,
 			BaseDirectory:      env.baseDir,
+			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
 			DisableNpmFallback: true,
@@ -982,6 +990,7 @@ func TestKitUpdaterWaitingForJobsDefersWhilePreservingActiveLLMLeases(t *testing
 		Tts:                tts,
 		LingerVersion:      "0.2.5",
 		DaemonVersion:      "0.75.0",
+		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
 		DisableNpmFallback: true,
@@ -1106,6 +1115,7 @@ func TestKitUpdaterHotSwapMigrateCacheInvalidationAndPruneSafety(t *testing.T) {
 		Tts:            tts,
 		LingerVersion:  "0.2.5",
 		DaemonVersion:  "0.75.0",
+		UpdateChannel:  KitChannelNext,
 		PublicKeys:     env.signer.publicKeys(),
 		HTTPClient:     newRoutedTLSClient(ts),
 		UpdateComputerConfig: func(py, mod string) error {
@@ -1204,6 +1214,7 @@ func TestKitUpdaterAutoRollbackRejectedAndForceRetry(t *testing.T) {
 		Library:        lib,
 		LingerVersion:  "0.2.5",
 		DaemonVersion:  "0.75.0",
+		UpdateChannel:  KitChannelNext,
 		PublicKeys:     env.signer.publicKeys(),
 		HTTPClient:     newRoutedTLSClient(ts),
 		UpdateComputerConfig: func(py, _ string) error {
@@ -1288,6 +1299,7 @@ func TestKitUpdaterAutoRollbackRejectedAndForceRetry(t *testing.T) {
 		Library:            lib,
 		LingerVersion:      "0.2.5",
 		DaemonVersion:      "0.75.0",
+		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(healedTS),
 		DisableNpmFallback: true,
@@ -1350,6 +1362,7 @@ func TestKitUpdaterManualRollbackRestoresPreviousAndBundled(t *testing.T) {
 		Library:        lib,
 		LingerVersion:  "0.2.5",
 		DaemonVersion:  "0.75.0",
+		UpdateChannel:  KitChannelNext,
 		PublicKeys:     env.signer.publicKeys(),
 		HTTPClient:     newRoutedTLSClient(ts),
 		UpdateComputerConfig: func(py, _ string) error {
@@ -1493,6 +1506,7 @@ func TestKitUpdaterRollbackAcrossRestartPreservesBundledBaseline(t *testing.T) {
 		BaseDirectory:      env.baseDir,
 		LingerVersion:      "0.2.5",
 		DaemonVersion:      "0.2.5",
+		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
 		DisableNpmFallback: true,
@@ -1527,6 +1541,7 @@ func TestKitUpdaterRollbackAcrossRestartPreservesBundledBaseline(t *testing.T) {
 			LingerVersion: "0.2.5",
 			DaemonVersion: "0.2.5",
 		},
+		UpdateChannel: KitChannelNext,
 	})
 	if res.Origin != KitOriginActive || res.BundledTool == nil || res.BundledTool.Python != env.bundled.Python {
 		t.Fatalf("expected restart resolution to recover bundled v1 baseline, got %+v", res)
@@ -1540,6 +1555,7 @@ func TestKitUpdaterRollbackAcrossRestartPreservesBundledBaseline(t *testing.T) {
 		BaseDirectory:      env.baseDir,
 		LingerVersion:      "0.2.5",
 		DaemonVersion:      "0.2.5",
+		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
 		DisableNpmFallback: true,
@@ -1627,6 +1643,7 @@ func TestKitUpdaterVerifyLiveSwapAbortsOnStopAllWithoutRejecting(t *testing.T) {
 				BaseDirectory:      env.baseDir,
 				LingerVersion:      "0.2.5",
 				DaemonVersion:      "0.2.5",
+				UpdateChannel:      KitChannelNext,
 				Library:            lib,
 				PublicKeys:         env.signer.publicKeys(),
 				HTTPClient:         newRoutedTLSClient(ts),
@@ -1736,6 +1753,7 @@ func TestKitUpdaterVerifyLiveSwapCanceledDoesNotRejectKit(t *testing.T) {
 		BaseDirectory:      env.baseDir,
 		LingerVersion:      "0.2.5",
 		DaemonVersion:      "0.2.5",
+		UpdateChannel:      KitChannelNext,
 		Library:            lib,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
@@ -1824,6 +1842,7 @@ func TestKitUpdaterCloseCancelsAndWaitsForInFlightApply(t *testing.T) {
 		BaseDirectory:      env.baseDir,
 		LingerVersion:      "0.2.5",
 		DaemonVersion:      "0.2.5",
+		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
 		DisableNpmFallback: true,
@@ -2410,6 +2429,7 @@ func TestKitUpdaterMigrateStructuredObjectsPruneBehavior(t *testing.T) {
 			BaseDirectory:      env.baseDir,
 			LingerVersion:      "0.2.5",
 			DaemonVersion:      "0.75.0",
+			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
 			DisableNpmFallback: true,
@@ -2475,6 +2495,7 @@ func TestKitUpdaterMigrateStructuredObjectsPruneBehavior(t *testing.T) {
 			BaseDirectory:      env.baseDir,
 			LingerVersion:      "0.2.5",
 			DaemonVersion:      "0.75.0",
+			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
 			DisableNpmFallback: true,
@@ -2531,6 +2552,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 			ComputerID:         "comp-1",
 			LingerVersion:      "0.2.5",
 			DaemonVersion:      "0.75.0",
+			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(initTS),
 			DisableNpmFallback: true,
@@ -2552,7 +2574,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/"):
-				http.Error(w, "forbidden", http.StatusForbidden)
+				http.Error(w, "cdn outage", http.StatusServiceUnavailable)
 			case r.Host == "registry.npmmirror.com" && r.URL.Path == "/@simplexai/localmodels/next":
 				mu.Lock()
 				queriedRegistries = append(queriedRegistries, r.Host)
@@ -2586,6 +2608,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 			ComputerID:       "comp-1",
 			LingerVersion:    "0.2.5",
 			DaemonVersion:    "0.75.0",
+			UpdateChannel:    KitChannelNext,
 			PublicKeys:       env.signer.publicKeys(),
 			HTTPClient:       newRoutedTLSClient(ts),
 			DisableAutoCheck: true,
@@ -2615,7 +2638,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/"):
-				http.Error(w, "forbidden", http.StatusForbidden)
+				http.Error(w, "cdn outage", http.StatusServiceUnavailable)
 			case r.Host == "registry.npmmirror.com" && r.URL.Path == "/@simplexai/localmodels/next":
 				_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.113"}`))
 			case r.Host == "registry.npmjs.org" && r.URL.Path == "/@simplexai/localmodels/next":
@@ -2659,7 +2682,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/"):
-				http.Error(w, "forbidden", http.StatusForbidden)
+				http.Error(w, "cdn outage", http.StatusServiceUnavailable)
 			case r.URL.Path == "/@simplexai/localmodels/next":
 				_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.113"}`))
 			case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev113/manifest.json":
@@ -2681,6 +2704,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 			ComputerID:       "comp-1",
 			LingerVersion:    "0.2.5",
 			DaemonVersion:    "0.75.0",
+			UpdateChannel:    KitChannelNext,
 			PublicKeys:       env.signer.publicKeys(),
 			HTTPClient:       newRoutedTLSClient(ts),
 			DisableAutoCheck: true,
@@ -2752,7 +2776,7 @@ func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
 		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/"):
-				http.Error(w, "forbidden", http.StatusForbidden)
+				http.Error(w, "cdn outage", http.StatusServiceUnavailable)
 			case r.URL.Path == "/@simplexai/localmodels/next":
 				if serveSameVersion.Load() {
 					_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.114"}`))
@@ -2959,6 +2983,7 @@ func TestKitUpdaterKitMigrateFailureTriggersRollbackAndPreservesActiveLeases(t *
 				Library:        lib,
 				LingerVersion:  "0.2.5",
 				DaemonVersion:  "0.79.0",
+				UpdateChannel:  KitChannelNext,
 				PublicKeys:     env.signer.publicKeys(),
 				HTTPClient:     newRoutedTLSClient(ts),
 				UpdateComputerConfig: func(py, _ string) error {
@@ -3160,6 +3185,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 				Library:            lib,
 				LingerVersion:      "0.2.5",
 				DaemonVersion:      "0.79.0",
+				UpdateChannel:      KitChannelNext,
 				PublicKeys:         env.signer.publicKeys(),
 				HTTPClient:         newRoutedTLSClient(ts),
 				DisableNpmFallback: true,
@@ -3281,6 +3307,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 				Library:            lib,
 				LingerVersion:      "0.2.5",
 				DaemonVersion:      "0.79.0",
+				UpdateChannel:      KitChannelNext,
 				PublicKeys:         env.signer.publicKeys(),
 				HTTPClient:         newRoutedTLSClient(ts),
 				DisableNpmFallback: true,
@@ -3351,6 +3378,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 			Library:            lib,
 			LingerVersion:      "0.2.5",
 			DaemonVersion:      "0.79.0",
+			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
 			DisableNpmFallback: true,
@@ -3419,6 +3447,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 			Library:            lib,
 			LingerVersion:      "0.2.5",
 			DaemonVersion:      "0.79.0",
+			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
 			DisableNpmFallback: true,
@@ -3505,6 +3534,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 			Library:            lib,
 			LingerVersion:      "0.2.5",
 			DaemonVersion:      "0.79.0",
+			UpdateChannel:      KitChannelNext,
 			PublicKeys:         env.signer.publicKeys(),
 			HTTPClient:         newRoutedTLSClient(ts),
 			DisableNpmFallback: true,
@@ -3515,6 +3545,544 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 		st, err := updater.Apply(context.Background(), KitApplyOptions{})
 		if err != nil || st.State != KitUpdateStateUpToDate || st.CurrentVersion != "0.1.0.dev134" {
 			t.Fatalf("normal empty library Apply failed: st=%+v err=%v", st, err)
+		}
+	})
+}
+
+func TestKitUpdaterDefaultChannelFailClosedOnDevAndEmptyBaseline(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		bundledVersion string
+		clearBaseline  bool
+	}{
+		{name: "dev_baseline_never_queries_next", bundledVersion: "0.1.0.dev113"},
+		{name: "empty_baseline_never_queries_next", bundledVersion: "0.1.0.dev113", clearBaseline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupKitUpdaterTestEnv(t, tc.bundledVersion)
+			stableArch := buildRunnableKitArchive(t, "0.2.0", strings.Repeat("1", 40), fakeKitPythonConfig{})
+			stableRaw, stableSig := signKitManifestForArchive(t, env.signer, KitChannelStable, 200, stableArch, nil, nil)
+			nextArch := buildRunnableKitArchive(t, "0.2.1rc1", strings.Repeat("2", 40), fakeKitPythonConfig{})
+			nextRaw, nextSig := signKitManifestForArchive(t, env.signer, KitChannelNext, 205, nextArch, nil, nil)
+
+			var (
+				stablePublished atomic.Bool
+				nextHits        atomic.Int32
+				npmHits         atomic.Int32
+			)
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.Host, "npmjs.org") || strings.Contains(r.Host, "npmmirror.com") {
+					npmHits.Add(1)
+					if r.URL.Path == "/@simplexai/localmodels/next" {
+						_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.2.1-rc.1"}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.2.0"}`))
+					return
+				}
+				switch r.URL.Path {
+				case "/cli/localmodels/channels/v4/next/manifest.json", "/cli/localmodels/channels/next/manifest.json":
+					nextHits.Add(1)
+					_, _ = w.Write(nextRaw)
+				case "/cli/localmodels/channels/v4/next/manifest.json.sig", "/cli/localmodels/channels/next/manifest.json.sig":
+					nextHits.Add(1)
+					_, _ = w.Write([]byte(nextSig))
+				case "/cli/localmodels/channels/v4/stable/manifest.json":
+					if !stablePublished.Load() {
+						http.Error(w, "forbidden", http.StatusForbidden)
+						return
+					}
+					_, _ = w.Write(stableRaw)
+				case "/cli/localmodels/channels/v4/stable/manifest.json.sig":
+					if !stablePublished.Load() {
+						http.Error(w, "forbidden", http.StatusForbidden)
+						return
+					}
+					_, _ = w.Write([]byte(stableSig))
+				case "/cli/localmodels/channels/stable/manifest.json", "/cli/localmodels/channels/stable/manifest.json.sig":
+					http.NotFound(w, r)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer ts.Close()
+
+			bundledTool := env.bundled
+			if tc.clearBaseline {
+				if err := os.Remove(filepath.Join(env.bundledDir, "package.json")); err != nil {
+					t.Fatal(err)
+				}
+				bundledTool = nil
+			}
+			updater := NewKitUpdater(KitUpdaterOptions{
+				ToolHandle:         env.handle,
+				BundledTool:        bundledTool,
+				ToolsRoot:          env.toolsRoot,
+				StateDirectory:     env.stateDir,
+				BaseDirectory:      env.baseDir,
+				ComputerID:         "comp-fail-closed",
+				LingerVersion:      "0.2.5",
+				DaemonVersion:      "0.79.0",
+				PublicKeys:         env.signer.publicKeys(),
+				HTTPClient:         newRoutedTLSClient(ts),
+				DisableNpmFallback: false,
+				DisableAutoCheck:   true,
+			})
+			defer updater.Close()
+
+			// 1. When stable returns 403/404, default updater must NEVER query next or npm.
+			st, err := updater.Check(context.Background(), KitCheckOptions{})
+			if err == nil || st.State != KitUpdateStateFailed {
+				t.Fatalf("expected unpublished stable channel to fail closed, got st=%+v err=%v", st, err)
+			}
+			if nextHits.Load() != 0 || npmHits.Load() != 0 {
+				t.Fatalf("default check leaked to next=%d or npm=%d; want 0, 0", nextHits.Load(), npmHits.Load())
+			}
+
+			// 2. When stable publishes 0.2.0 and next publishes newer 0.2.1rc1,
+			// default updater picks ONLY stable 0.2.0 and never touches next.
+			stablePublished.Store(true)
+			st, err = updater.Check(context.Background(), KitCheckOptions{})
+			if err != nil {
+				t.Fatalf("Check with published stable failed: %v (status=%+v)", err, st)
+			}
+			if st.State != KitUpdateStateAvailable || st.Channel != KitChannelStable || st.AvailableVersion != "0.2.0" {
+				t.Fatalf("expected stable 0.2.0 only, got %+v", st)
+			}
+			if nextHits.Load() != 0 || npmHits.Load() != 0 {
+				t.Fatalf("default check leaked to next=%d or npm=%d; want 0, 0", nextHits.Load(), npmHits.Load())
+			}
+		})
+	}
+}
+
+func TestKitUpdaterDesktopBetaCanaryOptInOverFormal020Baseline(t *testing.T) {
+	for _, optIn := range []struct {
+		name          string
+		updateChannel string
+		env           map[string]string
+	}{
+		{name: "desktop_beta_option", updateChannel: "beta"},
+		{name: "desktop_canary_option", updateChannel: "canary"},
+		{name: "localmodels_env_next", env: map[string]string{EnvLocalModelsUpdateChannel: KitChannelNext}},
+		{name: "desktop_env_beta", env: map[string]string{EnvDesktopUpdateChannel: "beta"}},
+	} {
+		t.Run(optIn.name, func(t *testing.T) {
+			env := setupKitUpdaterTestEnv(t, "0.2.0")
+			nextRC := buildRunnableKitArchive(t, "0.2.1rc1", strings.Repeat("a", 40), fakeKitPythonConfig{})
+			nextRaw, nextSig := signKitManifestForArchive(t, env.signer, KitChannelNext, 210, nextRC, nil, nil)
+			stablePromoted := buildRunnableKitArchive(t, "0.2.1", strings.Repeat("b", 40), fakeKitPythonConfig{})
+			stableRaw, stableSig := signKitManifestForArchive(t, env.signer, KitChannelStable, 211, stablePromoted, nil, nil)
+
+			var servePromotedStable atomic.Bool
+			target := CurrentKitTarget()
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/cli/localmodels/channels/v4/next/manifest.json":
+					_, _ = w.Write(nextRaw)
+				case "/cli/localmodels/channels/v4/next/manifest.json.sig":
+					_, _ = w.Write([]byte(nextSig))
+				case "/cli/localmodels/channels/v4/stable/manifest.json":
+					if !servePromotedStable.Load() {
+						http.NotFound(w, r)
+						return
+					}
+					_, _ = w.Write(stableRaw)
+				case "/cli/localmodels/channels/v4/stable/manifest.json.sig":
+					if !servePromotedStable.Load() {
+						http.NotFound(w, r)
+						return
+					}
+					_, _ = w.Write([]byte(stableSig))
+				case "/cli/localmodels/0.2.1rc1/" + target + ".tgz":
+					_, _ = w.Write(nextRC.archiveBytes)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer ts.Close()
+
+			updater := NewKitUpdater(KitUpdaterOptions{
+				ToolHandle:         env.handle,
+				BundledTool:        env.bundled,
+				ToolsRoot:          env.toolsRoot,
+				StateDirectory:     env.stateDir,
+				BaseDirectory:      env.baseDir,
+				ComputerID:         "comp-opt-in",
+				LingerVersion:      "0.2.5",
+				DaemonVersion:      "0.79.0",
+				Environment:        optIn.env,
+				UpdateChannel:      optIn.updateChannel,
+				PublicKeys:         env.signer.publicKeys(),
+				HTTPClient:         newRoutedTLSClient(ts),
+				DisableNpmFallback: true,
+				DisableAutoCheck:   true,
+			})
+			defer updater.Close()
+
+			// 1. Discovers & applies next 0.2.1rc1 over formal 0.2.0 baseline.
+			st, err := updater.Apply(context.Background(), KitApplyOptions{})
+			if err != nil || st.State != KitUpdateStateUpToDate || st.CurrentVersion != "0.2.1rc1" {
+				t.Fatalf("Apply next over 0.2.0 failed: st=%+v err=%v", st, err)
+			}
+
+			// 2. Newer promoted stable (0.2.1 > 0.2.1rc1) wins cleanly on next policy.
+			servePromotedStable.Store(true)
+			st, err = updater.Check(context.Background(), KitCheckOptions{})
+			if err != nil || st.State != KitUpdateStateAvailable || st.Channel != KitChannelStable || st.AvailableVersion != "0.2.1" {
+				t.Fatalf("expected promoted stable 0.2.1 to beat active 0.2.1rc1, got st=%+v err=%v", st, err)
+			}
+
+			// 3. Restart on beta/canary retains 0.2.1rc1; switching back to stable retires it.
+			restartedTool := env.handle.Current()
+			resBeta := ResolveEffectiveKit(env.toolsRoot, restartedTool, ResolveEffectiveKitOptions{
+				VerifyKitManifestOptions: VerifyKitManifestOptions{
+					PublicKeys:    env.signer.publicKeys(),
+					LingerVersion: "0.2.5",
+					DaemonVersion: "0.79.0",
+				},
+				UpdateChannel: KitChannelNext,
+				RetireStale:   true,
+			})
+			if resBeta.Origin != KitOriginActive || resBeta.RetiredStale || resBeta.Tool == nil || !strings.Contains(resBeta.Tool.Python, nextRC.sha256) {
+				t.Fatalf("expected next active kit preserved on beta/canary restart, got %+v", resBeta)
+			}
+
+			resStable := ResolveEffectiveKit(env.toolsRoot, restartedTool, ResolveEffectiveKitOptions{
+				VerifyKitManifestOptions: VerifyKitManifestOptions{
+					PublicKeys:    env.signer.publicKeys(),
+					LingerVersion: "0.2.5",
+					DaemonVersion: "0.79.0",
+				},
+				UpdateChannel: KitChannelStable,
+				RetireStale:   true,
+			})
+			if resStable.Origin != KitOriginBundled || !resStable.RetiredStale || resStable.Reason != "active_channel_disallowed" || resStable.Tool == nil || resStable.Tool.Python != env.bundled.Python {
+				t.Fatalf("expected switching back to stable to retire next kit and restore 0.2.0, got %+v", resStable)
+			}
+		})
+	}
+}
+
+func TestKitUpdaterExplicitCLIChannelNextOver020PersistsAcrossRestart(t *testing.T) {
+	env := setupKitUpdaterTestEnv(t, "0.2.0")
+	nextRC := buildRunnableKitArchive(t, "0.2.1rc1", strings.Repeat("c", 40), fakeKitPythonConfig{})
+	nextRaw, nextSig := signKitManifestForArchive(t, env.signer, KitChannelNext, 220, nextRC, nil, nil)
+
+	target := CurrentKitTarget()
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cli/localmodels/channels/v4/next/manifest.json":
+			_, _ = w.Write(nextRaw)
+		case "/cli/localmodels/channels/v4/next/manifest.json.sig":
+			_, _ = w.Write([]byte(nextSig))
+		case "/cli/localmodels/0.2.1rc1/" + target + ".tgz":
+			_, _ = w.Write(nextRC.archiveBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	// Default stable policy (UpdateChannel omitted).
+	updater := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle:         env.handle,
+		BundledTool:        env.bundled,
+		ToolsRoot:          env.toolsRoot,
+		StateDirectory:     env.stateDir,
+		BaseDirectory:      env.baseDir,
+		ComputerID:         "comp-cli-next",
+		LingerVersion:      "0.2.5",
+		DaemonVersion:      "0.79.0",
+		PublicKeys:         env.signer.publicKeys(),
+		HTTPClient:         newRoutedTLSClient(ts),
+		DisableNpmFallback: true,
+		DisableAutoCheck:   true,
+	})
+	defer updater.Close()
+
+	checkSt, err := updater.Check(context.Background(), KitCheckOptions{Channel: KitChannelNext})
+	if err != nil || checkSt.State != KitUpdateStateAvailable || checkSt.AvailableVersion != "0.2.1rc1" {
+		t.Fatalf("explicit Check(--channel next) on 0.2.0 failed: st=%+v err=%v", checkSt, err)
+	}
+
+	applySt, err := updater.Apply(context.Background(), KitApplyOptions{Channel: KitChannelNext})
+	if err != nil || applySt.State != KitUpdateStateUpToDate || applySt.CurrentVersion != "0.2.1rc1" {
+		t.Fatalf("explicit Apply(--channel next) on 0.2.0 failed: st=%+v err=%v", applySt, err)
+	}
+
+	active, err := ReadVerifiedActiveKit(env.toolsRoot, VerifyKitManifestOptions{
+		PublicKeys:    env.signer.publicKeys(),
+		LingerVersion: "0.2.5",
+		DaemonVersion: "0.79.0",
+	})
+	if err != nil {
+		t.Fatalf("ReadVerifiedActiveKit: %v", err)
+	}
+	if active.Record.RequestedChannel != KitChannelNext {
+		t.Fatalf("active.json RequestedChannel = %q, want %q", active.Record.RequestedChannel, KitChannelNext)
+	}
+
+	// Simulated restart under default stable policy must keep explicit CLI --channel next active.
+	res := ResolveEffectiveKit(env.toolsRoot, env.handle.Current(), ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: VerifyKitManifestOptions{
+			PublicKeys:    env.signer.publicKeys(),
+			LingerVersion: "0.2.5",
+			DaemonVersion: "0.79.0",
+		},
+		RetireStale: true,
+	})
+	if res.Origin != KitOriginActive || res.RetiredStale || res.Tool == nil || !strings.Contains(res.Tool.Python, nextRC.sha256) {
+		t.Fatalf("explicit CLI --channel next kit did not survive restart under default stable policy: %+v", res)
+	}
+}
+
+func TestKitUpdaterHTTP403And404NeverFallbackToNpmDistTags(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		channel            string
+		v4StatusCode       int
+		rootStatusCode     int
+		v4TransportError   bool
+		rootTransportError bool
+		expectNpmHits      bool
+		wantErrorCode      string
+	}{
+		{name: "stable_403_never_hits_npm", channel: KitChannelStable, v4StatusCode: http.StatusForbidden, rootStatusCode: http.StatusForbidden, expectNpmHits: false, wantErrorCode: "http_status_error"},
+		{name: "stable_404_never_hits_npm", channel: KitChannelStable, v4StatusCode: http.StatusNotFound, rootStatusCode: http.StatusNotFound, expectNpmHits: false, wantErrorCode: "http_status_error"},
+		{name: "next_403_never_hits_npm", channel: KitChannelNext, v4StatusCode: http.StatusForbidden, rootStatusCode: http.StatusForbidden, expectNpmHits: false, wantErrorCode: "http_status_error"},
+		{name: "next_404_never_hits_npm", channel: KitChannelNext, v4StatusCode: http.StatusNotFound, rootStatusCode: http.StatusNotFound, expectNpmHits: false, wantErrorCode: "http_status_error"},
+		{name: "stable_v4_404_root_503_never_hits_npm", channel: KitChannelStable, v4StatusCode: http.StatusNotFound, rootStatusCode: http.StatusServiceUnavailable, expectNpmHits: false, wantErrorCode: "http_status_error"},
+		{name: "stable_v4_403_root_503_never_hits_npm", channel: KitChannelStable, v4StatusCode: http.StatusForbidden, rootStatusCode: http.StatusServiceUnavailable, expectNpmHits: false, wantErrorCode: "http_status_error"},
+		{name: "next_v4_404_root_503_never_hits_npm", channel: KitChannelNext, v4StatusCode: http.StatusNotFound, rootStatusCode: http.StatusServiceUnavailable, expectNpmHits: false, wantErrorCode: "http_status_error"},
+		{name: "stable_v4_404_root_transport_error_never_hits_npm", channel: KitChannelStable, v4StatusCode: http.StatusNotFound, rootTransportError: true, expectNpmHits: false, wantErrorCode: "fetch_failed"},
+		{name: "next_v4_403_root_transport_error_never_hits_npm", channel: KitChannelNext, v4StatusCode: http.StatusForbidden, rootTransportError: true, expectNpmHits: false, wantErrorCode: "fetch_failed"},
+		{name: "stable_503_falls_back_to_npm", channel: KitChannelStable, v4StatusCode: http.StatusServiceUnavailable, rootStatusCode: http.StatusServiceUnavailable, expectNpmHits: true},
+		{name: "next_503_falls_back_to_npm", channel: KitChannelNext, v4StatusCode: http.StatusServiceUnavailable, rootStatusCode: http.StatusServiceUnavailable, expectNpmHits: true},
+		{name: "stable_transport_error_falls_back_to_npm", channel: KitChannelStable, v4TransportError: true, expectNpmHits: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupKitUpdaterTestEnv(t, "0.2.0")
+			ver := "0.2.1"
+			npmVer := "0.2.1"
+			distTag := "latest"
+			if tc.channel == KitChannelNext {
+				ver = "0.2.1rc1"
+				npmVer = "0.2.1-rc.1"
+				distTag = "next"
+			}
+			arch := buildRunnableKitArchive(t, ver, strings.Repeat("d", 40), fakeKitPythonConfig{})
+			rawManifest, sig := signKitManifestForArchive(t, env.signer, tc.channel, 230, arch, nil, nil)
+
+			metaTarPath := filepath.Join(t.TempDir(), "meta.tgz")
+			writeTarGzFixture(t, metaTarPath, []tarFixtureEntry{
+				{Name: "package/manifest.json", Body: rawManifest},
+				{Name: "package/manifest.json.sig", Body: []byte(sig)},
+			})
+			metaTarBytes, err := os.ReadFile(metaTarPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var npmHits atomic.Int32
+			closeConn := func(w http.ResponseWriter) {
+				hj, ok := w.(http.Hijacker)
+				if ok {
+					if conn, _, hErr := hj.Hijack(); hErr == nil {
+						_ = conn.Close()
+					}
+				}
+			}
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.Host, "npmjs.org") || strings.Contains(r.Host, "npmmirror.com") {
+					npmHits.Add(1)
+					switch r.URL.Path {
+					case "/@simplexai/localmodels/" + distTag:
+						_, _ = fmt.Fprintf(w, `{"name":"@simplexai/localmodels","version":%q,"dist":{"tarball":"https://registry.npmjs.org/@simplexai/localmodels/-/localmodels-%s.tgz"}}`, npmVer, npmVer)
+					case "/@simplexai/localmodels/-/localmodels-" + npmVer + ".tgz":
+						_, _ = w.Write(metaTarBytes)
+					default:
+						http.NotFound(w, r)
+					}
+					return
+				}
+				if strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/v4/") {
+					if tc.v4TransportError {
+						closeConn(w)
+						return
+					}
+					w.WriteHeader(tc.v4StatusCode)
+					return
+				}
+				if strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/") {
+					if tc.rootTransportError {
+						closeConn(w)
+						return
+					}
+					w.WriteHeader(tc.rootStatusCode)
+					return
+				}
+				if r.URL.Path == "/cli/localmodels/"+ver+"/manifest.json" {
+					_, _ = w.Write(rawManifest)
+					return
+				}
+				if r.URL.Path == "/cli/localmodels/"+ver+"/manifest.json.sig" {
+					_, _ = w.Write([]byte(sig))
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			defer ts.Close()
+
+			updater := NewKitUpdater(KitUpdaterOptions{
+				ToolHandle:         env.handle,
+				BundledTool:        env.bundled,
+				ToolsRoot:          env.toolsRoot,
+				StateDirectory:     env.stateDir,
+				BaseDirectory:      env.baseDir,
+				ComputerID:         "comp-http-fallback",
+				LingerVersion:      "0.2.5",
+				DaemonVersion:      "0.79.0",
+				PublicKeys:         env.signer.publicKeys(),
+				HTTPClient:         newRoutedTLSClient(ts),
+				DisableNpmFallback: false,
+				DisableAutoCheck:   true,
+			})
+			defer updater.Close()
+
+			st, err := updater.Check(context.Background(), KitCheckOptions{Channel: tc.channel})
+			if tc.expectNpmHits {
+				if err != nil || st.State != KitUpdateStateAvailable || st.AvailableVersion != ver {
+					t.Fatalf("expected npm fallback to discover %s, got st=%+v err=%v", ver, st, err)
+				}
+				if npmHits.Load() == 0 {
+					t.Fatal("expected npm fallback to be queried on CDN outage, got 0 hits")
+				}
+				return
+			}
+			if err == nil || st.State != KitUpdateStateFailed || st.ErrorCode != tc.wantErrorCode {
+				t.Fatalf("expected fail closed with %s, got st=%+v err=%v", tc.wantErrorCode, st, err)
+			}
+			if npmHits.Load() != 0 {
+				t.Fatalf("case %s unexpectedly fell back to npm %d times; want 0", tc.name, npmHits.Load())
+			}
+		})
+	}
+}
+
+func TestKitUpdaterLegacyRootPrereleaseOnFormal020StableChannel(t *testing.T) {
+	t.Run("older_legacy_v3_prerelease_on_channels_stable_settles_up_to_date_with_zero_npm_hits", func(t *testing.T) {
+		env := setupKitUpdaterTestEnv(t, "0.2.0")
+		legacyArch := buildRunnableKitArchive(t, "0.1.0.dev116", strings.Repeat("e", 40), fakeKitPythonConfig{})
+		legacyRaw, legacySig := signKitManifestForArchive(t, env.signer, KitChannelStable, 116, legacyArch, nil, nil)
+
+		var npmHits atomic.Int32
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.Host, "npmjs.org") || strings.Contains(r.Host, "npmmirror.com") {
+				npmHits.Add(1)
+				http.NotFound(w, r)
+				return
+			}
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/v4/stable/manifest.json",
+				"/cli/localmodels/channels/v4/stable/manifest.json.sig":
+				http.NotFound(w, r)
+			case "/cli/localmodels/channels/stable/manifest.json":
+				_, _ = w.Write(legacyRaw)
+			case "/cli/localmodels/channels/stable/manifest.json.sig":
+				_, _ = w.Write([]byte(legacySig))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			ComputerID:         "comp-legacy-v3-stable",
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			DisableNpmFallback: false,
+			DisableAutoCheck:   true,
+		})
+		defer updater.Close()
+
+		// Default/background check must settle up_to_date without triggering an error banner.
+		st, err := updater.Check(context.Background(), KitCheckOptions{})
+		if err != nil {
+			t.Fatalf("expected up_to_date for older legacy stable prerelease, got err=%v st=%+v", err, st)
+		}
+		if st.State != KitUpdateStateUpToDate || st.ErrorCode != "" || st.AvailableVersion != "" {
+			t.Fatalf("expected clean up_to_date, got %+v", st)
+		}
+		if npmHits.Load() != 0 {
+			t.Fatalf("unexpected npm fallback hits: %d", npmHits.Load())
+		}
+
+		// Explicit --channel stable check still fails closed with channel_disallowed.
+		explicitSt, explicitErr := updater.Check(context.Background(), KitCheckOptions{Channel: KitChannelStable})
+		if explicitErr == nil || explicitSt.State != KitUpdateStateFailed || explicitSt.ErrorCode != "channel_disallowed" {
+			t.Fatalf("expected explicit --channel stable to fail closed with channel_disallowed, got st=%+v err=%v", explicitSt, explicitErr)
+		}
+		if npmHits.Load() != 0 {
+			t.Fatalf("unexpected npm fallback hits after explicit check: %d", npmHits.Load())
+		}
+	})
+
+	t.Run("newer_disallowed_prerelease_on_channels_stable_still_fails_closed", func(t *testing.T) {
+		env := setupKitUpdaterTestEnv(t, "0.2.0")
+		newerRC := buildRunnableKitArchive(t, "0.2.1rc1", strings.Repeat("f", 40), fakeKitPythonConfig{})
+		newerRaw, newerSig := signKitManifestForArchive(t, env.signer, KitChannelStable, 210, newerRC, nil, nil)
+
+		var npmHits atomic.Int32
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.Host, "npmjs.org") || strings.Contains(r.Host, "npmmirror.com") {
+				npmHits.Add(1)
+				http.NotFound(w, r)
+				return
+			}
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/v4/stable/manifest.json",
+				"/cli/localmodels/channels/v4/stable/manifest.json.sig":
+				http.NotFound(w, r)
+			case "/cli/localmodels/channels/stable/manifest.json":
+				_, _ = w.Write(newerRaw)
+			case "/cli/localmodels/channels/stable/manifest.json.sig":
+				_, _ = w.Write([]byte(newerSig))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			ComputerID:         "comp-newer-prerelease-stable",
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			DisableNpmFallback: false,
+			DisableAutoCheck:   true,
+		})
+		defer updater.Close()
+
+		st, err := updater.Check(context.Background(), KitCheckOptions{})
+		if err == nil || st.State != KitUpdateStateFailed || st.ErrorCode != "channel_disallowed" {
+			t.Fatalf("expected newer disallowed prerelease on channels/stable to fail closed with channel_disallowed, got st=%+v err=%v", st, err)
+		}
+		if npmHits.Load() != 0 {
+			t.Fatalf("unexpected npm fallback hits: %d", npmHits.Load())
 		}
 	})
 }

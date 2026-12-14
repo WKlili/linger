@@ -135,6 +135,7 @@ func runLocalModelsUpdateCLIWithHooks(
 
 	var computerID string
 	var absoluteConfig string
+	configuredChannel := localmodels.ResolveConfiguredKitChannel("", environment)
 	if configPath != "" {
 		absCfg, absErr := filepath.Abs(configPath)
 		if absErr != nil {
@@ -148,6 +149,7 @@ func runLocalModelsUpdateCLIWithHooks(
 			return 2
 		}
 		computerID = cfg.ComputerID
+		configuredChannel = cfg.LocalModelsUpdateChannel
 		if daemonStateDir == "" {
 			daemonStateDir = cfg.StateDirectory
 		}
@@ -230,7 +232,7 @@ func runLocalModelsUpdateCLIWithHooks(
 			BaseDirectory:   baseDir,
 		}
 	}
-	handle, res := resolveStartupLocalModelsToolWithKeys(configuredTool, environment, false, hooks.publicKeys)
+	handle, res := resolveStartupLocalModelsToolWithChannel(configuredTool, configuredChannel, environment, false, hooks.publicKeys)
 	bundledCopy := res.BundledTool
 	if bundledCopy == nil && configuredTool != nil {
 		copied := *configuredTool
@@ -269,6 +271,7 @@ func runLocalModelsUpdateCLIWithHooks(
 		PublicKeys:           hooks.publicKeys,
 		HTTPClient:           hooks.httpClient,
 		FeedBaseURL:          feedURL,
+		UpdateChannel:        configuredChannel,
 		DisableNpmFallback:   hooks.disableNpmFallback,
 		DisableAutoCheck:     true,
 	})

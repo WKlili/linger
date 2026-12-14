@@ -2,7 +2,10 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { resolveDaemonExecutable } from "./daemon-executable.js";
-import { effectiveLingerAppVersion } from "./localmodels-active.js";
+import {
+  effectiveLingerAppVersion,
+  resolveConfiguredKitChannel,
+} from "./localmodels-active.js";
 import {
   installedPinnedTool,
   LOCALMODELS_KIT_VERIFICATION_FAILED,
@@ -121,6 +124,7 @@ export async function stopLocalmodelsWithDaemon(
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
   const lingerVersion = effectiveLingerAppVersion(env);
+  const updateChannel = resolveConfiguredKitChannel(undefined, env);
 
   let tool: LocalmodelsToolLocation | undefined;
   try {
@@ -129,6 +133,7 @@ export async function stopLocalmodelsWithDaemon(
       ((targetHome) =>
         installedPinnedTool(targetHome, options.toolSource, {
           ...(lingerVersion ? { lingerVersion } : {}),
+          updateChannel,
           platform,
           ...(options.arch ? { arch: options.arch } : {}),
         }))

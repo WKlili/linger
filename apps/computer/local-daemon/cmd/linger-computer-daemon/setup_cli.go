@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -164,18 +165,24 @@ func setupFlagTakesValue(arg string) bool {
 }
 
 func resolveSetupTool(stdout io.Writer, paths *setupCLIPaths, environment map[string]string, schema string) (int, localmodels.Tool) {
+	return resolveSetupToolWithKeys(stdout, paths, environment, schema, nil)
+}
+
+func resolveSetupToolWithKeys(stdout io.Writer, paths *setupCLIPaths, environment map[string]string, schema string, publicKeys map[string]ed25519.PublicKey) (int, localmodels.Tool) {
 	stateDir := strings.TrimSpace(paths.stateDir)
 	baseDir := strings.TrimSpace(paths.baseDir)
 	pythonPath := strings.TrimSpace(paths.pythonPath)
 	moduleDir := strings.TrimSpace(paths.moduleDir)
 	configPath := strings.TrimSpace(paths.configPath)
 	paths.daemonStateDir = strings.TrimSpace(paths.daemonStateDir)
+	configuredChannel := ""
 	if configPath != "" {
 		cfg, err := computerconfig.Load(configPath, environment)
 		if err != nil {
 			writeSetupCLIError(stdout, true, schema, fmt.Sprintf("Could not load Computer config: %v", err))
 			return 2, localmodels.Tool{}
 		}
+		configuredChannel = cfg.LocalModelsUpdateChannel
 		if paths.daemonStateDir == "" {
 			paths.daemonStateDir = cfg.StateDirectory
 		}
@@ -218,7 +225,7 @@ func resolveSetupTool(stdout io.Writer, paths *setupCLIPaths, environment map[st
 	}
 	paths.stateDir = stateDir
 	configured := &localmodels.Tool{Python: pythonPath, ModuleDirectory: moduleDir, StateDirectory: stateDir, BaseDirectory: baseDir}
-	handle, _ := resolveStartupLocalModelsTool(configured, environment, false)
+	handle, _ := resolveStartupLocalModelsToolWithChannel(configured, configuredChannel, environment, false, publicKeys)
 	resolved := handle.Current()
 	if resolved == nil {
 		return 0, *configured

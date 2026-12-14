@@ -3,6 +3,19 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const { installedPinnedToolSpy } = vi.hoisted(() => ({
+  installedPinnedToolSpy: vi.fn(),
+}));
+
+vi.mock("./localmodels-tool.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./localmodels-tool.js")>();
+  installedPinnedToolSpy.mockImplementation(actual.installedPinnedTool);
+  return {
+    ...actual,
+    installedPinnedTool: installedPinnedToolSpy,
+  };
+});
+
 import { stopLocalmodelsWithDaemon } from "./daemon-localmodels.js";
 import {
   LOCALMODELS_KIT_VERIFICATION_FAILED,
@@ -20,6 +33,8 @@ async function makeHome(): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
+  installedPinnedToolSpy.mockClear();
   await Promise.all(
     tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
   );
@@ -241,5 +256,60 @@ describe("stopLocalmodelsWithDaemon", () => {
         },
       ),
     ).rejects.toThrow("library unload qwen3-4b: timeout");
+  });
+
+  it("resolves updateChannel from options.env rather than process.env when probing installedPinnedTool", async () => {
+    const home = await makeHome();
+    const run = vi.fn();
+
+    vi.stubEnv("LINGER_LOCALMODELS_UPDATE_CHANNEL", "stable");
+    installedPinnedToolSpy.mockResolvedValueOnce(undefined);
+    await stopLocalmodelsWithDaemon(
+      home,
+      {
+        signal: new AbortController().signal,
+        daemonExecutable: "/bin/linger-computer-daemon",
+        env: { LINGER_LOCALMODELS_UPDATE_CHANNEL: "next" },
+      },
+      { run },
+    );
+    expect(installedPinnedToolSpy).toHaveBeenLastCalledWith(
+      home,
+      undefined,
+      expect.objectContaining({ updateChannel: "next" }),
+    );
+
+    vi.stubEnv("LINGER_LOCALMODELS_UPDATE_CHANNEL", "next");
+    installedPinnedToolSpy.mockResolvedValueOnce(undefined);
+    await stopLocalmodelsWithDaemon(
+      home,
+      {
+        signal: new AbortController().signal,
+        daemonExecutable: "/bin/linger-computer-daemon",
+        env: {},
+      },
+      { run },
+    );
+    expect(installedPinnedToolSpy).toHaveBeenLastCalledWith(
+      home,
+      undefined,
+      expect.objectContaining({ updateChannel: "stable" }),
+    );
+
+    installedPinnedToolSpy.mockResolvedValueOnce(undefined);
+    await stopLocalmodelsWithDaemon(
+      home,
+      {
+        signal: new AbortController().signal,
+        daemonExecutable: "/bin/linger-computer-daemon",
+        env: { LINGER_UPDATE_CHANNEL: "beta" },
+      },
+      { run },
+    );
+    expect(installedPinnedToolSpy).toHaveBeenLastCalledWith(
+      home,
+      undefined,
+      expect.objectContaining({ updateChannel: "next" }),
+    );
   });
 });

@@ -1,6 +1,13 @@
 import { getDefaultResultOrder, setDefaultResultOrder } from "node:dns";
 import {
+  createHash,
+  generateKeyPairSync,
+  sign as cryptoSign,
+} from "node:crypto";
+import {
   chmodSync,
+  existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -8,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import * as fs from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import * as childProcess from "node:child_process";
 import { createServer, request, type Server } from "node:http";
 import { createRequire } from "node:module";
@@ -17,6 +25,15 @@ import path from "node:path";
 
 import { buildSync } from "esbuild";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  ACTIVE_KIT_RECORD_SCHEMA,
+  activeKitFilePath,
+  currentKitTarget,
+  localmodelsToolsRoot,
+  writeActiveKitRecord,
+} from "@linger/local-installation/localmodels-active";
+import { localmodelsToolEnvironment } from "@linger/local-installation/localmodels-computer";
+import * as localmodelsTool from "@linger/local-installation/localmodels-tool";
 
 import { CredentialStore } from "./computer-credential.js";
 import {
@@ -31,6 +48,7 @@ import {
   type DaemonChild,
 } from "./computer-daemon.js";
 import { ConfigStore } from "./config.js";
+import { LocalServerModule } from "./local-server.js";
 import { EventBus, type ModuleContext } from "./modules.js";
 import { openDaemonProxy } from "./system-proxy.js";
 import type {
@@ -39,7 +57,9 @@ import type {
 } from "./system-permissions.js";
 
 vi.mock("node:fs", { spy: true });
+vi.mock("node:fs/promises", { spy: true });
 vi.mock("node:child_process", { spy: true });
+vi.mock("@linger/local-installation/localmodels-tool", { spy: true });
 
 const TOKEN = "sr1.test-credential-0123456789abcdefghij";
 
@@ -102,6 +122,7 @@ const setup = (
     protect?: ComputerDaemonOptions["protect"];
     devLocalmodels?: ComputerDaemonOptions["devLocalmodels"];
     resolveProxy?: ComputerDaemonOptions["resolveProxy"];
+    reconcileLocalmodelsRuntime?: ComputerDaemonOptions["reconcileLocalmodelsRuntime"];
   } = {},
 ) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "computer-daemon-"));
@@ -159,6 +180,9 @@ const setup = (
       ? { devLocalmodels: options.devLocalmodels }
       : {}),
     ...(options.resolveProxy ? { resolveProxy: options.resolveProxy } : {}),
+    ...(options.reconcileLocalmodelsRuntime
+      ? { reconcileLocalmodelsRuntime: options.reconcileLocalmodelsRuntime }
+      : {}),
   });
   return { daemon, ctx, bus, config, children, credentials, directory, spawn };
 };
@@ -248,6 +272,7 @@ describe("ComputerDaemonModule", () => {
     expect(child!.env).toEqual({
       HOME: "/Users/me",
       LINGER_CODEX_PATH: "/opt/codex",
+      LINGER_LOCALMODELS_UPDATE_CHANNEL: "stable",
       [TOKEN_ENV]: TOKEN,
     });
     if (process.platform !== "win32")
@@ -394,6 +419,7 @@ describe("ComputerDaemonModule", () => {
       LINGER_CODEX_PATH: "/opt/codex",
       LINGER_PI_PATH: "/home/me/.linger/runtime/pi/pi",
       PI_CODING_AGENT_DIR: "/home/me/.linger/runtime/pi-agent",
+      LINGER_LOCALMODELS_UPDATE_CHANNEL: "stable",
       [TOKEN_ENV]: TOKEN,
     });
     const written = JSON.parse(readFileSync(child.configFile, "utf8"));
@@ -492,6 +518,7 @@ describe("ComputerDaemonModule", () => {
     expect(children[0]!.env).toEqual({
       HOME: "/Users/me",
       PATH: "/opt/homebrew/bin:/usr/bin",
+      LINGER_LOCALMODELS_UPDATE_CHANNEL: "stable",
       [TOKEN_ENV]: TOKEN,
     });
   });
@@ -1428,4 +1455,865 @@ describe("ComputerDaemonModule system proxy", () => {
     expect(children[0]!.env.NO_PROXY).toBeUndefined();
     await daemon.stop();
   });
+
+  it("maps Desktop updateChannel to LINGER_LOCALMODELS_UPDATE_CHANNEL and restarts cleanly when idle on channel changes", async () => {
+    const { daemon, ctx, bus, config, children } = setup();
+    await daemon.start(ctx);
+    expect(children).toHaveLength(1);
+    expect(children[0]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL).toBe("stable");
+
+    // Busy operations defer the restart until idle.
+    children[0]!.status("connected", 1);
+    config.update({ updateChannel: "beta" });
+    bus.emit("update.channel_changed", "beta");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(children).toHaveLength(1);
+    expect(children[0]!.stopped).toBe(false);
+
+    // Once active operations drop to 0, daemon restarts on "next".
+    children[0]!.status("connected", 0);
+    await vi.waitFor(() => expect(children).toHaveLength(2));
+    expect(children[0]!.stopped).toBe(true);
+    expect(children[1]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL).toBe("next");
+
+    // Switching beta -> canary keeps the same effective kit channel ("next"), so no restart.
+    config.update({ updateChannel: "canary" });
+    bus.emit("update.channel_changed", "canary");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(children).toHaveLength(2);
+
+    // Switching back canary -> stable restarts daemon back onto "stable".
+    config.update({ updateChannel: "stable" });
+    bus.emit("update.channel_changed", "stable");
+    await vi.waitFor(() => expect(children).toHaveLength(3));
+    expect(children[2]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL).toBe("stable");
+    await daemon.stop();
+  });
+
+  it("honors explicit LINGER_LOCALMODELS_UPDATE_CHANNEL and LINGER_UPDATE_CHANNEL env overrides", async () => {
+    const { daemon, ctx, config, children } = setup({
+      env: {
+        HOME: "/Users/me",
+        LINGER_LOCALMODELS_UPDATE_CHANNEL: "stable",
+        LINGER_UPDATE_CHANNEL: "canary",
+      },
+    });
+    config.update({ updateChannel: "canary" });
+    await daemon.start(ctx);
+    expect(children).toHaveLength(1);
+    expect(children[0]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL).toBe("stable");
+    await daemon.stop();
+
+    const envFallback = setup({
+      env: { HOME: "/Users/me", LINGER_UPDATE_CHANNEL: "beta" },
+    });
+    await envFallback.daemon.start(envFallback.ctx);
+    expect(envFallback.children).toHaveLength(1);
+    expect(envFallback.children[0]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL).toBe(
+      "next",
+    );
+    await envFallback.daemon.stop();
+  });
+
+  const sha256Hex = (body: string) =>
+    createHash("sha256").update(body).digest("hex");
+
+  const stageVerifiedKit = (
+    toolsRoot: string,
+    shaHex: string,
+    version: string,
+    sourceCommit: string,
+  ) => {
+    const kitDir = path.join(toolsRoot, shaHex);
+    const pythonRel =
+      process.platform === "win32" ? "python/python.exe" : "python/bin/python3";
+    const moduleRel = "modules";
+    const python = path.join(kitDir, ...pythonRel.split("/"));
+    const moduleDir = path.join(kitDir, moduleRel);
+    mkdirSync(path.dirname(python), { recursive: true });
+    mkdirSync(path.join(moduleDir, "localmodels"), { recursive: true });
+    const pythonBody = "#!/bin/sh\necho ok\n";
+    const initBody = `# ${version}\n`;
+    writeFileSync(python, pythonBody, { mode: 0o700 });
+    writeFileSync(path.join(moduleDir, "localmodels", "__init__.py"), initBody);
+    writeFileSync(
+      path.join(kitDir, "package.json"),
+      JSON.stringify({ name: "@simplex/localmodels", version }),
+    );
+    const toolJsonRaw = JSON.stringify({
+      schemaVersion: 1,
+      platform: process.platform,
+      arch: process.arch,
+      sourceCommit,
+      python: pythonRel,
+      moduleDir: moduleRel,
+      assets: {
+        [pythonRel]: sha256Hex(pythonBody),
+        "modules/localmodels/__init__.py": sha256Hex(initBody),
+      },
+    });
+    const manifestSha256 = sha256Hex(toolJsonRaw);
+    writeFileSync(path.join(kitDir, "tool.json"), toolJsonRaw, {
+      mode: 0o600,
+    });
+    return {
+      kitDir,
+      python,
+      moduleDir,
+      manifestSha256,
+      toolSource: {
+        url: `https://downloads.example.com/kits/${version}/${currentKitTarget()}.tgz`,
+        sha256: shaHex,
+        bytes: 102400,
+        version,
+        sourceCommit,
+        manifestSha256,
+        runtimeBaselines: {
+          claude: "2.1.282",
+          codex: "0.166.0",
+          pi: "1.2.0",
+        },
+      },
+    };
+  };
+
+  const writeSignedActiveKit = async (
+    toolsRoot: string,
+    kit: ReturnType<typeof stageVerifiedKit>,
+    options: {
+      channel?: "next" | "stable";
+      npmVersion?: string;
+      minLingerVersion?: string;
+    } = {},
+  ) => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const keyId = "linger-kit-test";
+    const target = currentKitTarget();
+    const channel = options.channel ?? "next";
+    const manifestRaw = `${JSON.stringify(
+      {
+        schema: 2,
+        keyId,
+        channel,
+        sequence: 201,
+        publishedAt: "2026-12-06T01:02:03Z",
+        version: kit.toolSource.version,
+        npmVersion: options.npmVersion ?? "0.2.1-rc.1",
+        sourceCommit: kit.toolSource.sourceCommit,
+        compatibility: {
+          cliContract: "3.1",
+          archiveLayout: "npm-package-v1",
+          minLingerVersion: options.minLingerVersion ?? "0.2.2",
+          maxLingerVersion: null,
+          minDaemonVersion: "0.2.2",
+          kitPythonMinor: "3.12",
+          maxCatalogModels: 256,
+          diskSchemas: {
+            runtimeIndex: "localmodels.runtime-index/v1",
+            libraryStatus: "localmodels.library-status/v1",
+            libraryJob: "localmodels.library-job/v1",
+            speechStatus: "localmodels.speech-status/v1",
+            ttsStatus: "localmodels.tts-status/v1",
+          },
+          httpContracts: {
+            speechSidecar: 1,
+            ttsSidecar: 1,
+          },
+        },
+        capabilities: {
+          library: "2.1",
+          speech: "1.1",
+          tts: "1.0",
+        },
+        rollout: {
+          percent: 100,
+          salt: kit.toolSource.version,
+        },
+        runtimeVersions: {
+          claude: "2.1.290",
+          codex: "0.170.0",
+          pi: "1.3.0",
+        },
+        runtimeBaselines: kit.toolSource.runtimeBaselines,
+        kits: {
+          [target]: {
+            url: kit.toolSource.url,
+            sha256: kit.toolSource.sha256,
+            bytes: kit.toolSource.bytes,
+            sourceCommit: kit.toolSource.sourceCommit,
+            manifestSha256: kit.manifestSha256,
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`;
+    const signature = cryptoSign(
+      null,
+      Buffer.from(manifestRaw, "utf8"),
+      privateKey,
+    ).toString("base64");
+    await writeActiveKitRecord(toolsRoot, {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestRaw,
+      signature,
+      target,
+      kitDir: kit.kitDir,
+      updatedAt: "2026-12-06T01:02:03Z",
+    });
+    return { keyId, publicKey };
+  };
+
+  it("reconciles stale runtimeEnvironment before restart so beta->stable never resurrects a retired next kit across two consecutive daemon restarts", async () => {
+    const tempDir = mkdtempSync(
+      path.join(os.tmpdir(), "linger-channel-reconcile-"),
+    );
+    const home = path.join(tempDir, "home");
+    const installerDirectory = path.join(tempDir, "installer");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(installerDirectory, { recursive: true });
+    const toolsRoot = localmodelsToolsRoot(home);
+    const bundledSha = "a".repeat(64);
+    const nextSha = "b".repeat(64);
+    const bundledKit = stageVerifiedKit(
+      toolsRoot,
+      bundledSha,
+      "0.2.0",
+      "1".repeat(40),
+    );
+    const nextKit = stageVerifiedKit(
+      toolsRoot,
+      nextSha,
+      "0.2.1rc1",
+      "2".repeat(40),
+    );
+    writeFileSync(
+      path.join(installerDirectory, "distribution.json"),
+      JSON.stringify({
+        platform: process.platform,
+        arch: process.arch,
+        localmodelsTool: bundledKit.toolSource,
+      }),
+    );
+    const { keyId, publicKey } = await writeSignedActiveKit(toolsRoot, nextKit);
+
+    const localServer = new LocalServerModule({
+      home,
+      version: "0.2.5",
+      installerDirectory,
+      signIn: async () => {},
+      kitPublicKeys: { [keyId]: publicKey },
+    });
+    const { daemon, ctx, bus, config, children } = setup({
+      reconcileLocalmodelsRuntime: async (reconcileCtx, env) => {
+        await localServer.reconcileLocalmodelsRuntimeEnvironment({
+          ctx: reconcileCtx,
+          env,
+        });
+      },
+    });
+
+    const stateDirectory = path.join(home, "runtime", "localmodels");
+    const baseDirectory = path.join(home, "runtime", "localmodels", "models");
+    config.update({
+      updateChannel: "beta",
+      runtimeEnvironment: localmodelsToolEnvironment({
+        python: nextKit.python,
+        moduleDirectory: nextKit.moduleDir,
+        stateDirectory,
+        baseDirectory,
+      }),
+    });
+
+    try {
+      // Mirror index.ts module order: ComputerDaemon starts before LocalServer.
+      await daemon.start(ctx);
+      await vi.waitFor(() => expect(children).toHaveLength(1), {
+        timeout: 5_000,
+      });
+      expect(children[0]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL).toBe("next");
+      const betaDaemonConfig = JSON.parse(
+        readFileSync(children[0]!.configFile, "utf8"),
+      ) as { local_models?: { python?: string; module_directory?: string } };
+      expect(betaDaemonConfig.local_models?.python).toBe(nextKit.python);
+      expect(betaDaemonConfig.local_models?.module_directory).toBe(
+        nextKit.moduleDir,
+      );
+      expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+
+      await localServer.start(ctx);
+
+      // Switch Desktop beta -> stable: Restart #1 must retire active.json and
+      // rewrite config.runtimeEnvironment + computer/config.json to bundled 0.2.0.
+      config.update({ updateChannel: "stable" });
+      bus.emit("update.channel_changed", "stable");
+      await vi.waitFor(() => expect(children).toHaveLength(2), {
+        timeout: 5_000,
+      });
+      expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
+      expect(config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
+        bundledKit.python,
+      );
+      expect(
+        config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+      ).toBe(bundledKit.moduleDir);
+      expect(children[1]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL).toBe("stable");
+      const stableRestart1Config = JSON.parse(
+        readFileSync(children[1]!.configFile, "utf8"),
+      ) as { local_models?: { python?: string; module_directory?: string } };
+      expect(stableRestart1Config.local_models?.python).toBe(bundledKit.python);
+      expect(stableRestart1Config.local_models?.module_directory).toBe(
+        bundledKit.moduleDir,
+      );
+
+      // Trigger Restart #2 (e.g., workspace grant change): steady-state bundled
+      // launch must keep bundled 0.2.0, never resurrect nextSha, and skip
+      // redundant installedPinnedTool verification.
+      vi.mocked(localmodelsTool.installedPinnedTool).mockClear();
+      bus.emit("grants.changed");
+      await vi.waitFor(() => expect(children).toHaveLength(3), {
+        timeout: 5_000,
+      });
+      expect(localmodelsTool.installedPinnedTool).not.toHaveBeenCalled();
+      expect(config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
+        bundledKit.python,
+      );
+      expect(
+        config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+      ).toBe(bundledKit.moduleDir);
+      const stableRestart2Config = JSON.parse(
+        readFileSync(children[2]!.configFile, "utf8"),
+      ) as { local_models?: { python?: string; module_directory?: string } };
+      expect(stableRestart2Config.local_models?.python).toBe(bundledKit.python);
+      expect(stableRestart2Config.local_models?.module_directory).toBe(
+        bundledKit.moduleDir,
+      );
+      expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
+    } finally {
+      await daemon.stop();
+      await localServer.stop("quit");
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves existing working kit paths on Shell upgrade when distribution.json pins a not-yet-unpacked kit", async () => {
+    const tempDir = mkdtempSync(
+      path.join(os.tmpdir(), "linger-shell-upgrade-preserve-"),
+    );
+    const home = path.join(tempDir, "home");
+    const installerDirectory = path.join(tempDir, "installer");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(installerDirectory, { recursive: true });
+    const toolsRoot = localmodelsToolsRoot(home);
+    const oldKit = stageVerifiedKit(
+      toolsRoot,
+      "c".repeat(64),
+      "0.2.0",
+      "3".repeat(40),
+    );
+    const newSha = "d".repeat(64);
+    // distribution.json points to a newer kit whose directory is not yet unpacked.
+    writeFileSync(
+      path.join(installerDirectory, "distribution.json"),
+      JSON.stringify({
+        platform: process.platform,
+        arch: process.arch,
+        localmodelsTool: {
+          url: `https://downloads.example.com/kits/0.2.1/${currentKitTarget()}.tgz`,
+          sha256: newSha,
+          bytes: 102400,
+          version: "0.2.1",
+          sourceCommit: "4".repeat(40),
+          manifestSha256: "e".repeat(64),
+          runtimeBaselines: {
+            claude: "2.1.282",
+            codex: "0.166.0",
+            pi: "1.2.0",
+          },
+        },
+      }),
+    );
+
+    const localServer = new LocalServerModule({
+      home,
+      version: "0.2.6",
+      installerDirectory,
+      signIn: async () => {},
+    });
+    const { daemon, ctx, config, children } = setup({
+      reconcileLocalmodelsRuntime: async (reconcileCtx, env) => {
+        await localServer.reconcileLocalmodelsRuntimeEnvironment({
+          ctx: reconcileCtx,
+          env,
+        });
+      },
+    });
+    const stateDirectory = path.join(home, "runtime", "localmodels");
+    const baseDirectory = path.join(home, "runtime", "localmodels", "models");
+    config.update({
+      updateChannel: "stable",
+      runtimeEnvironment: localmodelsToolEnvironment({
+        python: oldKit.python,
+        moduleDirectory: oldKit.moduleDir,
+        stateDirectory,
+        baseDirectory,
+      }),
+    });
+
+    try {
+      await expect(
+        localServer.reconcileLocalmodelsRuntimeEnvironment({ ctx }),
+      ).resolves.toBe(false);
+      expect(config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
+        oldKit.python,
+      );
+      expect(
+        config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+      ).toBe(oldKit.moduleDir);
+
+      // Launching ComputerDaemon before LocalServer must keep oldKit in computer/config.json.
+      await daemon.start(ctx);
+      await vi.waitFor(() => expect(children).toHaveLength(1), {
+        timeout: 5_000,
+      });
+      const daemonCfg = JSON.parse(
+        readFileSync(children[0]!.configFile, "utf8"),
+      ) as { local_models?: { python?: string; module_directory?: string } };
+      expect(daemonCfg.local_models?.python).toBe(oldKit.python);
+      expect(daemonCfg.local_models?.module_directory).toBe(oldKit.moduleDir);
+    } finally {
+      await daemon.stop();
+      await localServer.stop("quit");
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("defers channel reconciliation until after a busy daemon stops and keeps next active across beta->stable->beta while busy", async () => {
+    const tempDir = mkdtempSync(
+      path.join(os.tmpdir(), "linger-channel-busy-defer-"),
+    );
+    const home = path.join(tempDir, "home");
+    const installerDirectory = path.join(tempDir, "installer");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(installerDirectory, { recursive: true });
+    const toolsRoot = localmodelsToolsRoot(home);
+    const bundledKit = stageVerifiedKit(
+      toolsRoot,
+      "1".repeat(64),
+      "0.2.0",
+      "1".repeat(40),
+    );
+    const nextKit = stageVerifiedKit(
+      toolsRoot,
+      "2".repeat(64),
+      "0.2.1rc1",
+      "2".repeat(40),
+    );
+    writeFileSync(
+      path.join(installerDirectory, "distribution.json"),
+      JSON.stringify({
+        platform: process.platform,
+        arch: process.arch,
+        localmodelsTool: bundledKit.toolSource,
+      }),
+    );
+    const { keyId, publicKey } = await writeSignedActiveKit(toolsRoot, nextKit);
+
+    const localServer = new LocalServerModule({
+      home,
+      version: "0.2.5",
+      installerDirectory,
+      signIn: async () => {},
+      kitPublicKeys: { [keyId]: publicKey },
+    });
+    const order: string[] = [];
+    const { daemon, ctx, bus, config, children } = setup({
+      reconcileLocalmodelsRuntime: async (reconcileCtx, env) => {
+        order.push(`reconcile:stopped=${children.at(-1)?.stopped ?? "none"}`);
+        await localServer.reconcileLocalmodelsRuntimeEnvironment({
+          ctx: reconcileCtx,
+          env,
+        });
+      },
+    });
+    const stateDirectory = path.join(home, "runtime", "localmodels");
+    const baseDirectory = path.join(home, "runtime", "localmodels", "models");
+    config.update({
+      updateChannel: "beta",
+      runtimeEnvironment: localmodelsToolEnvironment({
+        python: nextKit.python,
+        moduleDirectory: nextKit.moduleDir,
+        stateDirectory,
+        baseDirectory,
+      }),
+    });
+
+    try {
+      await daemon.start(ctx);
+      await localServer.start(ctx);
+      await vi.waitFor(() => expect(children).toHaveLength(1), {
+        timeout: 5_000,
+      });
+
+      // Mark daemon busy with an active Agent Run.
+      children[0]!.status("connected", 1);
+
+      // Switching beta -> stable while busy must not delete active.json or mutate config.
+      config.update({ updateChannel: "stable" });
+      bus.emit("update.channel_changed", "stable");
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(children).toHaveLength(1);
+      expect(children[0]!.stopped).toBe(false);
+      expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+      expect(config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
+        nextKit.python,
+      );
+
+      // Toggling back stable -> beta while still busy keeps active.json and nextKit intact.
+      config.update({ updateChannel: "beta" });
+      bus.emit("update.channel_changed", "beta");
+      await new Promise((resolve) => setImmediate(resolve));
+      children[0]!.status("connected", 0);
+      await vi.waitFor(() => expect(children).toHaveLength(2), {
+        timeout: 5_000,
+      });
+      expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+      expect(config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
+        nextKit.python,
+      );
+      expect(children[1]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL).toBe("next");
+      const betaRestartCfg = JSON.parse(
+        readFileSync(children[1]!.configFile, "utf8"),
+      ) as { local_models?: { python?: string } };
+      expect(betaRestartCfg.local_models?.python).toBe(nextKit.python);
+
+      // Now switch beta -> stable while children[1] is busy and let work drain:
+      // reconciliation must run strictly after children[1] stops and before #writeConfig.
+      order.length = 0;
+      children[1]!.status("connected", 1);
+      config.update({ updateChannel: "stable" });
+      bus.emit("update.channel_changed", "stable");
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(order).toEqual([]);
+      expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+      expect(config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
+        nextKit.python,
+      );
+
+      children[1]!.status("connected", 0);
+      await vi.waitFor(() => expect(children).toHaveLength(3), {
+        timeout: 5_000,
+      });
+      expect(order).toEqual(["reconcile:stopped=true"]);
+      expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
+      expect(config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
+        bundledKit.python,
+      );
+      expect(children[2]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL).toBe("stable");
+      const stableRestartCfg = JSON.parse(
+        readFileSync(children[2]!.configFile, "utf8"),
+      ) as { local_models?: { python?: string; module_directory?: string } };
+      expect(stableRestartCfg.local_models?.python).toBe(bundledKit.python);
+      expect(stableRestartCfg.local_models?.module_directory).toBe(
+        bundledKit.moduleDir,
+      );
+    } finally {
+      await daemon.stop();
+      await localServer.stop("quit");
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("fast-paths steady-state bundled launches without calling installedPinnedTool", async () => {
+    const tempDir = mkdtempSync(
+      path.join(os.tmpdir(), "linger-bundled-fastpath-"),
+    );
+    const home = path.join(tempDir, "home");
+    const installerDirectory = path.join(tempDir, "installer");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(installerDirectory, { recursive: true });
+    const toolsRoot = localmodelsToolsRoot(home);
+    const bundledKit = stageVerifiedKit(
+      toolsRoot,
+      "f".repeat(64),
+      "0.2.0",
+      "5".repeat(40),
+    );
+    writeFileSync(
+      path.join(installerDirectory, "distribution.json"),
+      JSON.stringify({
+        platform: process.platform,
+        arch: process.arch,
+        localmodelsTool: bundledKit.toolSource,
+      }),
+    );
+
+    const localServer = new LocalServerModule({
+      home,
+      version: "0.2.5",
+      installerDirectory,
+      signIn: async () => {},
+    });
+    const { daemon, ctx, config, children } = setup({
+      reconcileLocalmodelsRuntime: async (reconcileCtx, env) => {
+        await localServer.reconcileLocalmodelsRuntimeEnvironment({
+          ctx: reconcileCtx,
+          env,
+        });
+      },
+    });
+    const stateDirectory = path.join(home, "runtime", "localmodels");
+    const baseDirectory = path.join(home, "runtime", "localmodels", "models");
+    config.update({
+      updateChannel: "stable",
+      runtimeEnvironment: localmodelsToolEnvironment({
+        python: bundledKit.python,
+        moduleDirectory: bundledKit.moduleDir,
+        stateDirectory,
+        baseDirectory,
+      }),
+    });
+
+    try {
+      vi.mocked(localmodelsTool.installedPinnedTool).mockClear();
+      await expect(
+        localServer.reconcileLocalmodelsRuntimeEnvironment({ ctx }),
+      ).resolves.toBe(false);
+      expect(localmodelsTool.installedPinnedTool).not.toHaveBeenCalled();
+
+      await daemon.start(ctx);
+      await vi.waitFor(() => expect(children).toHaveLength(1), {
+        timeout: 5_000,
+      });
+      expect(localmodelsTool.installedPinnedTool).not.toHaveBeenCalled();
+      const daemonCfg = JSON.parse(
+        readFileSync(children[0]!.configFile, "utf8"),
+      ) as { local_models?: { python?: string; module_directory?: string } };
+      expect(daemonCfg.local_models?.python).toBe(bundledKit.python);
+      expect(daemonCfg.local_models?.module_directory).toBe(
+        bundledKit.moduleDir,
+      );
+    } finally {
+      await daemon.stop();
+      await localServer.stop("quit");
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves prior hot-updated kit paths on Shell upgrade when bundled_overtook_active retires active.json before the new bundled kit is unpacked", async () => {
+    const tempDir = mkdtempSync(
+      path.join(os.tmpdir(), "linger-bundled-overtook-preserve-"),
+    );
+    const home = path.join(tempDir, "home");
+    const installerDirectory = path.join(tempDir, "installer");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(installerDirectory, { recursive: true });
+    const toolsRoot = localmodelsToolsRoot(home);
+    const hotUpdatedKit = stageVerifiedKit(
+      toolsRoot,
+      "7".repeat(64),
+      "0.2.1",
+      "7".repeat(40),
+    );
+    const { keyId, publicKey } = await writeSignedActiveKit(
+      toolsRoot,
+      hotUpdatedKit,
+      { channel: "stable", npmVersion: "0.2.1" },
+    );
+    // Shell upgrade ships distribution.json pinning 0.2.2, not yet unpacked on disk.
+    writeFileSync(
+      path.join(installerDirectory, "distribution.json"),
+      JSON.stringify({
+        platform: process.platform,
+        arch: process.arch,
+        localmodelsTool: {
+          url: `https://downloads.example.com/kits/0.2.2/${currentKitTarget()}.tgz`,
+          sha256: "8".repeat(64),
+          bytes: 102400,
+          version: "0.2.2",
+          sourceCommit: "8".repeat(40),
+          manifestSha256: "9".repeat(64),
+          runtimeBaselines: {
+            claude: "2.1.282",
+            codex: "0.166.0",
+            pi: "1.2.0",
+          },
+        },
+      }),
+    );
+
+    const localServer = new LocalServerModule({
+      home,
+      version: "0.2.7",
+      installerDirectory,
+      signIn: async () => {},
+      kitPublicKeys: { [keyId]: publicKey },
+    });
+    const { daemon, ctx, config, children } = setup({
+      reconcileLocalmodelsRuntime: async (reconcileCtx, env) => {
+        await localServer.reconcileLocalmodelsRuntimeEnvironment({
+          ctx: reconcileCtx,
+          env,
+        });
+      },
+    });
+    const stateDirectory = path.join(home, "runtime", "localmodels");
+    const baseDirectory = path.join(home, "runtime", "localmodels", "models");
+    config.update({
+      updateChannel: "stable",
+      runtimeEnvironment: localmodelsToolEnvironment({
+        python: hotUpdatedKit.python,
+        moduleDirectory: hotUpdatedKit.moduleDir,
+        stateDirectory,
+        baseDirectory,
+      }),
+    });
+
+    try {
+      await expect(
+        localServer.reconcileLocalmodelsRuntimeEnvironment({ ctx }),
+      ).resolves.toBe(false);
+      // active.json was retired (bundled_overtook_active, retiredStale=true),
+      // yet working 0.2.1 kit paths stay preserved until 0.2.2 is staged.
+      expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
+      expect(config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
+        hotUpdatedKit.python,
+      );
+      expect(
+        config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+      ).toBe(hotUpdatedKit.moduleDir);
+
+      await daemon.start(ctx);
+      await vi.waitFor(() => expect(children).toHaveLength(1), {
+        timeout: 5_000,
+      });
+      const daemonCfg = JSON.parse(
+        readFileSync(children[0]!.configFile, "utf8"),
+      ) as { local_models?: { python?: string; module_directory?: string } };
+      expect(daemonCfg.local_models?.python).toBe(hotUpdatedKit.python);
+      expect(daemonCfg.local_models?.module_directory).toBe(
+        hotUpdatedKit.moduleDir,
+      );
+    } finally {
+      await daemon.stop();
+      await localServer.stop("quit");
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    {
+      name: "active_channel_disallowed",
+      channel: "next" as const,
+      npmVersion: "0.2.1-rc.1",
+      minLingerVersion: "0.2.2",
+    },
+    {
+      name: "active_incompatible",
+      channel: "stable" as const,
+      npmVersion: "0.2.1",
+      minLingerVersion: "9.0.0",
+    },
+  ])(
+    "still clears stale kit paths on $name when retiring active.json fails with EBUSY (retiredStale=false)",
+    async ({ name, channel, npmVersion, minLingerVersion }) => {
+      const tempDir = mkdtempSync(
+        path.join(os.tmpdir(), `linger-clear-locked-${name}-`),
+      );
+      const home = path.join(tempDir, "home");
+      const installerDirectory = path.join(tempDir, "installer");
+      mkdirSync(home, { recursive: true });
+      mkdirSync(installerDirectory, { recursive: true });
+      const toolsRoot = localmodelsToolsRoot(home);
+      const staleKit = stageVerifiedKit(
+        toolsRoot,
+        "4".repeat(64),
+        channel === "next" ? "0.2.1rc1" : "0.2.1",
+        "4".repeat(40),
+      );
+      const { keyId, publicKey } = await writeSignedActiveKit(
+        toolsRoot,
+        staleKit,
+        { channel, npmVersion, minLingerVersion },
+      );
+      // Bundled 0.2.0 is not unpacked on disk so installedPinnedTool returns undefined.
+      writeFileSync(
+        path.join(installerDirectory, "distribution.json"),
+        JSON.stringify({
+          platform: process.platform,
+          arch: process.arch,
+          localmodelsTool: {
+            url: `https://downloads.example.com/kits/0.2.0/${currentKitTarget()}.tgz`,
+            sha256: "5".repeat(64),
+            bytes: 102400,
+            version: "0.2.0",
+            sourceCommit: "5".repeat(40),
+            manifestSha256: "6".repeat(64),
+            runtimeBaselines: {
+              claude: "2.1.282",
+              codex: "0.166.0",
+              pi: "1.2.0",
+            },
+          },
+        }),
+      );
+
+      const localServer = new LocalServerModule({
+        home,
+        version: "0.2.5",
+        installerDirectory,
+        signIn: async () => {},
+        kitPublicKeys: { [keyId]: publicKey },
+      });
+      const { ctx, config } = setup();
+      const stateDirectory = path.join(home, "runtime", "localmodels");
+      const baseDirectory = path.join(home, "runtime", "localmodels", "models");
+      config.update({
+        updateChannel: "stable",
+        runtimeEnvironment: localmodelsToolEnvironment({
+          python: staleKit.python,
+          moduleDirectory: staleKit.moduleDir,
+          stateDirectory,
+          baseDirectory,
+        }),
+      });
+
+      const activePath = activeKitFilePath(toolsRoot);
+      const originalRm = fsPromises.rm;
+      const rmSpy = vi
+        .spyOn(fsPromises, "rm")
+        .mockImplementation(async (target, opts) => {
+          if (String(target) === activePath) {
+            throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+          }
+          return originalRm(target, opts);
+        });
+
+      try {
+        await expect(
+          localServer.reconcileLocalmodelsRuntimeEnvironment({ ctx }),
+        ).resolves.toBe(true);
+        // Simulate Windows file lock: active.json could not be removed (retiredStale=false),
+        // yet disallowed/incompatible kit paths were still cleared fail-closed.
+        expect(existsSync(activePath)).toBe(true);
+        expect(
+          config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON,
+        ).toBeUndefined();
+        expect(
+          config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+        ).toBeUndefined();
+        expect(ctx.log.info).toHaveBeenCalledWith(
+          "local_server.runtime_tool_cleared_stale",
+          expect.objectContaining({
+            reason: name,
+            retiredStale: false,
+          }),
+        );
+      } finally {
+        rmSpy.mockRestore();
+        await localServer.stop("quit");
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    },
+  );
 });

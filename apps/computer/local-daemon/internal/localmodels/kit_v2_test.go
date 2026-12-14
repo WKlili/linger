@@ -430,6 +430,7 @@ func TestKitUpdaterV1ToV2UpgradeSharedRuntimeCacheReuseAndChannelsV4(t *testing.
 		ComputerID:         "comp-v2-test",
 		LingerVersion:      "0.2.3",
 		DaemonVersion:      "0.77.0",
+		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
 		DisableNpmFallback: true,
@@ -534,6 +535,7 @@ func TestKitUpdaterV2LiveFailureRollsBackToV1(t *testing.T) {
 		ComputerID:         "comp-v2-rollback",
 		LingerVersion:      "0.2.3",
 		DaemonVersion:      "0.77.0",
+		UpdateChannel:      KitChannelNext,
 		PublicKeys:         env.signer.publicKeys(),
 		HTTPClient:         newRoutedTLSClient(ts),
 		DisableNpmFallback: true,
@@ -1042,5 +1044,65 @@ func TestKitUpdaterApplyReusesDirectFeedCandidateAndRefreshesVoicePublishers(t *
 	case <-ttsPublished:
 	case <-time.After(5 * time.Second):
 		t.Fatal("expected TtsLibrary with Publish callback to refresh asynchronously after hot-swap")
+	}
+}
+
+func TestKitUpdaterV4InvalidSignatureFailsClosedWithoutRootOrNpmFallback(t *testing.T) {
+	rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
+	kitV4 := buildRunnableV2ThinKitArchive(t, "0.2.1", strings.Repeat("5", 40), rt, fakeKitPythonConfig{})
+	kitRoot := buildRunnableKitArchive(t, "0.2.1", strings.Repeat("6", 40), fakeKitPythonConfig{})
+
+	env := setupKitUpdaterTestEnv(t, "0.2.0")
+	v4Raw, _ := signV2KitManifestForArchive(t, env.signer, KitChannelStable, 210, kitV4, nil)
+	badSigner := newTestKitSigner(t, env.signer.keyID, 0x99)
+	badV4Sig := badSigner.sign(v4Raw)
+	rootRaw, rootSig := signKitManifestForArchive(t, env.signer, KitChannelStable, 200, kitRoot, nil, nil)
+
+	var v4Hits atomic.Int32
+	var rootHits atomic.Int32
+	var npmHits atomic.Int32
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cli/localmodels/channels/v4/stable/manifest.json":
+			v4Hits.Add(1)
+			_, _ = w.Write(v4Raw)
+		case "/cli/localmodels/channels/v4/stable/manifest.json.sig":
+			_, _ = w.Write([]byte(badV4Sig))
+		case "/cli/localmodels/channels/stable/manifest.json":
+			rootHits.Add(1)
+			_, _ = w.Write(rootRaw)
+		case "/cli/localmodels/channels/stable/manifest.json.sig":
+			_, _ = w.Write([]byte(rootSig))
+		default:
+			if strings.Contains(r.Host, "npmjs.org") || strings.Contains(r.Host, "npmmirror.com") {
+				npmHits.Add(1)
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	updater := NewKitUpdater(KitUpdaterOptions{
+		ToolHandle:         env.handle,
+		BundledTool:        env.bundled,
+		ToolsRoot:          env.toolsRoot,
+		StateDirectory:     env.stateDir,
+		BaseDirectory:      env.baseDir,
+		ComputerID:         "comp-v4-bad-sig",
+		LingerVersion:      "0.2.5",
+		DaemonVersion:      "0.79.0",
+		PublicKeys:         env.signer.publicKeys(),
+		HTTPClient:         newRoutedTLSClient(ts),
+		DisableNpmFallback: false,
+		DisableAutoCheck:   true,
+	})
+	defer updater.Close()
+
+	st, err := updater.Check(context.Background(), KitCheckOptions{})
+	if err == nil || st.State != KitUpdateStateFailed || st.ErrorCode != string(ErrCodeInvalidSignature) {
+		t.Fatalf("expected fail-closed invalid_signature on bad v4 signature, got st=%+v err=%v", st, err)
+	}
+	if v4Hits.Load() != 1 || rootHits.Load() != 0 || npmHits.Load() != 0 {
+		t.Fatalf("feed hits = (v4=%d, root=%d, npm=%d), want (1, 0, 0)", v4Hits.Load(), rootHits.Load(), npmHits.Load())
 	}
 }
