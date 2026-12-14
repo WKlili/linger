@@ -16,6 +16,7 @@ import { ActionMenu, type ActionMenuItem } from "@/components/ui/action-menu";
 import { Icon } from "@/components/ui/icon";
 import {
   type DesktopUpdate,
+  normalizeVersion,
   useDesktopUpdate,
 } from "@/features/auth/desktop-update";
 import { openDesktopUpdatePanel } from "@/features/desktop-update/desktop-update-panel-trigger";
@@ -30,6 +31,8 @@ import { accountMenuMessages } from "./account-menu.messages";
 interface UpdatePresentation {
   // Compact single status line inside the Updates row when active.
   readonly status?: string;
+  // Target version shown on the right only while an update is available/in flight.
+  readonly version?: string;
   readonly tone?: "danger";
   // Full error text for the tooltip when truncated.
   readonly detail?: string;
@@ -40,6 +43,11 @@ interface UpdatePresentation {
   readonly attention: boolean;
 }
 
+function formatVersionTag(version: string): string {
+  const normalized = normalizeVersion(version);
+  return normalized ? `v${normalized}` : "";
+}
+
 // What the account popover shows for the desktop app's updater state.
 function updatePresentation(
   state: DesktopUpdate["state"],
@@ -47,45 +55,38 @@ function updatePresentation(
   t: Translate,
 ): UpdatePresentation {
   const m = accountMenuMessages;
-  const isServiceUpdate =
-    state !== undefined &&
-    "scope" in state &&
-    (state.scope === "web" || state.scope === "backend");
   switch (state?.kind) {
     case "checking":
       return { status: t(m.checking), attention: false };
     case "downloading":
       return {
-        status: isServiceUpdate
-          ? t(m.serviceDownloading)
-          : t(m.downloading, { version: state.version }),
+        status: t(m.downloading),
+        version: formatVersionTag(state.version),
         attention: false,
       };
     case "ready":
       return {
-        status: isServiceUpdate
-          ? t(m.serviceReady)
-          : t(m.ready, { version: state.version }),
+        status: t(m.ready),
+        version: formatVersionTag(state.version),
         action: "install",
         attention: true,
       };
     case "waiting":
       return {
-        status: isServiceUpdate
-          ? t(m.serviceWaiting)
-          : t(m.waiting, { version: state.version }),
+        status: t(m.waiting),
+        version: formatVersionTag(state.version),
         attention: false,
       };
     case "installing":
       return {
-        status: isServiceUpdate
-          ? t(m.serviceInstalling)
-          : t(m.installing, { version: state.version }),
+        status: t(m.installing),
+        version: formatVersionTag(state.version),
         attention: false,
       };
     case "available":
       return {
-        status: t(m.available, { version: state.version }),
+        status: t(m.available),
+        version: formatVersionTag(state.version),
         action: "install",
         attention: true,
       };
@@ -201,11 +202,31 @@ export function AccountMenu({
   }
 
   if (desktop) {
-    const versionText = desktop.version.startsWith("v")
-      ? desktop.version
-      : `v${desktop.version}`;
     const isInstall = update.action === "install";
     const isCheck = update.action === "check";
+    const trailing = update.attention ? (
+      <span className="inline-flex max-w-[116px] items-center gap-1.5 text-xs font-medium text-foreground/80 tabular-nums">
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 rounded-full bg-(--app-unread)"
+          data-testid="account-menu-update-dot"
+        />
+        {update.version ? (
+          <span className="truncate">{update.version}</span>
+        ) : null}
+      </span>
+    ) : update.tone === "danger" ? (
+      <span className="inline-flex items-center">
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 rounded-full bg-app-danger"
+        />
+      </span>
+    ) : update.version ? (
+      <span className="inline-flex max-w-[116px] items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+        <span className="truncate">{update.version}</span>
+      </span>
+    ) : undefined;
     items.push({
       label: t(m.updates),
       icon: <Icon icon={RefreshIcon} size={14} />,
@@ -214,23 +235,7 @@ export function AccountMenu({
       description: update.status,
       descriptionTone: update.tone,
       title: update.detail ?? update.status,
-      trailing: (
-        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-          {update.attention ? (
-            <span
-              aria-hidden="true"
-              className="size-1.5 rounded-full bg-(--app-unread)"
-              data-testid="account-menu-update-dot"
-            />
-          ) : update.tone === "danger" ? (
-            <span
-              aria-hidden="true"
-              className="size-1.5 rounded-full bg-app-danger"
-            />
-          ) : null}
-          <span>{versionText}</span>
-        </span>
-      ),
+      trailing,
       onSelect: (close) => {
         if (openDesktopUpdatePanel()) {
           close();

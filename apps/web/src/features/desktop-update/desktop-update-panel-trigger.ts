@@ -1,6 +1,7 @@
-// Lightweight opener bridge so callers outside the lazy desktop-update chunk
-// (such as AccountMenu's "Updates" row in settings IA v4) can open the v12
-// software update sheet without importing its runtime, UI, or styles eagerly.
+// Lightweight action bridge so callers outside the lazy desktop-update chunk
+// (such as AccountMenu's "Check for Updates" row) can trigger a silent update
+// check or open the v12 software update sheet when an update is active, without
+// importing its runtime, UI, or styles eagerly.
 
 export const DESKTOP_UPDATE_PANEL_OPEN_EVENT =
   "linger:open-desktop-update-panel";
