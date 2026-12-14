@@ -8738,14 +8738,29 @@ const bridgeBytecode =
               .join(', ');
             const note = 'Other visible windows of ' + target + ' (pid=' + pid + '): ' + summary + ' — use ui.window(' + pid + ', window_id).observe() to target one directly.';
             if (!lastView.text.includes('Other visible windows of ')) {
+              const appendNote = txt => (txt ? txt + '\\n' + note : note);
               const baseInfo = wmGet(viewParsedInfo, lastView);
               const annotated = Object.freeze({
                 ...lastView,
-                text: lastView.text ? lastView.text + '\\n' + note : note,
+                text: appendNote(lastView.text),
               });
-              if (baseInfo) viewParsedInfo.set(annotated, baseInfo);
+              if (baseInfo) wmSet(viewParsedInfo, annotated, baseInfo);
               const baseFlags = wmGet(viewDriverFlags, lastView);
-              if (baseFlags) viewDriverFlags.set(annotated, baseFlags);
+              if (baseFlags) wmSet(viewDriverFlags, annotated, baseFlags);
+              if (wmHas(viewWireText, lastView)) {
+                const baseWire = wmGet(viewWireText, lastView);
+                if (typeof baseWire === 'string') {
+                  wmSet(viewWireText, annotated, appendNote(baseWire));
+                } else if (baseWire && typeof baseWire === 'object') {
+                  wmSet(viewWireText, annotated, { ...baseWire, text: appendNote(baseWire.text) });
+                }
+              }
+              if (wmHas(viewCompactWire, lastView)) {
+                const baseCw = wmGet(viewCompactWire, lastView);
+                if (baseCw && typeof baseCw === 'object') {
+                  wmSet(viewCompactWire, annotated, { ...baseCw, text: appendNote(baseCw.text) });
+                }
+              }
               lastView = annotated;
             }
           }
@@ -9031,7 +9046,8 @@ const bridgeBytecode =
           ((row.role === 'AXTextField' || row.role === 'AXComboBox') && row.elemId === 'PathTextField') ||
           (row.role === 'AXButton' && row.elemId === 'OKButton');
         const ensureMacDialog = async (optsObj, isDialogRows, notFoundMsg) => {
-          const preferExplicitWid = currentWindowId > 0 && lastView && Number(lastView.window_id) === currentWindowId ? currentWindowId : 0;
+          const hasAutoPivot = pidAutoPivotWindow.has(pid);
+          const preferExplicitWid = !hasAutoPivot && currentWindowId > 0 && lastView && Number(lastView.window_id) === currentWindowId ? currentWindowId : 0;
           let v = preferExplicitWid > 0 ? await observe({window_id: preferExplicitWid}) : await observe();
           let resolved = await resolveViewRows(v);
           v = resolved.view;
@@ -9054,24 +9070,7 @@ const bridgeBytecode =
               if (originWid > 0 && (Number(v?.window_id) !== originWid || v !== lastView || lastRevision !== revisions.computer)) {
                 v = await observe({window_id: originWid});
               }
-              try {
-                v = await v.hotkey(optsObj.openShortcut);
-              } catch (openErr) {
-                const errMsg = errorText(openErr);
-                const frontMatch = isMacFrontWindowGuardError(openErr)
-                  ? /window\\s+(\\d+)\\s+(?:"[^"]*"\\s+)?of this app is in front/.exec(errMsg)
-                  : null;
-                const frontWid = frontMatch ? Number(frontMatch[1]) : 0;
-                if (frontWid > 0 && frontWid !== originWid) {
-                  originWid = frontWid;
-                  currentWindowId = frontWid;
-                  saveAppCache();
-                  v = await observe({window_id: frontWid});
-                  v = await v.hotkey(optsObj.openShortcut);
-                } else {
-                  throw openErr;
-                }
-              }
+              v = await v.hotkey(optsObj.openShortcut);
               recordAppActionResult(v);
               if (originWid > 0 && pendingModalWindowId > 0 && preExistingWids.has(pendingModalWindowId) && pendingModalWindowId !== originWid) {
                 if (modalWindowId === pendingModalWindowId) modalWindowId = 0;

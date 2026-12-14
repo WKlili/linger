@@ -726,12 +726,6 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		}
 	}
 	delete(arguments, "attached_sheet")
-	if name == "type_text" {
-		if pasteMode, _ := arguments["paste"].(bool); pasteMode {
-			ctx = context.WithValue(ctx, cuaPasteModeKey{}, true)
-		}
-	}
-	delete(arguments, "paste")
 	if runtime.GOOS == "darwin" && arguments["scope"] == "desktop" && windowPointerTools[name] {
 		return nil, fmt.Errorf("COMPUTER_POLICY_DENIED: whole-desktop pointer input is disabled on macOS; target one approved window with pid and window_id instead: %w", errNotSent)
 	}
@@ -4279,7 +4273,7 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 				"max_elements":       float64(500),
 				"timeout_ms":         float64(macSheetShallowTimeoutMs),
 			})
-			if shallow.content != nil {
+			if shallow.content != nil && c.isSheetHost(pid, window) {
 				added = shallow.content
 			}
 		}
@@ -6631,43 +6625,7 @@ func (c *cuaSession) sendKeys(ctx context.Context, name string, arguments map[st
 		keys["pid"], keys["window_id"], keys["delivery_mode"], keys["session"] = arguments["pid"], arguments["window_id"], "foreground", c.label
 	}
 	allowAttachedSheet, _ := ctx.Value(cuaAttachedSheetKey{}).(bool)
-	pasteMode, _ := ctx.Value(cuaPasteModeKey{}).(bool)
 	text, _ := arguments["text"].(string)
-	useDirectPaste := false
-	if name == "type_text" && !strictWindow && runtime.GOOS == "darwin" && text != "" {
-		if pasteMode {
-			useDirectPaste = true
-		} else if arguments["window_id"] != nil && c.uiFeatures().AXBoost && (len([]rune(text)) >= 8 || strings.Contains(text, "\n")) && macQueryHelperActive() {
-			if bid, _, hasBid := electronAXAppIdentity(ctx, pid); hasBid && !isMacBrowserBundle(bid) {
-				useDirectPaste = true
-			}
-		}
-	}
-	if useDirectPaste {
-		if front, err := c.checkFront(ctx, pid); err != nil || front != pid {
-			if err == nil {
-				err = fmt.Errorf("COMPUTER_INPUT_NOT_SENT: the app with pid %d is no longer in front: %w", pid, errNotSent)
-			}
-			return nil, err
-		}
-		if err := c.startSession(ctx, "desktop"); err != nil {
-			return nil, err
-		}
-		restore, err := setClipboard(ctx, text)
-		if err != nil {
-			return nil, fmt.Errorf("COMPUTER_INPUT_NOT_SENT: could not place the text on the pasteboard: %v: %w", err, errNotSent) //nolint:errorlint // the cause is detail; the call classifies as not sent only
-		}
-		paste, cancel := context.WithTimeout(context.WithoutCancel(ctx), pasteboardTimeout)
-		result, err := c.client.request(paste, "tools/call", map[string]any{"name": "hotkey", "arguments": map[string]any{"keys": []string{"cmd", "v"}, "scope": "desktop", "session": c.desktopLabel()}})
-		cancel()
-		time.Sleep(pasteSettle)
-		restore()
-		if err != nil || failed(result) {
-			return result, err
-		}
-		pasted, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": fmt.Sprintf("Pasted %d characters into the focused field of the front app.", len([]rune(text)))}}})
-		return pasted, nil
-	}
 	if name == "type_text" && (arguments["window_id"] == nil || (!strictWindow && allowAttachedSheet)) {
 		// Cua inserts text into the app's focused element through
 		// accessibility: bound to the pid, atomic, and free of autocorrect.
@@ -7826,8 +7784,6 @@ func (c *cuaSession) invalidateSnapshotsAfterPause() {
 	clear(c.sheetHostActive)
 	c.mu.Unlock()
 }
-
-type cuaPasteModeKey struct{}
 
 func (c *cuaSession) markSheetHost(pid, window any) {
 	if c == nil {

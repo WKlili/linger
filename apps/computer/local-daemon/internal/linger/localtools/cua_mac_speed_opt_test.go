@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 )
 
 func TestSheetHostStateTrackingAndPauseInvalidation(t *testing.T) {
@@ -52,17 +54,26 @@ func TestVerifySetValueReadbackAcceptsMultilineTextArea(t *testing.T) {
 	}
 }
 
-func TestHelpWithArgsSupportsAppAndWindowTopics(t *testing.T) {
-	u := &uiExecution{}
-	for _, topic := range []string{"app", "window"} {
-		raw, err := u.helpWithArgs(context.Background(), topic, nil)
-		if err != nil {
-			t.Fatalf("helpWithArgs(%q) returned unexpected error: %v", topic, err)
-		}
-		text := string(raw)
-		if !strings.Contains(text, "app.saveSheet") || !strings.Contains(text, "v.clickMany") {
-			t.Fatalf("helpWithArgs(%q) missing expected methods: %s", topic, text)
-		}
+func TestHelpWithArgsSupportsAppTopic(t *testing.T) {
+	u := &uiExecution{
+		endpoints: map[string]mcpproxy.ToolEndpoint{
+			"computer": {},
+		},
+	}
+	raw, err := u.helpWithArgs(context.Background(), "app", nil)
+	if err != nil {
+		t.Fatalf("helpWithArgs(%q) returned unexpected error: %v", "app", err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "app.saveSheet") || !strings.Contains(text, "v.clickMany") {
+		t.Fatalf("helpWithArgs(%q) missing expected methods: %s", "app", text)
+	}
+	if _, err := u.helpWithArgs(context.Background(), "window", nil); err == nil {
+		t.Fatalf("expected helpWithArgs(%q) to fail as invalid topic", "window")
+	}
+	noComputer := &uiExecution{}
+	if _, err := noComputer.helpWithArgs(context.Background(), "app", nil); err == nil {
+		t.Fatalf("expected helpWithArgs(%q) to fail when computer endpoint is absent", "app")
 	}
 }
 

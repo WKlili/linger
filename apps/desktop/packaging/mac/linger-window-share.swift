@@ -1155,6 +1155,12 @@ private func pasteboardSaveAndSet(_ text: String) -> [String: Any] {
     ) else {
         return ["ok": false, "error": "archive_failed"]
     }
+    let archiveBase64 = archivedData.base64EncodedString()
+    // Stay well under Go's 4 MiB JSON-line scanner cap; leave clipboard
+    // untouched so caller can safely fall back without losing user data.
+    if archiveBase64.utf8.count > 2 * 1024 * 1024 {
+        return ["ok": false, "error": "archive_too_large"]
+    }
     pb.clearContents()
     pb.setString(text, forType: .string)
     pb.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
@@ -1162,7 +1168,7 @@ private func pasteboardSaveAndSet(_ text: String) -> [String: Any] {
     return [
         "ok": true,
         "change_count": pb.changeCount,
-        "archive": archivedData.base64EncodedString(),
+        "archive": archiveBase64,
     ]
 }
 
