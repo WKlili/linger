@@ -528,8 +528,6 @@ async function streamStructuredLiveTurn(
   const allowedToolNames = new Set(allowedToolNameList);
   const outputSchema = buildVoiceLiveTurnOutputSchema(allowedToolNameList);
   const isWarmupTurn = purpose === "warmup";
-  const isSummaryTurn = purpose === "summary";
-  const callKind = isSummaryTurn ? "voice_live_summary" : "voice_live";
   let emittedAnyDelta = false;
 
   const ensureNonEmptyTurn = (
@@ -569,7 +567,7 @@ async function streamStructuredLiveTurn(
     try {
       const result = await invokeWithTargetFallback((target) =>
         modelCall.call({
-          kind: callKind,
+          kind: "voice_live",
           key: options.attemptKey,
           ...target,
           effort: "none",
@@ -674,7 +672,7 @@ async function streamStructuredLiveTurn(
       allowInvalidOutput: true,
       emittedAnyOutput: emittedAnyDelta,
       aborted: signal.aborted,
-      noRetry: isWarmupTurn || isSummaryTurn,
+      noRetry: isWarmupTurn,
       ...(parsed.expectedSessionInstanceId
         ? {
             expectedSessionInstanceId: parsed.expectedSessionInstanceId,
@@ -982,8 +980,13 @@ export function registerVoiceLiveLlmRoute(
                 const message =
                   error instanceof Error ? error.message : String(error);
                 const statefulSession =
+                  purpose === "warmup" &&
                   error instanceof ModelCallError &&
-                  error.statefulSession === true;
+                  error.statefulSession === true &&
+                  (error.kind === "failed" ||
+                    (error.kind === "invalid_output" &&
+                      typeof error.output === "string" &&
+                      error.output.trim().length === 0));
                 const sessionInstanceId =
                   statefulSession && error.sessionInstanceId
                     ? error.sessionInstanceId

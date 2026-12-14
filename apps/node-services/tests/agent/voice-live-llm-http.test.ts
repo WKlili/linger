@@ -1290,4 +1290,169 @@ describe("voice-live-llm-http", () => {
     expect(retainedBody).toContain('"stateful_session":true');
     expect(retainedBody).toContain('"session_instance_id":"inst-retained-1"');
   });
+
+  it("forwards stateful_session on SSE error only for recoverable warmup failures and omits it for unwiped invalid_output or non-warmup errors", async () => {
+    const callSpy = vi
+      .fn()
+      // 1. Warmup returning non-empty invalid_output ("ready") -> unwiped session, omit stateful_session.
+      .mockRejectedValueOnce(
+        new ModelCallError("invalid_output", "Model output was rejected", {
+          output: "ready",
+          model: "localmodels-byok/qwen4",
+          statefulSession: true,
+          sessionInstanceId: "inst-unwiped",
+        }),
+      )
+      // 2. Warmup returning disallowed tool name -> streamStructuredLiveTurn throws non-empty invalid_output, omit stateful_session.
+      .mockResolvedValueOnce({
+        model: "localmodels-byok/qwen4",
+        output: {
+          speech: "",
+          tool_calls: [{ name: "disallowed_tool", arguments_json: "{}" }],
+        },
+        statefulSession: true,
+        sessionInstanceId: "inst-unwiped-tool",
+      })
+      // 3. Warmup returning empty invalid_output -> Daemon ran new_session reset, preserve stateful_session.
+      .mockRejectedValueOnce(
+        new ModelCallError("invalid_output", "Model returned empty reply", {
+          output: "",
+          model: "localmodels-byok/qwen4",
+          statefulSession: true,
+          sessionInstanceId: "inst-reset",
+        }),
+      )
+      // 4. Warmup returning Daemon failed -> preserve stateful_session.
+      .mockRejectedValueOnce(
+        new ModelCallError(
+          "failed",
+          "Pi background response truncated by token limit (stop_reason=length)",
+          {
+            statefulSession: true,
+            sessionInstanceId: "inst-reset",
+          },
+        ),
+      )
+      // 5. Non-warmup turn returning invalid_output (attempt 1 + retry 1) -> omit stateful_session.
+      .mockRejectedValueOnce(
+        new ModelCallError("invalid_output", "Model returned empty reply", {
+          output: "",
+          model: "localmodels-byok/qwen4",
+          statefulSession: true,
+          sessionInstanceId: "inst-turn-1",
+        }),
+      )
+      .mockRejectedValueOnce(
+        new ModelCallError("invalid_output", "Model returned empty reply", {
+          output: "",
+          model: "localmodels-byok/qwen4",
+          statefulSession: true,
+          sessionInstanceId: "inst-turn-2",
+        }),
+      );
+    const app = createApp({
+      call: callSpy,
+      text: vi.fn(),
+    } as unknown as ModelCall);
+
+    const basePayload = {
+      tenant_id: "tenant_1",
+      owner_actor_id: "human_1",
+      session_key: "voice-live:vs_err_gate:c1:0",
+      instructions: "Be brief.",
+      input: "## Session Readiness",
+      tools: [
+        {
+          name: "ping",
+          description: "Ping",
+          parameters: { type: "object", properties: {} },
+        },
+      ],
+    };
+
+    // 1. Warmup non-empty invalid_output ("ready") omits stateful_session & session_instance_id.
+    const unwipedTextRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...basePayload,
+        turn_key: "vs_err_gate:w1",
+        purpose: "warmup",
+        warmup: true,
+      }),
+    });
+    const unwipedTextBody = await unwipedTextRes.text();
+    expect(unwipedTextBody).toContain("event: error");
+    expect(unwipedTextBody).toContain('"code":"invalid_output"');
+    expect(unwipedTextBody).not.toContain("stateful_session");
+    expect(unwipedTextBody).not.toContain("session_instance_id");
+
+    // 2. Warmup disallowed tool name omits stateful_session & session_instance_id.
+    const unwipedToolRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...basePayload,
+        turn_key: "vs_err_gate:w2",
+        purpose: "warmup",
+        warmup: true,
+      }),
+    });
+    const unwipedToolBody = await unwipedToolRes.text();
+    expect(unwipedToolBody).toContain("event: error");
+    expect(unwipedToolBody).toContain('"code":"invalid_output"');
+    expect(unwipedToolBody).not.toContain("stateful_session");
+    expect(unwipedToolBody).not.toContain("session_instance_id");
+
+    // 3. Warmup empty invalid_output preserves stateful_session & session_instance_id.
+    const emptyWarmupRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...basePayload,
+        turn_key: "vs_err_gate:w3",
+        purpose: "warmup",
+        warmup: true,
+      }),
+    });
+    const emptyWarmupBody = await emptyWarmupRes.text();
+    expect(emptyWarmupBody).toContain("event: error");
+    expect(emptyWarmupBody).toContain('"code":"invalid_output"');
+    expect(emptyWarmupBody).toContain('"stateful_session":true');
+    expect(emptyWarmupBody).toContain('"session_instance_id":"inst-reset"');
+
+    // 4. Warmup Daemon failed preserves stateful_session & session_instance_id.
+    const failedWarmupRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...basePayload,
+        turn_key: "vs_err_gate:w4",
+        purpose: "warmup",
+        warmup: true,
+      }),
+    });
+    const failedWarmupBody = await failedWarmupRes.text();
+    expect(failedWarmupBody).toContain("event: error");
+    expect(failedWarmupBody).toContain('"code":"failed"');
+    expect(failedWarmupBody).toContain('"stateful_session":true');
+    expect(failedWarmupBody).toContain('"session_instance_id":"inst-reset"');
+
+    // 5. Non-warmup purpose="turn" invalid_output omits stateful_session & session_instance_id.
+    const turnErrRes = await app.request(VOICE_LIVE_LLM_STREAM_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...basePayload,
+        turn_key: "vs_err_gate:t1",
+        purpose: "turn",
+        input: "USER: Hello",
+      }),
+    });
+    const turnErrBody = await turnErrRes.text();
+    expect(turnErrBody).toContain("event: error");
+    expect(turnErrBody).toContain('"code":"invalid_output"');
+    expect(turnErrBody).not.toContain("stateful_session");
+    expect(turnErrBody).not.toContain("session_instance_id");
+  });
 });
