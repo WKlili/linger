@@ -569,7 +569,18 @@ describe("unified-release-plan: HTTP probe parsing, asset staging & summary", ()
     });
     expect(md).toContain("desktop-v0.2.5");
     expect(md).toContain("initial-baseline");
+    expect(md).toContain("Embedded Shell Packages");
     expect(md).toContain(webFile);
+
+    const preMd = formatUnifiedReleaseSummary({
+      manifest: { ...staged.manifest, shell: undefined, channel: "beta" },
+      summary: staged.summary,
+      tag: "app-v0.2.6-beta.1",
+      repo: "simplexai-labs/linger",
+      publish: "false",
+    });
+    expect(preMd).toContain("Prerelease 2+1 App Bundle Release");
+    expect(preMd).not.toContain("Embedded Shell Packages");
 
     // Tampering with bundle bytes must fail closed.
     writeFileSync(built.web.filePath, Buffer.from("corrupted"));
@@ -604,6 +615,7 @@ describe("GitHub Actions workflow invariants for unified single release", () => 
       "auto",
     );
     expect(wf.jobs["plan-bundles"]).toBeDefined();
+    expect(wf.jobs["plan-bundles"].if).toContain("has_update_key == 'true'");
     for (const jobName of [
       "build-bundle-web",
       "build-bundle-backend",

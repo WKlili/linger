@@ -34,7 +34,7 @@ import { fileURLToPath } from "node:url";
 import {
   resolveUnifiedMinShellFromGit,
   resolveUnifiedMinShellVersion,
-} from "../../.agents/skills/linger-release/scripts/check-release-plan.mjs";
+} from "./release-classification.mjs";
 import { PLATFORM_TARGETS } from "../../apps/desktop/scripts/compute-bundle-inputs.mjs";
 
 export { resolveUnifiedMinShellFromGit, resolveUnifiedMinShellVersion };
@@ -252,14 +252,21 @@ export function formatUnifiedReleaseSummary({
   const minShellDetail = minShellReason
     ? `\`${manifest.compat.minShellVersion}\` (${minShellReason})`
     : `\`${manifest.compat.minShellVersion}\``;
+  const heading = tag.startsWith("app-v")
+    ? `## Linger Prerelease 2+1 App Bundle Release - \`${tag}\``
+    : `## Linger Unified Desktop + 2+1 Release - \`${tag}\``;
 
   const lines = [
-    `## Linger Unified Desktop + 2+1 Release - \`${tag}\``,
+    heading,
     "",
     `- **Release URL**: ${publish === "true" ? `https://github.com/${repo}/releases/tag/${tag}` : "dry-run workflow artifacts only"}`,
     `- **Channel**: \`${manifest.channel}\` | **App Version**: \`${manifest.appVersion}\``,
     `- **Min Shell Version**: ${minShellDetail}`,
-    `- **Embedded Shell Packages**: ${shellTargetCount} target(s)${manifest.shell?.version ? ` (\`${manifest.shell.version}\`)` : ""}`,
+    ...(manifest.shell
+      ? [
+          `- **Embedded Shell Packages**: ${shellTargetCount} target(s)${manifest.shell.version ? ` (\`${manifest.shell.version}\`)` : ""}`,
+        ]
+      : []),
     `- **Rollback Safe**: \`${manifest.compat.rollbackSafe}\` | **DB Epoch**: \`${manifest.compat.dbSchemaEpoch}\` | **Rollout**: \`${manifest.rollout.percent}%\`${manifest.rollout.urgent ? " (**urgent**)" : ""}`,
     `- **Changed 2+1 Bundles**: ${summary.changedBundles.length ? summary.changedBundles.map((b) => `\`${b}\``).join(", ") : "_none (all inherited)_"}`,
     `- **Inherited 2+1 Bundles**: ${summary.inheritedBundles.length ? summary.inheritedBundles.map((b) => `\`${b}\``).join(", ") : "_none_"}`,

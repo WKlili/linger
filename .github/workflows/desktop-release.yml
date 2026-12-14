@@ -411,7 +411,7 @@ jobs:
   plan-bundles:
     name: plan-bundles (2+1 diff & compat)
     needs: prepare
-    if: needs.prepare.outputs.publish == 'true'
+    if: needs.prepare.outputs.publish == 'true' && needs.prepare.outputs.has_update_key == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -590,7 +590,7 @@ jobs:
       && needs.macos-smoke.result == 'success'
       && needs.linux-smoke.result == 'success'
       && needs.windows-smoke.result == 'success'
-      && needs.plan-bundles.result == 'success'
+      && (needs.plan-bundles.result == 'success' || (needs.plan-bundles.result == 'skipped' && needs.prepare.outputs.has_update_key != 'true'))
       && (needs.build-bundle-web.result == 'success' || needs.build-bundle-web.result == 'skipped')
       && (needs.build-bundle-backend.result == 'success' || needs.build-bundle-backend.result == 'skipped')
       && (needs.build-bundle-node-native-deps.result == 'success' || needs.build-bundle-node-native-deps.result == 'skipped') }}
@@ -627,6 +627,7 @@ jobs:
           path: release
           skip-decompress: true
       - uses: actions/download-artifact@v8
+        if: needs.prepare.outputs.has_update_key == 'true'
         with:
           name: unified-bundle-plan
           path: .linger-runtime/publish-in/plan
