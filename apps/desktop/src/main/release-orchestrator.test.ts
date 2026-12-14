@@ -633,31 +633,13 @@ describe("ReleaseOrchestratorModule & HealthWatchdogModule", () => {
       );
       await orch.onBundleStaged("0.1.11-v2test.2");
 
-      // Delay store.readRelease for the raced 0.1.11-v2test.3 staging call so it starts
-      // while state is still "ready" and completes AFTER applyStaged enters "applying".
-      const origReadRelease = store.readRelease.bind(store);
-      let releaseRacedRead!: () => void;
-      const racedReadGate = new Promise<void>((resolve) => {
-        releaseRacedRead = resolve;
-      });
-      let enteredRacedRead!: () => void;
-      const racedReadEntered = new Promise<void>((resolve) => {
-        enteredRacedRead = resolve;
-      });
-      vi.spyOn(store, "readRelease").mockImplementation(async (version) => {
-        if (version === "0.1.11-v2test.3") {
-          enteredRacedRead();
-          await racedReadGate;
-        }
-        return origReadRelease(version);
-      });
-
       const applyPromise = orch.applyStaged();
       await voiceCheckEntered;
 
-      // Start an async-raced onBundleStaged before applying begins.
-      const racedStagePromise = orch.onBundleStaged("0.1.11-v2test.3");
-      await racedReadEntered;
+      // Any onBundleStaged arriving while applyStaged() is already running
+      // (during pre-apply checks or applying) must defer without clobbering
+      // the in-flight transition.
+      await orch.onBundleStaged("0.1.11-v2test.3");
 
       // Let applyStaged transition into "applying" and pause inside restartServices.
       releaseVoiceCheck();
@@ -667,27 +649,30 @@ describe("ReleaseOrchestratorModule & HealthWatchdogModule", () => {
         version: "0.1.11-v2test.2",
       });
 
-      // Synchronous onBundleStaged while applying must be ignored immediately.
+      // Synchronous onBundleStaged for the same in-flight version is ignored.
       await orch.onBundleStaged("0.1.11-v2test.2");
       expect(orch.state()).toMatchObject({
         kind: "applying",
         version: "0.1.11-v2test.2",
       });
 
-      // Resolving the async-raced onBundleStaged must also NOT clobber "applying".
-      releaseRacedRead();
-      await racedStagePromise;
+      // Re-stage 0.1.11-v2test.3 while applying: must still NOT clobber "applying".
+      await orch.onBundleStaged("0.1.11-v2test.3");
       expect(orch.state()).toMatchObject({
         kind: "applying",
         version: "0.1.11-v2test.2",
       });
 
-      // Finish applying -> commits 0.1.11-v2test.2 cleanly and returns to idle (not clobbered by .3).
+      // Finish applying -> commits 0.1.11-v2test.2 cleanly, then replays deferred .3.
       releaseRestart();
       expect(await applyPromise).toBe(true);
-      expect(orch.state()).toEqual({ kind: "idle" });
       expect((await store.readCurrent())?.appVersion).toBe("0.1.11-v2test.2");
-      expect(await orch.applyStaged()).toBe(false);
+      await vi.waitFor(() => {
+        expect(orch.state()).toMatchObject({
+          kind: "ready",
+          version: "0.1.11-v2test.3",
+        });
+      });
     } finally {
       await host.stop("quit");
     }
@@ -2308,6 +2293,90 @@ describe("ReleaseOrchestratorModule & HealthWatchdogModule", () => {
       await recoveryPromise;
       expect(restoreFinished).toBe(true);
       expect(await store.readPending()).toBeUndefined();
+    } finally {
+      await host.stop("quit");
+    }
+  });
+
+  it("replays a newer bundle staged during applyStaged once the active transition settles", async () => {
+    const home = await makeTempDir("linger-orch-deferred-stage-");
+    const store = new BundleStoreModule({ home, target: "darwin-arm64" });
+    const watchdog = new HealthWatchdogModule();
+    const bus = new EventBus();
+
+    let releaseRestart!: () => void;
+    const restartStarted = new Promise<void>((resolve) => {
+      releaseRestart = resolve;
+    });
+    let unblockRestart!: () => void;
+    const restartGate = new Promise<void>((resolve) => {
+      unblockRestart = resolve;
+    });
+
+    const orch = new ReleaseOrchestratorModule({
+      activeOperations: () => 0,
+      completePauseMs: 0,
+      rollbackPauseMs: 0,
+      healthGateTimeoutMs: 100,
+      healthGateIntervalMs: 10,
+      restartServices: async (rel) => {
+        if (rel.appVersion === "0.2.6") {
+          releaseRestart();
+          await restartGate;
+        }
+      },
+      buildHealthProbes: () => [{ name: "web", check: async () => true }],
+    });
+    const host = new ModuleHost(
+      [
+        {
+          name: "Config",
+          dependsOn: [],
+          start: async () => {},
+          stop: async () => {},
+        },
+        store,
+        watchdog,
+        orch,
+      ],
+      {
+        config: new ConfigStore(path.join(home, "config.json")),
+        log: noopLog,
+        bus,
+      },
+    );
+    await host.start();
+    try {
+      await store.writeReleaseDescriptor(makeRelease("0.2.5", { web: "1" }));
+      await store.beginPending({
+        appVersion: "0.2.5",
+        releaseFile: "releases/0.2.5/release.json",
+        updatedAt: new Date().toISOString(),
+      });
+      await store.commitPending();
+
+      await store.writeReleaseDescriptor(makeRelease("0.2.6", { web: "2" }));
+      await store.writeReleaseDescriptor(makeRelease("0.2.7", { web: "3" }));
+      await orch.onBundleStaged("0.2.6");
+
+      const applyPromise = orch.applyStaged();
+      await restartStarted;
+      expect(orch.state().kind).toBe("applying");
+
+      // A newer 2+1 version stages while 0.2.6 is mid-apply.
+      bus.emit("bundle.staged", "0.2.7", ["web"]);
+      expect(orch.state().kind).toBe("applying");
+
+      unblockRestart();
+      expect(await applyPromise).toBe(true);
+
+      // Once 0.2.6 settles, deferred 0.2.7 must replay and surface as ready.
+      await vi.waitFor(() => {
+        expect(orch.state()).toMatchObject({
+          kind: "ready",
+          version: "0.2.7",
+        });
+      });
     } finally {
       await host.stop("quit");
     }

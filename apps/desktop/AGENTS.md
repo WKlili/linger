@@ -1543,17 +1543,36 @@ building a package.
   restore if `dbBackupFile` was recorded, denylist the interrupted release,
   restart `current`, clear the fence, and delete `pending.json`.
 - `BundleUpdaterModule` polls signed Schema 3 `app-manifest.json` feeds (via
-  `configuredUpdateFeedUrl` in `config.ts`) with bounded request/idle timeouts
-  and `stop()` cancellation (capturing `generation` and `stopSignal` before
-  initial awaits and threading `stopSignal` through manifest/mirror/artifact
-  fetches), enforcing rollout buckets, anti-downgrade, denylist, and
-  `minShellVersion` / `compatIndex` gates. `update-state.ts` merges Shell,
-  BundleUpdater (`shell-required` included), and Orchestrator states once and
-  routes `installDesktopUpdate()` for both `DesktopIpcModule` and `TrayModule`
-  (opening the Shell release page when `shell-required` is active without a
-  staged Shell installer).
+  `configuredUpdateFeedUrl` in `config.ts`; on GitHub Releases, `stable` maps
+  to `releases/latest/download/` while `beta`/`canary` keep
+  `releases/download/channel-<channel>/` in `update-manifest.ts`) with bounded
+  request/idle timeouts and `stop()` cancellation (capturing `generation` and
+  `stopSignal` before initial awaits and threading `stopSignal` through
+  manifest/mirror/artifact fetches), enforcing rollout buckets, anti-downgrade,
+  denylist, and `minShellVersion` / `compatIndex` gates. In local-server mode,
+  `BundleUpdaterModule` (`shouldManageUpdates()`) is the single update decision
+  source: `UpdaterModule` skips its independent background `manifest.json`
+  timer (`isManagedByBundleUpdater`) so compatible installs take only 2+1
+  hot-updates; when `shellVersion < minShellVersion` (and no `compatIndex`
+  fallback applies), `onShellUpgradeRequired` delegates to
+  `UpdaterModule.applyVerifiedShell(manifest.shell)` (deriving the download
+  page URL from the shell package's release tag) or `UpdaterModule.check()`,
+  and 404 on `stable` falls back via `onManifestMissing` to
+  `UpdaterModule.check()` (holding `checking` across both delegated callbacks so
+  manual checks never flash transient `idle` or premature `download-shell`, and
+  surfacing delegated check failures back for 5-minute retry backoff).
+  `update-state.ts` merges Shell (including `failed`), BundleUpdater (`staged`
+  bridged as `checking` during async `onBundleStaged` handoff and
+  `shell-required` included), and Orchestrator states once and routes both
+  `checkDesktopUpdates()` and `installDesktopUpdate()` for `DesktopIpcModule`
+  and `TrayModule` (opening the Shell release page when `shell-required` is
+  active without a staged Shell installer). `about-panel.ts`
+  syncs macOS `app.setAboutPanelOptions()` with the active effective app
+  version on cold start, `release.committed`, and `release.rolled_back`.
 - `ReleaseOrchestratorModule` serializes `applyStaged()` with a synchronous
-  in-flight guard, cancels any active post-commit `HealthWatchdog` observation
+  in-flight guard (deferring any newer `bundle.staged` version that arrives
+  during `applyStaged()` and replaying `onBundleStaged()` once the transition
+  settles), cancels any active post-commit `HealthWatchdog` observation
   window on entering `"applying"`, treats `node-native-deps`-only updates as
   backend restarts, suspends `LocalServer` auto-recovery during
   transitions/rollbacks (`LocalServer.suspendRecovery()` also awaits bounded

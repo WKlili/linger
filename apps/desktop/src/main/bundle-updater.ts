@@ -54,6 +54,10 @@ export type BundleUpdaterState =
     }
   | { readonly kind: "failed"; readonly error: string };
 
+export interface DelegatedShellCheckResult {
+  readonly failed?: boolean;
+}
+
 export interface BundleUpdaterOptions {
   readonly shellVersion: string;
   readonly target: string;
@@ -72,6 +76,36 @@ export interface BundleUpdaterOptions {
   readonly retryDelayMs?: number;
   readonly manifestTimeoutMs?: number;
   readonly downloadIdleTimeoutMs?: number;
+  /**
+   * Invoked when signed Schema 3 `app-manifest.json` requires a newer Shell
+   * (`shellVersion < compat.minShellVersion` and no compatible `compatIndex`
+   * fallback applies) so the Shell updater stages the unified release's full
+   * package from a single manifest decision.
+   */
+  readonly onShellUpgradeRequired?: (request: {
+    readonly manifest: AppManifestV3;
+    readonly minShellVersion: string;
+    readonly background: boolean;
+  }) =>
+    | Promise<DelegatedShellCheckResult | void>
+    | DelegatedShellCheckResult
+    | void;
+  /**
+   * Invoked when `app-manifest.json(.sig)` is not present (HTTP 404) on the
+   * feed so legacy v2-only releases can fall back to the Shell updater.
+   */
+  readonly onManifestMissing?: (options: {
+    readonly channel: UpdateChannel;
+    readonly background: boolean;
+  }) =>
+    | Promise<DelegatedShellCheckResult | void>
+    | DelegatedShellCheckResult
+    | void;
+  /**
+   * Invoked when a signed Schema 3 manifest is compatible with the installed
+   * Shell, allowing the host to clear any stale Shell check failure.
+   */
+  readonly onCompatibleManifest?: () => void;
 }
 
 const CHECK_DELAY_MS = 60_000;
@@ -119,6 +153,7 @@ export class BundleUpdaterModule implements Module {
   #generation = 0;
   #started = false;
   #consecutiveFailures = 0;
+  #delegatedFailure = false;
   #lastCheckSucceeded = false;
   readonly #unsubscribe: (() => void)[] = [];
 
@@ -132,6 +167,19 @@ export class BundleUpdaterModule implements Module {
 
   lastCheckSucceeded(): boolean {
     return this.#lastCheckSucceeded;
+  }
+
+  /**
+   * Returns true when this module is enabled and active in local server mode,
+   * meaning signed Schema 3 `app-manifest.json` is the single decision source
+   * for both 2+1 incremental bundles and full Shell upgrades.
+   */
+  async shouldManageUpdates(): Promise<boolean> {
+    if (this.#options.enabled === false) return false;
+    if (this.#options.isLocalMode) {
+      return await this.#options.isLocalMode();
+    }
+    return true;
   }
 
   async start(ctx: ModuleContext): Promise<void> {
@@ -148,24 +196,22 @@ export class BundleUpdaterModule implements Module {
     }
     this.#unsubscribe.push(
       ctx.bus.on("release.committed", (appVersion) => {
-        if (this.#staged?.version === appVersion) {
+        if (
+          this.#staged &&
+          compareVersions(this.#staged.version, appVersion) <= 0
+        ) {
           this.#staged = undefined;
         }
         if (
           this.#state.kind === "staged" &&
-          this.#state.version === appVersion
+          compareVersions(this.#state.version, appVersion) <= 0
         ) {
           this.#setState({ kind: "idle" });
         }
       }),
-      ctx.bus.on("release.rolled_back", (fromVersion) => {
-        if (this.#staged?.version === fromVersion) {
-          this.#staged = undefined;
-        }
-        if (
-          this.#state.kind === "staged" &&
-          this.#state.version === fromVersion
-        ) {
+      ctx.bus.on("release.rolled_back", () => {
+        this.#staged = undefined;
+        if (this.#state.kind === "staged") {
           this.#setState({ kind: "idle" });
         }
       }),
@@ -176,6 +222,7 @@ export class BundleUpdaterModule implements Module {
 
   async stop(): Promise<void> {
     this.#started = false;
+    this.#delegatedFailure = false;
     this.#generation += 1;
     clearTimeout(this.#timer);
     this.#timer = undefined;
@@ -208,7 +255,7 @@ export class BundleUpdaterModule implements Module {
       if (this.#started && this.#generation === generation) {
         this.#schedule(
           generation,
-          this.#state.kind === "failed"
+          this.#state.kind === "failed" || this.#delegatedFailure
             ? this.#nextRetryDelayMs()
             : (this.#options.checkIntervalMs ?? CHECK_INTERVAL_MS),
         );
@@ -250,6 +297,7 @@ export class BundleUpdaterModule implements Module {
     const publicKey = this.#options.publicKey ?? UPDATE_PUBLIC_KEY;
 
     const previousState = this.#state;
+    this.#delegatedFailure = false;
     // Periodic polls keep an already-actionable update visible instead of
     // flickering through transient `checking` while refreshing the manifest.
     const preserveDuringPoll =
@@ -268,28 +316,53 @@ export class BundleUpdaterModule implements Module {
         stopSignal,
       );
       if (!manifest) {
-        this.#consecutiveFailures = 0;
-        this.#lastCheckSucceeded = true;
         this.#staged = undefined;
+        const delegated = await this.#options.onManifestMissing?.({
+          channel,
+          background,
+        });
+        if (stopSignal.aborted || this.#generation !== generation) {
+          this.#setState({ kind: "idle" });
+          return;
+        }
+        if (delegated?.failed) {
+          this.#consecutiveFailures += 1;
+          this.#delegatedFailure = true;
+          this.#lastCheckSucceeded = false;
+        } else {
+          this.#consecutiveFailures = 0;
+          this.#lastCheckSucceeded = true;
+        }
         this.#setState({ kind: "idle" });
         return;
       }
 
-      const resolved = await this.#resolveCompatibleManifest(
+      const resolution = await this.#resolveCompatibleManifest(
         manifest,
         publicKey,
+        installId,
         stopSignal,
+        generation,
+        background,
       );
       if (stopSignal.aborted || this.#generation !== generation) {
         this.#setState({ kind: "idle" });
         return;
       }
-      if (!resolved) {
-        this.#consecutiveFailures = 0;
-        this.#lastCheckSucceeded = true;
+      if (!resolution.manifest) {
         this.#staged = undefined;
+        if (resolution.delegatedFailure) {
+          this.#consecutiveFailures += 1;
+          this.#delegatedFailure = true;
+          this.#lastCheckSucceeded = false;
+        } else {
+          this.#consecutiveFailures = 0;
+          this.#lastCheckSucceeded = true;
+        }
         return;
       }
+      const resolved = resolution.manifest;
+      this.#options.onCompatibleManifest?.();
 
       const currentPtr = await store.readCurrent();
       const currentDesc = await store.currentRelease();
@@ -405,8 +478,14 @@ export class BundleUpdaterModule implements Module {
   async #resolveCompatibleManifest(
     manifest: AppManifestV3,
     publicKey: string,
+    installId: string,
     stopSignal: AbortSignal,
-  ): Promise<AppManifestV3 | undefined> {
+    generation: number,
+    background: boolean,
+  ): Promise<{
+    readonly manifest?: AppManifestV3;
+    readonly delegatedFailure?: boolean;
+  }> {
     if (stopSignal.aborted) {
       throw stopSignal.reason ?? new Error("Aborted");
     }
@@ -414,12 +493,17 @@ export class BundleUpdaterModule implements Module {
       manifest,
       this.#options.shellVersion,
     );
-    if (compat.status === "compatible") return manifest;
+    if (compat.status === "compatible") return { manifest };
 
-    this.#ctx?.bus.emit("shell.update_required", compat.minShellVersion);
     if (compat.status === "shell-upgrade-required") {
-      this.#setShellRequired(manifest.appVersion, compat.minShellVersion);
-      return undefined;
+      return await this.#handleShellUpgradeRequired(
+        manifest,
+        compat.minShellVersion,
+        installId,
+        stopSignal,
+        generation,
+        background,
+      );
     }
 
     // 1-hop bounded fallback to the highest compatible release for this shell.
@@ -430,18 +514,65 @@ export class BundleUpdaterModule implements Module {
       stopSignal,
     );
     if (!fallback) {
-      this.#setShellRequired(manifest.appVersion, compat.minShellVersion);
-      return undefined;
+      return await this.#handleShellUpgradeRequired(
+        manifest,
+        compat.minShellVersion,
+        installId,
+        stopSignal,
+        generation,
+        background,
+      );
     }
     const recheck = evaluateShellCompatibility(
       fallback,
       this.#options.shellVersion,
     );
     if (recheck.status !== "compatible") {
-      this.#setShellRequired(manifest.appVersion, compat.minShellVersion);
-      return undefined;
+      return await this.#handleShellUpgradeRequired(
+        manifest,
+        compat.minShellVersion,
+        installId,
+        stopSignal,
+        generation,
+        background,
+      );
     }
-    return fallback;
+    return { manifest: fallback };
+  }
+
+  async #handleShellUpgradeRequired(
+    manifest: AppManifestV3,
+    minShellVersion: string,
+    installId: string,
+    stopSignal: AbortSignal,
+    generation: number,
+    background: boolean,
+  ): Promise<{ readonly delegatedFailure: boolean }> {
+    if (
+      !isInRolloutBucket(
+        installId,
+        manifest.rollout.percent,
+        manifest.rollout.urgent,
+      )
+    ) {
+      this.#ctx?.log.info("bundle_updater.rollout_deferred", {
+        appVersion: manifest.appVersion,
+        percent: manifest.rollout.percent,
+      });
+      this.#setState({ kind: "idle" });
+      return { delegatedFailure: false };
+    }
+    const delegated = await this.#options.onShellUpgradeRequired?.({
+      manifest,
+      minShellVersion,
+      background,
+    });
+    if (stopSignal.aborted || this.#generation !== generation) {
+      return { delegatedFailure: false };
+    }
+    this.#ctx?.bus.emit("shell.update_required", minShellVersion);
+    this.#setShellRequired(manifest.appVersion, minShellVersion);
+    return { delegatedFailure: Boolean(delegated?.failed) };
   }
 
   #setShellRequired(version: string, minShellVersion: string): void {

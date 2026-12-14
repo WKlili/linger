@@ -145,6 +145,7 @@ const shellPackageV3 = z.object({
   sha256: z.string().regex(SHA256),
   size: z.number().int().positive(),
 });
+export type ShellPackageV3 = z.infer<typeof shellPackageV3>;
 
 const appManifestV3 = z.object({
   schema: z.literal(3),
@@ -246,7 +247,9 @@ function resolveChannelFeedBase(
   const isGithubReleases =
     url.hostname === "github.com" && /\/releases\/?$/.test(url.pathname);
   const channelDir = isGithubReleases
-    ? new URL(`download/channel-${channel}/`, base)
+    ? channel === "stable"
+      ? new URL("latest/download/", base)
+      : new URL(`download/channel-${channel}/`, base)
     : new URL(`channels/${channel}/`, base);
   return { base, isGithubReleases, channelDir };
 }
@@ -254,7 +257,9 @@ function resolveChannelFeedBase(
 /**
  * Resolves channel-scoped V2 App Bundle feed URLs.
  * Supports both CDN layouts (`https://cdn.example.com/linger` -> `channels/<ch>/app-manifest.json`)
- * and GitHub Releases (`https://github.com/org/repo/releases` -> `download/channel-<ch>/app-manifest.json`).
+ * and GitHub Releases (`https://github.com/org/repo/releases`: `stable` uses
+ * native `latest/download/app-manifest.json`, while `beta`/`canary` use
+ * `download/channel-<ch>/app-manifest.json`).
  */
 export function channelFeedUrls(
   feed: string,
@@ -478,4 +483,20 @@ export function archivePackageFor(
   arch: string,
 ): UpdatePackage | undefined {
   return manifest.packages[`${platform}-${arch}-archive`];
+}
+
+export function shellPackageFor(
+  shell: NonNullable<AppManifestV3["shell"]>,
+  platform: string,
+  arch: string,
+): ShellPackageV3 | undefined {
+  return shell.packages[`${platform}-${arch}`];
+}
+
+export function shellArchivePackageFor(
+  shell: NonNullable<AppManifestV3["shell"]>,
+  platform: string,
+  arch: string,
+): ShellPackageV3 | undefined {
+  return shell.packages[`${platform}-${arch}-archive`];
 }

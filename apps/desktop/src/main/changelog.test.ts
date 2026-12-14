@@ -62,6 +62,11 @@ const SAMPLE_FEED: DesktopChangelogFeed = {
 
 describe("ChangelogClient", () => {
   it("resolves GitHub Releases and CDN changelog candidate URLs in priority order", () => {
+    const ghStable = changelogFeedUrls(DEFAULT_FEED_URL, "stable");
+    expect(ghStable.map((u) => u.toString())).toEqual([
+      "https://github.com/simplexai-labs/linger/releases/latest/download/changelog.json",
+    ]);
+
     const gh = changelogFeedUrls(DEFAULT_FEED_URL, "beta");
     expect(gh.map((u) => u.toString())).toEqual([
       "https://github.com/simplexai-labs/linger/releases/download/channel-beta/changelog.json",
@@ -117,7 +122,7 @@ describe("ChangelogClient", () => {
     const mockFetch = vi.fn(async (input: string | URL | Request) => {
       const url = input.toString();
       calls.push(url);
-      if (url.includes("channel-stable")) {
+      if (url.includes("channel-beta")) {
         return new Response("not found", { status: 404 });
       }
       return new Response(JSON.stringify(SAMPLE_FEED), {
@@ -132,11 +137,11 @@ describe("ChangelogClient", () => {
     });
     const feed = await client.getChangelog({
       feedUrl: DEFAULT_FEED_URL,
-      channel: "stable",
+      channel: "beta",
     });
     expect(feed).toEqual(SAMPLE_FEED);
     expect(calls).toEqual([
-      "https://github.com/simplexai-labs/linger/releases/download/channel-stable/changelog.json",
+      "https://github.com/simplexai-labs/linger/releases/download/channel-beta/changelog.json",
       "https://github.com/simplexai-labs/linger/releases/latest/download/changelog.json",
     ]);
 
@@ -253,13 +258,13 @@ describe("ChangelogClient", () => {
       releases: [{ ...SAMPLE_FEED.releases[0]!, version: "0.1.18" }],
     };
 
-    // 1. Primary channel returns older 0.1.16 while bundled is 0.1.17 -> falls
+    // 1. Primary prerelease channel returns older 0.1.16 while bundled is 0.1.17 -> falls
     //    through to latest/download/changelog.json and caches the newer 0.1.18.
     const calls: string[] = [];
     const fallbackFetch = vi.fn(async (input: string | URL | Request) => {
       const url = input.toString();
       calls.push(url);
-      const body = url.includes("channel-stable")
+      const body = url.includes("channel-beta")
         ? staleChannelFeed
         : latestDesktopFeed;
       return new Response(JSON.stringify(body), {
@@ -276,7 +281,7 @@ describe("ChangelogClient", () => {
     expect(
       await clientWithFallback.getChangelog({
         feedUrl: DEFAULT_FEED_URL,
-        channel: "stable",
+        channel: "beta",
       }),
     ).toEqual(latestDesktopFeed);
     expect(calls).toHaveLength(2);
@@ -289,7 +294,7 @@ describe("ChangelogClient", () => {
     //    overwriting disk cache with the stale 0.1.16 channel feed.
     const cacheFile2 = path.join(dir, "changelog-cache-2.json");
     const staleOnlyFetch = vi.fn(async (input: string | URL | Request) => {
-      if (input.toString().includes("channel-stable")) {
+      if (input.toString().includes("channel-beta")) {
         return new Response(JSON.stringify(staleChannelFeed), {
           status: 200,
           headers: { "content-type": "application/json" },
@@ -306,7 +311,7 @@ describe("ChangelogClient", () => {
     expect(
       await clientBundledWins.getChangelog({
         feedUrl: DEFAULT_FEED_URL,
-        channel: "stable",
+        channel: "beta",
       }),
     ).toEqual(SAMPLE_FEED);
     await expect(readFile(cacheFile2, "utf8")).rejects.toThrow();

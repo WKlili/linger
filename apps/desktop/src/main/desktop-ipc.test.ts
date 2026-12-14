@@ -91,10 +91,12 @@ const fixture = async (
   };
   let bundleState: BundleUpdaterState = { kind: "idle" };
   let bundleLastCheckSucceeded = false;
+  let bundleManagesUpdates = false;
   const bundleUpdater = {
     ...stubModule("BundleUpdater"),
     state: () => bundleState,
     lastCheckSucceeded: () => bundleLastCheckSucceeded,
+    shouldManageUpdates: () => bundleManagesUpdates,
     check: vi.fn(async () => {}),
   };
   let orchestratorState: OrchestratorState = { kind: "idle" };
@@ -273,6 +275,9 @@ const fixture = async (
     orchestratorState = state;
     bus.emit("bundle.update_changed", state.kind);
   };
+  const setBundleManagesUpdates = (managed: boolean) => {
+    bundleManagesUpdates = managed;
+  };
   return {
     host,
     bus,
@@ -296,6 +301,7 @@ const fixture = async (
     setShellProgress,
     setBundleUpdate,
     setOrchestrator,
+    setBundleManagesUpdates,
     invoke,
     invokeSubframe,
     windows,
@@ -1153,6 +1159,18 @@ describe("DesktopIpcModule changelog", () => {
       ).toThrow("Not allowed");
     }
     expect(getChangelog).not.toHaveBeenCalled();
+    await f.host.stop("quit");
+  });
+
+  it("routes updateCheck through BundleUpdater when active", async () => {
+    const f = await fixture(
+      {},
+      { withV2Updaters: true, shellVersion: "0.2.5" },
+    );
+    f.setBundleManagesUpdates(true);
+    await f.invoke(IPC.updateCheck);
+    expect(f.bundleUpdater.check).toHaveBeenCalledOnce();
+    expect(f.updater.check).not.toHaveBeenCalled();
     await f.host.stop("quit");
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  checkDesktopUpdates,
   installDesktopUpdate,
   mergeDesktopUpdateState,
   shellUpdateView,
@@ -116,6 +117,150 @@ describe("update-state merging", () => {
     ).toEqual({
       kind: "downloading",
       version: "0.2.4",
+    });
+  });
+
+  it("surfaces Shell download failure instead of masking it behind bundle shell-required", () => {
+    const merged = mergeDesktopUpdateState({
+      shellState: shellUpdateView({
+        kind: "failed",
+        error: "Update package does not match its checksum",
+      }),
+      orchestratorState: { kind: "idle" },
+      bundleState: {
+        kind: "shell-required",
+        version: "0.2.7",
+        minShellVersion: "0.2.6",
+      },
+      bundleLastCheckSucceeded: true,
+      hasCustomV2Feed: false,
+    });
+    expect(merged).toEqual({
+      kind: "failed",
+      error: "Update package does not match its checksum",
+    });
+  });
+
+  it("routes checkDesktopUpdates through bundleUpdater alone when it manages local updates, and falls back to updater otherwise", async () => {
+    const shellCheck = vi.fn(async () => {});
+    const bundleCheck = vi.fn(async () => {});
+
+    await checkDesktopUpdates({
+      updater: { check: shellCheck },
+      bundleUpdater: {
+        shouldManageUpdates: async () => true,
+        check: bundleCheck,
+      },
+    });
+    expect(bundleCheck).toHaveBeenCalledOnce();
+    expect(shellCheck).not.toHaveBeenCalled();
+
+    bundleCheck.mockClear();
+    await checkDesktopUpdates({
+      updater: { check: shellCheck },
+      bundleUpdater: {
+        shouldManageUpdates: async () => false,
+        check: bundleCheck,
+      },
+    });
+    expect(shellCheck).toHaveBeenCalledOnce();
+    expect(bundleCheck).not.toHaveBeenCalled();
+
+    shellCheck.mockClear();
+    await checkDesktopUpdates({ updater: { check: shellCheck } });
+    expect(shellCheck).toHaveBeenCalledOnce();
+  });
+
+  it("bridges bundle staged state without flashing transient idle while orchestrator reads the release descriptor", () => {
+    // Orchestrator is wired but still reading the staged descriptor from disk:
+    // keep `checking` so manual checks never flash "up to date" and Install
+    // stays disabled until orchestrator reaches `ready`.
+    expect(
+      mergeDesktopUpdateState({
+        shellState: shellUpdateView({ kind: "idle" }),
+        orchestratorState: { kind: "idle" },
+        bundleState: {
+          kind: "staged",
+          version: "0.2.15",
+          changedModules: ["web"],
+        },
+        bundleLastCheckSucceeded: true,
+        hasCustomV2Feed: false,
+      }),
+    ).toEqual({ kind: "checking" });
+
+    // Once ReleaseOrchestrator transitions to `ready`, surface its exact diff.
+    expect(
+      mergeDesktopUpdateState({
+        shellState: shellUpdateView({ kind: "idle" }),
+        orchestratorState: {
+          kind: "ready",
+          version: "0.2.15",
+          diff: {
+            changedModules: ["web"],
+            nodeDepsChanged: false,
+            scope: "web",
+            action: "reload-page",
+            requiresDrain: false,
+          },
+        },
+        bundleState: {
+          kind: "staged",
+          version: "0.2.15",
+          changedModules: ["web"],
+        },
+        bundleLastCheckSucceeded: true,
+        hasCustomV2Feed: false,
+      }),
+    ).toEqual({
+      kind: "ready",
+      version: "0.2.15",
+      scope: "web",
+      action: "reload-page",
+    });
+
+    // When ReleaseOrchestrator is in `rolled_back` (e.g. manual recovery),
+    // do not bridge a lingering `staged` bundle to `checking`, so the rollback
+    // notice stays visible.
+    expect(
+      mergeDesktopUpdateState({
+        shellState: shellUpdateView({ kind: "idle" }),
+        orchestratorState: {
+          kind: "rolled_back",
+          notice: {
+            fromVersion: "0.2.14",
+            toVersion: "0.2.13",
+            reason: "health probe failed",
+            manualRecoveryRequired: true,
+          },
+        },
+        bundleState: {
+          kind: "staged",
+          version: "0.2.15",
+          changedModules: ["web"],
+        },
+        bundleLastCheckSucceeded: true,
+        hasCustomV2Feed: false,
+      }),
+    ).toEqual({ kind: "idle" });
+
+    // Without an orchestrator, project staged directly to ready.
+    expect(
+      mergeDesktopUpdateState({
+        shellState: shellUpdateView({ kind: "idle" }),
+        bundleState: {
+          kind: "staged",
+          version: "0.2.15",
+          changedModules: ["backend"],
+        },
+        bundleLastCheckSucceeded: true,
+        hasCustomV2Feed: false,
+      }),
+    ).toEqual({
+      kind: "ready",
+      version: "0.2.15",
+      scope: "backend",
+      action: "restart-services",
     });
   });
 });
