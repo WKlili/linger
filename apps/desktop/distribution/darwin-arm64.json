@@ -2,16 +2,16 @@
   "platform": "darwin",
   "arch": "arm64",
   "localmodelsTool": {
-    "version": "0.2.0",
-    "url": "https://releases.heylinger.com/cli/localmodels/0.2.0/darwin-arm64.tgz",
+    "version": "0.2.4rc1",
+    "url": "https://releases.heylinger.com/cli/localmodels/0.2.4rc1/darwin-arm64.tgz",
     "mirrors": [
-      "https://registry.npmjs.org/@simplexai/localmodels-darwin-arm64/-/localmodels-darwin-arm64-0.2.0.tgz",
-      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-darwin-arm64/0.2.0/localmodels-darwin-arm64-0.2.0.tgz"
+      "https://registry.npmjs.org/@simplexai/localmodels-darwin-arm64/-/localmodels-darwin-arm64-0.2.4-rc.1.tgz",
+      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-darwin-arm64/0.2.4-rc.1/localmodels-darwin-arm64-0.2.4-rc.1.tgz"
     ],
-    "sha256": "21c557883377a377b1c77fe9cc085d71a144e0618606181c2e3f307086e7069e",
-    "bytes": 2189594,
-    "sourceCommit": "2b2e3b266ec72c7258579f3344592817fd67c82c",
-    "manifestSha256": "4530538f52a51084b95b3581abde8c400288955a70877d1081ec053ad3620e7c",
+    "sha256": "85c9a48a9e084e69c638d1a2fdfc8423f1eb000c7ec3449861c94e317d1fa210",
+    "bytes": 2309486,
+    "sourceCommit": "720b1015a58f0f3376c897ce3fffdff74ea06eac",
+    "manifestSha256": "e1b4abc31c78494cfd8226358d650fadf0b86cd2486e1200d9b09003774d73e3",
     "pythonRuntime": {
       "package": "@simplexai/localmodels-python-darwin-arm64",
       "version": "3.12.16-r20261026.h82f48b18154f",
