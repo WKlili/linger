@@ -415,7 +415,13 @@ for (const kind of ["html", "markdown"] as const) {
     await page.clock.install();
     const firstResponse = sessionResponse();
     await page.goto(`/t/${fixture.tenant_id}/documents/${entry.id}`);
-    await firstResponse;
+    const firstSession = (await (await firstResponse).json()) as {
+      expires_at: string;
+      preview_url: string;
+    };
+    const firstDeadline = Date.parse(firstSession.expires_at);
+    const initialNow = await page.evaluate(() => Date.now());
+    expect(firstDeadline - initialNow).toBeGreaterThan(10 * 60_000);
     const image =
       kind === "html"
         ? page
@@ -441,7 +447,17 @@ for (const kind of ["html", "markdown"] as const) {
         .getByRole("textbox", { name: "Draft note" })
         .fill("Keep this until I refresh");
     }
-    await page.clock.fastForward(601000);
+    // Staying past the old 10-minute TTL must not interrupt an active preview.
+    await page.clock.fastForward(601_000);
+    await expect(
+      page.getByRole("button", { name: "Refresh preview" }),
+    ).toHaveCount(0);
+    // Advancing past the returned expires_at still surfaces manual refresh recovery.
+    const remainingMs = Math.max(
+      0,
+      firstDeadline - (await page.evaluate(() => Date.now())),
+    );
+    await page.clock.fastForward(remainingMs + 1_000);
     await expect(
       page.getByRole("button", { name: "Refresh preview" }),
     ).toBeVisible();

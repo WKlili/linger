@@ -157,7 +157,8 @@ func TestDocumentFolderPreview(t *testing.T) {
 	var preview documentPreviewSessionResponse
 	decode(t, createBody, &preview)
 	previewURL, err := url.Parse(preview.PreviewURL)
-	if err != nil || !preview.ExpiresAt.After(time.Now()) ||
+	if err != nil || !preview.ExpiresAt.After(time.Now().Add(30*time.Minute)) ||
+		preview.ExpiresAt.After(time.Now().Add(time.Hour+time.Minute)) ||
 		!strings.HasSuffix(previewURL.Path, "/index.html") {
 		t.Fatalf("invalid preview Session response=%s error=%v", createBody, err)
 	}
@@ -280,6 +281,41 @@ func TestDocumentFolderPreview(t *testing.T) {
 		code, headers, _ := env.request(alice, http.MethodGet, "/v0/document-versions/"+entry.CurrentVersion.ID+"/content", nil, "")
 		if code != http.StatusOK || headers.Get("Content-Type") != "application/octet-stream" {
 			t.Fatalf("download MIME changed: status=%d headers=%v", code, headers)
+		}
+	})
+
+	t.Run("revoking the issuing session immediately invalidates preview URLs", func(t *testing.T) {
+		ephemeralAlice := env.login("alice", alicePassword)
+		code, _, body := env.request(ephemeralAlice, http.MethodPost,
+			"/v0/document-versions/"+indexV1.CurrentVersion.ID+"/preview-sessions", map[string]any{}, "")
+		if code != http.StatusCreated {
+			t.Fatalf("create session-bound preview: %d %s", code, body)
+		}
+		var session documentPreviewSessionResponse
+		decode(t, body, &session)
+		ephemeralURL, err := url.Parse(session.PreviewURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ephemeralBase := strings.TrimSuffix(ephemeralURL.Path, "/index.html")
+		code, _, _ = documentPreviewContentRequest(t, server.URL+ephemeralURL.Path, http.MethodGet, nil)
+		if code != http.StatusOK {
+			t.Fatalf("preview before logout status=%d want=200", code)
+		}
+		code, _, _ = documentPreviewContentRequest(t, server.URL+ephemeralBase+"/app.js", http.MethodGet, nil)
+		if code != http.StatusOK {
+			t.Fatalf("sibling preview before logout status=%d want=200", code)
+		}
+		if code, _, logoutBody := env.request(ephemeralAlice, http.MethodPost, "/v0/auth/logout", nil, ""); code != http.StatusNoContent {
+			t.Fatalf("logout status=%d body=%s", code, logoutBody)
+		}
+		code, _, _ = documentPreviewContentRequest(t, server.URL+ephemeralURL.Path, http.MethodGet, nil)
+		if code != http.StatusNotFound {
+			t.Fatalf("preview after logout status=%d want=404", code)
+		}
+		code, _, _ = documentPreviewContentRequest(t, server.URL+ephemeralBase+"/app.js", http.MethodGet, nil)
+		if code != http.StatusNotFound {
+			t.Fatalf("sibling preview after logout status=%d want=404", code)
 		}
 	})
 

@@ -7,17 +7,27 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/document"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
+func previewLinkTTL(cfg config.Config) time.Duration {
+	if cfg.IsLocalInstallation() {
+		return document.LocalPreviewLinkTTL
+	}
+	return document.PreviewLinkTTL
+}
+
 const documentPreviewCSP = "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline' https: data: blob:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data: https:; media-src 'self' blob: https:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
 
 func (a *App) createDocumentPreviewSession(c *gin.Context) {
+	principal := currentPrincipal(c)
 	link, err := a.documentPreviews.Create(
-		c.Request.Context(), currentPrincipal(c).Session.AccountID, c.Param("documentVersionId"),
+		c.Request.Context(), principal.Session.AccountID, principal.Session.ID, c.Param("documentVersionId"),
 	)
 	switch {
 	case errors.Is(err, document.ErrPreviewNotFound):

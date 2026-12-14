@@ -46,8 +46,23 @@ func TestCanonicalRequestPath(t *testing.T) {
 }
 
 func TestPreviewTokenExpiresAndNeedsIdentity(t *testing.T) {
-	now := time.Unix(1_700_000_000, 0)
-	service := &PreviewService{key: []byte("preview-test-key"), now: func() time.Time { return now }}
+	const maxBrowserTimeout = 2_147_483_647 * time.Millisecond
+	if PreviewLinkTTL < 24*time.Hour || PreviewLinkTTL >= maxBrowserTimeout {
+		t.Fatalf("PreviewLinkTTL=%v want in [24h, %v)", PreviewLinkTTL, maxBrowserTimeout)
+	}
+	if LocalPreviewLinkTTL < 7*24*time.Hour || LocalPreviewLinkTTL >= maxBrowserTimeout {
+		t.Fatalf("LocalPreviewLinkTTL=%v want in [7d, %v)", LocalPreviewLinkTTL, maxBrowserTimeout)
+	}
+
+	now := time.Unix(1_700_000_000, 0).UTC()
+	expiresAt := now.Add(LocalPreviewLinkTTL).Truncate(time.Second)
+	formatted := expiresAt.Format(time.RFC3339)
+	parsed, err := time.Parse(time.RFC3339, formatted)
+	if err != nil || !parsed.Equal(expiresAt) {
+		t.Fatalf("expiresAt RFC3339 round-trip failed: formatted=%q parsed=%v err=%v", formatted, parsed, err)
+	}
+
+	service := &PreviewService{key: []byte("preview-test-key"), ttl: LocalPreviewLinkTTL, now: func() time.Time { return now }}
 	sign := func(token previewToken) string {
 		value, err := secretbox.Sign(service.key, previewTokenDomain, token)
 		if err != nil {
@@ -55,19 +70,58 @@ func TestPreviewTokenExpiresAndNeedsIdentity(t *testing.T) {
 		}
 		return value
 	}
-	token := sign(previewToken{AccountID: "account_alice", VersionID: "version_1", ExpiresAt: now.Add(PreviewLinkTTL).Unix()})
-	if signed, ok := service.verifyToken(token); !ok || signed.AccountID != "account_alice" || signed.VersionID != "version_1" {
+	token := sign(previewToken{
+		AccountID: "account_alice", SessionID: "session_1", VersionID: "version_1", ExpiresAt: expiresAt.Unix(),
+	})
+	if signed, ok := service.verifyToken(token); !ok || signed.AccountID != "account_alice" ||
+		signed.SessionID != "session_1" || signed.VersionID != "version_1" {
 		t.Fatalf("verifyToken(signed)=(%+v,%t)", signed, ok)
 	}
-	if _, ok := service.verifyToken(sign(previewToken{ExpiresAt: now.Add(PreviewLinkTTL).Unix()})); ok {
-		t.Error("token without account and Version verified")
+	if _, ok := service.verifyToken(sign(previewToken{ExpiresAt: expiresAt.Unix()})); ok {
+		t.Error("token without account, session, and Version verified")
+	}
+	if _, ok := service.verifyToken(sign(previewToken{AccountID: "account_alice", VersionID: "version_1", ExpiresAt: expiresAt.Unix()})); ok {
+		t.Error("legacy token without session verified")
 	}
 	other := &PreviewService{key: []byte("other-key"), now: service.now}
 	if _, ok := other.verifyToken(token); ok {
 		t.Error("token verified under another key")
 	}
-	now = now.Add(PreviewLinkTTL)
+	for _, elapsed := range []time.Duration{
+		10 * time.Minute,
+		24 * time.Hour,
+		LocalPreviewLinkTTL - time.Second,
+	} {
+		now = time.Unix(1_700_000_000, 0).UTC().Add(elapsed)
+		if _, ok := service.verifyToken(token); !ok {
+			t.Fatalf("token unexpectedly expired after %v", elapsed)
+		}
+	}
+	now = expiresAt
 	if _, ok := service.verifyToken(token); ok {
 		t.Error("expired token verified")
+	}
+}
+
+func TestPreviewServiceEffectiveExpiresAtCapsBySession(t *testing.T) {
+	now := time.Unix(1_700_000_000, 500_000_000).UTC()
+	localSvc := &PreviewService{ttl: LocalPreviewLinkTTL}
+	remoteSvc := &PreviewService{ttl: PreviewLinkTTL}
+
+	// Local 10-year session is capped by LocalPreviewLinkTTL (24 days, safely under 32-bit timer max).
+	longSession := now.Add(10 * 365 * 24 * time.Hour)
+	if got, ok := localSvc.effectiveExpiresAt(now, longSession); !ok || !got.Equal(now.Add(LocalPreviewLinkTTL).Truncate(time.Second)) {
+		t.Fatalf("local effectiveExpiresAt=(%v,%t) want %v", got, ok, now.Add(LocalPreviewLinkTTL).Truncate(time.Second))
+	}
+
+	// Short login session caps preview link expiry so it never outlives the session.
+	shortSession := now.Add(time.Hour)
+	if got, ok := remoteSvc.effectiveExpiresAt(now, shortSession); !ok || !got.Equal(shortSession.Truncate(time.Second)) {
+		t.Fatalf("session-capped effectiveExpiresAt=(%v,%t) want %v", got, ok, shortSession.Truncate(time.Second))
+	}
+
+	// Expired session cannot mint a preview link.
+	if got, ok := remoteSvc.effectiveExpiresAt(now, now.Add(-time.Second)); ok {
+		t.Fatalf("expired session minted preview expiry=%v", got)
 	}
 }

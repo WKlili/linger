@@ -3557,8 +3557,8 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * Create a short-lived signed preview URL for the Document Version and its folder.
-     * @description The URL cannot be revoked; it stops working when it expires or when the caller loses read access to the previewed Document.
+     * Create a signed preview URL for the Document Version and its folder.
+     * @description The URL is bound to the issuing login session; it stops working when it expires, when that session ends or is revoked, or when the caller loses read access to the previewed Document.
      */
     post: operations["createDocumentPreviewSession"];
     delete?: never;
@@ -9480,7 +9480,7 @@ export interface components {
     DocumentPreviewSession: {
       /**
        * Format: uri
-       * @description Service-signed short-lived capability URL. Its path begins with /v0/document-previews/ and the bearer capability is returned only in this URL; clients must not construct it. The entry serves the selected Document Version; relative paths resolve at request time against the entry's current parent folder and serve each Document's current Version. It cannot be revoked before expires_at, except by the caller losing read access to the previewed Document.
+       * @description Service-signed capability URL. Its path begins with /v0/document-previews/ and the bearer capability is returned only in this URL; clients must not construct it. The entry serves the selected Document Version; relative paths resolve at request time against the entry's current parent folder and serve each Document's current Version. It is bound to the issuing login session and stops working when it expires, when that session ends or is revoked, or when the caller loses read access to the previewed Document.
        */
       preview_url: string;
       expires_at: components["schemas"]["Timestamp"];

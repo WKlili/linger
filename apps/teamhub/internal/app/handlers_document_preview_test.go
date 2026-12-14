@@ -5,8 +5,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/document"
 	"golang.org/x/net/html/charset"
 )
 
@@ -94,5 +97,19 @@ func TestDocumentPreviewGenericHTMLContentType(t *testing.T) {
 				t.Fatal("preview must retain nosniff")
 			}
 		})
+	}
+}
+
+func TestPreviewLinkTTLByInstallationMode(t *testing.T) {
+	const maxBrowserTimeout = 2_147_483_647 * time.Millisecond
+
+	remote := config.Config{}
+	if got := previewLinkTTL(remote); got != document.PreviewLinkTTL || got >= maxBrowserTimeout {
+		t.Fatalf("remote previewLinkTTL() = %v, want %v (< %v)", got, document.PreviewLinkTTL, maxBrowserTimeout)
+	}
+
+	local := config.Config{LocalIdentityKey: "local-test-key"}
+	if got := previewLinkTTL(local); got != document.LocalPreviewLinkTTL || got >= maxBrowserTimeout {
+		t.Fatalf("local previewLinkTTL() = %v, want %v (< %v)", got, document.LocalPreviewLinkTTL, maxBrowserTimeout)
 	}
 }

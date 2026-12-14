@@ -6,6 +6,11 @@ import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n/use-translation";
 import { filePreviewMessages as m } from "./file-preview.messages";
 
+// Browsers and Node clamp setTimeout delays above the signed 32-bit max
+// (2^31 - 1 ms ≈ 24.85 days) to 0/1 ms, which would immediately trigger expiry
+// banners for long-lived preview links.
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 export function PreviewSessionExpiryNotice({
   expiresAt,
   onRefresh,
@@ -20,11 +25,29 @@ export function PreviewSessionExpiryNotice({
     if (!expiresAt) return;
     const deadline = Date.parse(expiresAt);
     if (!Number.isFinite(deadline)) return;
-    const timer = window.setTimeout(
-      () => setExpiredAt(expiresAt),
-      Math.max(0, deadline - Date.now()),
-    );
-    return () => window.clearTimeout(timer);
+
+    let timer: number | undefined;
+    let cancelled = false;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const remaining = deadline - Date.now();
+      const delay = Math.min(Math.max(0, remaining), MAX_TIMEOUT_MS);
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        if (Date.now() >= deadline) {
+          setExpiredAt(expiresAt);
+          return;
+        }
+        scheduleNext();
+      }, delay);
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, [expiresAt]);
 
   if (!expiresAt || expiredAt !== expiresAt) return null;
