@@ -1,24 +1,25 @@
 // Deterministic planning, signature verification, asset staging, and workflow
-// summary helpers for the unified Desktop + 2+1 Incremental release pipeline.
+// summary helpers shared by both desktop-release.yml (unified stable) and
+// app-release.yml (prerelease beta/canary).
 //
 // Usage:
 //   node scripts/ci/unified-release-plan.mjs inspect-latest-probe \
 //     --file <gh-api-include-output>
 //   node scripts/ci/unified-release-plan.mjs resolve-min-shell \
 //     --version <X.Y.Z> [--input <auto|X.Y.Z>] [--prev-manifest <path>] \
-//     [--ref HEAD] [--repo <dir>] [--json]
+//     [--ref HEAD] [--repo <dir>]
 //   node scripts/ci/unified-release-plan.mjs verify-manifest \
 //     --manifest <path> --sig <path> [--update-manifest-ts <path>]
 //   node scripts/ci/unified-release-plan.mjs collect-built \
 //     --in <dir> --out <built.json>
 //   node scripts/ci/unified-release-plan.mjs stage-assets \
-//     --manifest-dir <dir> --release-dir <dir> [--require-signature] \
+//     --manifest-dir <dir> --release-dir <dir> [--channel-dir <dir>] \
+//     [--include-changelog] [--write-checksums] [--require-signature] \
 //     [--update-manifest-ts <path>]
 //   node scripts/ci/unified-release-plan.mjs summary \
 //     --manifest-dir <dir> --tag <tag> --repo <owner/name> \
 //     [--min-shell-reason <reason>] [--publish <true|false>] [--out <path>]
 
-import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import {
   appendFileSync,
@@ -30,12 +31,13 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { classifyChangedFiles } from "../../.agents/skills/linger-release/scripts/check-release-plan.mjs";
 import {
-  computeNativeDepsHash,
-  PLATFORM_TARGETS,
-} from "../../apps/desktop/scripts/compute-bundle-inputs.mjs";
-import { compareSemver } from "./changelog.mjs";
+  resolveUnifiedMinShellFromGit,
+  resolveUnifiedMinShellVersion,
+} from "../../.agents/skills/linger-release/scripts/check-release-plan.mjs";
+import { PLATFORM_TARGETS } from "../../apps/desktop/scripts/compute-bundle-inputs.mjs";
+
+export { resolveUnifiedMinShellFromGit, resolveUnifiedMinShellVersion };
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -45,190 +47,6 @@ const DEFAULT_UPDATE_MANIFEST_TS = path.join(
   REPO_ROOT,
   "apps/desktop/src/main/update-manifest.ts",
 );
-const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
-
-function defaultGitExec(args, { cwd = REPO_ROOT, allowFailure = false } = {}) {
-  try {
-    return execFileSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: 32 * 1024 * 1024,
-    }).trim();
-  } catch (error) {
-    if (allowFailure) return "";
-    throw error;
-  }
-}
-
-function readNodeMajorAtRef(cwd, ref, gitExec) {
-  const raw = gitExec(["show", `${ref}:.node-version`], {
-    cwd,
-    allowFailure: true,
-  });
-  const match = /^v?(\d+)/.exec(raw.trim());
-  return match ? match[1] : undefined;
-}
-
-/**
- * Resolves `compat.minShellVersion` for a unified desktop-v<version> release.
- *
- * Rules:
- * - Explicit SemVer input overrides auto detection.
- * - Without a prior verified Schema 3 manifest (e.g. initial unified baseline),
- *   uses `releaseVersion` so pre-unified clients take one clean shell upgrade.
- * - When a prior verified Schema 3 manifest exists, inspects every file changed
- *   between `desktop-v<prevMinShell>` and the target ref. If any shell-required
- *   file changed (or the baseline tag cannot be resolved locally), bumps
- *   `minShellVersion` to `releaseVersion`; otherwise inherits `prevMinShell`
- *   so compatible installed clients take a small 2+1 hot-update instead of
- *   downloading the full installer.
- */
-export function resolveUnifiedMinShellVersion({
-  inputMinShell = "auto",
-  releaseVersion,
-  prevManifest = null,
-  changedFilesSincePrevMin = [],
-  prevMinTagFound = true,
-  nativeDepsLockChanged = true,
-}) {
-  if (typeof releaseVersion !== "string" || !SEMVER_RE.test(releaseVersion)) {
-    throw new Error(`Invalid release version: ${String(releaseVersion)}`);
-  }
-
-  const normalizedInput =
-    typeof inputMinShell === "string" ? inputMinShell.trim() : "";
-  if (normalizedInput && normalizedInput !== "auto") {
-    if (!SEMVER_RE.test(normalizedInput)) {
-      throw new Error(`Invalid min_shell_version: ${normalizedInput}`);
-    }
-    return {
-      minShellVersion: normalizedInput,
-      reason: "explicit",
-      shellRequiredFiles: [],
-    };
-  }
-
-  const prevMin = prevManifest?.compat?.minShellVersion;
-  if (typeof prevMin !== "string" || !SEMVER_RE.test(prevMin.trim())) {
-    return {
-      minShellVersion: releaseVersion,
-      reason: "initial-baseline",
-      shellRequiredFiles: [],
-    };
-  }
-  const trimmedPrevMin = prevMin.trim();
-
-  if (compareSemver(trimmedPrevMin, releaseVersion) > 0) {
-    return {
-      minShellVersion: releaseVersion,
-      reason: "release-below-prev-min",
-      shellRequiredFiles: [],
-    };
-  }
-
-  if (!prevMinTagFound) {
-    return {
-      minShellVersion: releaseVersion,
-      reason: "prev-min-tag-missing",
-      shellRequiredFiles: [],
-    };
-  }
-
-  const classified = classifyChangedFiles(changedFilesSincePrevMin, {
-    nativeDepsLockChanged,
-  });
-  if (classified.shellRequired.length > 0) {
-    return {
-      minShellVersion: releaseVersion,
-      reason: "shell-changed",
-      shellRequiredFiles: classified.shellRequired,
-    };
-  }
-
-  return {
-    minShellVersion: trimmedPrevMin,
-    reason: "inherited",
-    shellRequiredFiles: [],
-  };
-}
-
-/**
- * Resolves `minShellVersion` against a real git checkout by diffing
- * `desktop-v<prevMinShell>..ref` when a prior manifest is present.
- */
-export function resolveUnifiedMinShellFromGit({
-  repoRoot = REPO_ROOT,
-  ref = "HEAD",
-  releaseVersion,
-  inputMinShell = "auto",
-  prevManifest = null,
-  gitExec = defaultGitExec,
-}) {
-  const prevMin = prevManifest?.compat?.minShellVersion?.trim();
-  if (!prevMin || (inputMinShell && inputMinShell !== "auto")) {
-    return resolveUnifiedMinShellVersion({
-      inputMinShell,
-      releaseVersion,
-      prevManifest,
-    });
-  }
-
-  const prevMinTag = `desktop-v${prevMin}`;
-  const resolvedTag = gitExec(
-    ["rev-parse", "--verify", `${prevMinTag}^{commit}`],
-    {
-      cwd: repoRoot,
-      allowFailure: true,
-    },
-  );
-  if (!resolvedTag) {
-    return resolveUnifiedMinShellVersion({
-      inputMinShell,
-      releaseVersion,
-      prevManifest,
-      prevMinTagFound: false,
-    });
-  }
-
-  const diffOut = gitExec(
-    ["diff", "--name-only", "--no-renames", `${prevMinTag}..${ref}`],
-    { cwd: repoRoot },
-  );
-  const changedFilesSincePrevMin = diffOut
-    ? diffOut.split("\n").filter(Boolean)
-    : [];
-
-  let nativeDepsLockChanged = true;
-  if (changedFilesSincePrevMin.includes("pnpm-lock.yaml")) {
-    const refLock = gitExec(["show", `${ref}:pnpm-lock.yaml`], {
-      cwd: repoRoot,
-      allowFailure: true,
-    });
-    const sinceLock = gitExec(["show", `${prevMinTag}:pnpm-lock.yaml`], {
-      cwd: repoRoot,
-      allowFailure: true,
-    });
-    if (refLock && sinceLock) {
-      const prevHash = computeNativeDepsHash(sinceLock, {
-        nodeMajor: readNodeMajorAtRef(repoRoot, prevMinTag, gitExec) ?? "26",
-      });
-      const nextHash = computeNativeDepsHash(refLock, {
-        nodeMajor: readNodeMajorAtRef(repoRoot, ref, gitExec) ?? "26",
-      });
-      nativeDepsLockChanged = prevHash.hash !== nextHash.hash;
-    }
-  }
-
-  return resolveUnifiedMinShellVersion({
-    inputMinShell,
-    releaseVersion,
-    prevManifest,
-    changedFilesSincePrevMin,
-    prevMinTagFound: true,
-    nativeDepsLockChanged,
-  });
-}
 
 export function parseHttpApiJson(raw) {
   let offset = 0;
@@ -291,7 +109,7 @@ export function verifyManifestSignatureFile(
 }
 
 /**
- * Merges per-job 2+1 bundle descriptors uploaded by build-bundle-* jobs into
+ * Merges per-job 2+1 bundle descriptors uploaded by app-bundle-build jobs into
  * the `built.json` structure consumed by `build-app-bundles.mjs --mode assemble-manifest`.
  */
 export function collectBuiltBundles(inDir) {
@@ -334,20 +152,37 @@ function sha256File(filePath) {
   return createHash("sha256").update(readFileSync(filePath)).digest("hex");
 }
 
+function writeChecksumsFile(dir, names) {
+  const sorted = [...new Set(names)].sort();
+  const lines = sorted.map(
+    (name) => `${sha256File(path.join(dir, name))}  ${name}`,
+  );
+  writeFileSync(
+    path.join(dir, "SHA256SUMS.txt"),
+    `${lines.join("\n")}\n`,
+    "utf8",
+  );
+}
+
 /**
  * Self-verifies the assembled Schema 3 app-manifest.json(.sig) and every
  * changed `.tar.zst` bundle listed in `manifest-summary.json`, then copies
- * them into `releaseDir` beside the full desktop installers.
+ * them into `releaseDir` (and optionally a floating `channelDir` pointer,
+ * writing `SHA256SUMS.txt` when requested).
  */
 export function verifyAndStageUnifiedBundleAssets({
   manifestDir,
   releaseDir,
+  channelDir = null,
+  includeChangelog = false,
+  writeChecksums = false,
   updateManifestTsPath = DEFAULT_UPDATE_MANIFEST_TS,
   requireSignature = false,
 }) {
   const manifestPath = path.join(manifestDir, "app-manifest.json");
   const sigPath = path.join(manifestDir, "app-manifest.json.sig");
   const summaryPath = path.join(manifestDir, "manifest-summary.json");
+  const changelogPath = path.join(manifestDir, "changelog.json");
 
   const manifestBytes = readFileSync(manifestPath);
   const manifest = JSON.parse(manifestBytes.toString("utf8"));
@@ -366,11 +201,18 @@ export function verifyAndStageUnifiedBundleAssets({
   }
 
   const summary = JSON.parse(readFileSync(summaryPath, "utf8"));
-  const stagedFiles = ["app-manifest.json", "manifest-summary.json"];
-  if (hasSig) stagedFiles.push("app-manifest.json.sig");
+  const commonFiles = ["app-manifest.json", "manifest-summary.json"];
+  if (includeChangelog && existsSync(changelogPath)) {
+    commonFiles.push("changelog.json");
+  }
+  if (hasSig) commonFiles.push("app-manifest.json.sig");
 
-  for (const name of stagedFiles) {
+  const stagedFiles = [...commonFiles];
+  for (const name of commonFiles) {
     copyFileSync(path.join(manifestDir, name), path.join(releaseDir, name));
+    if (channelDir) {
+      copyFileSync(path.join(manifestDir, name), path.join(channelDir, name));
+    }
   }
 
   for (const item of summary.filesToUpload ?? []) {
@@ -385,6 +227,13 @@ export function verifyAndStageUnifiedBundleAssets({
     }
     copyFileSync(item.filePath, path.join(releaseDir, item.fileName));
     stagedFiles.push(item.fileName);
+  }
+
+  if (writeChecksums) {
+    writeChecksumsFile(releaseDir, stagedFiles);
+    if (channelDir) {
+      writeChecksumsFile(channelDir, commonFiles);
+    }
   }
 
   return { stagedFiles, summary, manifest };
@@ -497,6 +346,7 @@ if (
   } else if (subcommand === "stage-assets") {
     const manifestDir = parseFlag(args, "--manifest-dir");
     const releaseDir = parseFlag(args, "--release-dir");
+    const channelDir = parseFlag(args, "--channel-dir");
     const updateManifestTsPath =
       parseFlag(args, "--update-manifest-ts") ?? DEFAULT_UPDATE_MANIFEST_TS;
     if (!manifestDir || !releaseDir) {
@@ -505,6 +355,9 @@ if (
     const result = verifyAndStageUnifiedBundleAssets({
       manifestDir: path.resolve(manifestDir),
       releaseDir: path.resolve(releaseDir),
+      channelDir: channelDir ? path.resolve(channelDir) : null,
+      includeChangelog: args.includes("--include-changelog"),
+      writeChecksums: args.includes("--write-checksums"),
       updateManifestTsPath: path.resolve(updateManifestTsPath),
       requireSignature: args.includes("--require-signature"),
     });

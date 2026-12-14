@@ -363,10 +363,79 @@ describe("linger-release skill: evaluateReleasePlan", () => {
       bundlePlan: { toBuild: ["web"], reused: ["backend", "node-native-deps"] },
     });
     expect(betaPlan.delivery).toBe("prerelease-app-bundle");
-    expect(betaPlan.recommendedTag).toBe("app-v0.2.3");
+    expect(betaPlan.recommendedVersion).toBe("0.2.3-beta.1");
+    expect(betaPlan.recommendedTag).toBe("app-v0.2.3-beta.1");
     expect(formatReleasePlan(betaPlan)).toContain(
       "gh workflow run app-release.yml",
     );
+    expect(formatReleasePlan(betaPlan)).toContain("-f version=0.2.3-beta.1");
+
+    // Passing an explicit prerelease --version must never double the suffix.
+    const explicitBeta = evaluateReleasePlan({
+      ref: "HEAD",
+      channel: "beta",
+      version: "0.2.3-beta.2",
+      gitExec: makeStubGit({
+        tags: ["desktop-v0.2.2"],
+        diffFiles: ["apps/web/src/features/rooms/room-shell.tsx"],
+      }),
+      changelogVersions: ["0.2.2"],
+      ghState: {
+        checked: true,
+        latestDesktopTag: "desktop-v0.2.2",
+        channelStatus: "ready",
+        channelError: null,
+        channelManifest: {
+          appVersion: "0.2.2",
+          compat: { minShellVersion: "0.2.2" },
+        },
+        remoteTags: [],
+        draftTags: [],
+      },
+      bundlePlan: { toBuild: ["web"], reused: ["backend", "node-native-deps"] },
+    });
+    expect(explicitBeta.recommendedVersion).toBe("0.2.3-beta.2");
+    expect(explicitBeta.recommendedTag).toBe("app-v0.2.3-beta.2");
+    expect(formatReleasePlan(explicitBeta)).not.toContain("-beta.2-beta.1");
+  });
+
+  it("matches CI auto minShellVersion when shell changed between prevMinShell and sinceTag, and marks initial unified cutover as shell upgrade required", () => {
+    const plan = evaluateReleasePlan({
+      ref: "HEAD",
+      channel: "stable",
+      gitExec: (args: string[]) => {
+        if (args[0] === "tag") return "desktop-v0.2.0\ndesktop-v0.2.2";
+        if (args[0] === "rev-parse") return "deadbeef";
+        if (args[0] === "diff") {
+          const range = args[args.length - 1];
+          if (range === "desktop-v0.2.0..HEAD") {
+            return "apps/desktop/src/main/updater.ts\napps/web/src/features/rooms/room-shell.tsx";
+          }
+          return "apps/web/src/features/rooms/room-shell.tsx";
+        }
+        return "";
+      },
+      changelogVersions: ["0.2.0", "0.2.2"],
+      ghState: {
+        checked: true,
+        latestDesktopTag: "desktop-v0.2.2",
+        channelStatus: "ready",
+        channelError: null,
+        channelManifest: {
+          appVersion: "0.2.2",
+          compat: { minShellVersion: "0.2.0" },
+        },
+        remoteTags: [],
+        draftTags: [],
+      },
+      bundlePlan: { toBuild: ["web"], reused: ["backend", "node-native-deps"] },
+    });
+
+    expect(plan.mode).toBe("app");
+    expect(plan.delivery).toBe("unified-desktop-release");
+    expect(plan.recommendedMinShellVersion).toBe("0.2.3");
+    expect(plan.shellUpgradeRequired).toBe(true);
+    expect(formatReleasePlan(plan)).toContain("(shell upgrade required)");
   });
 
   it("warns on destructive SQL migrations and distinguishes missing (404) vs errored channel probes", () => {
@@ -398,6 +467,11 @@ describe("linger-release skill: evaluateReleasePlan", () => {
     });
 
     expect(missingPlan.mode).toBe("app");
+    expect(missingPlan.recommendedMinShellVersion).toBe("0.2.3");
+    expect(missingPlan.shellUpgradeRequired).toBe(true);
+    expect(formatReleasePlan(missingPlan)).toContain(
+      "Min Shell Version:   0.2.3 (shell upgrade required)",
+    );
     expect(missingPlan.riskyMigrations).toEqual([
       "apps/teamhub/migrations/00950_drop_old.sql",
     ]);

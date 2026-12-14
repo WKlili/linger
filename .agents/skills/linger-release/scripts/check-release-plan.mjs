@@ -289,6 +289,173 @@ function readNodeMajorAtRef(cwd, ref, gitExec) {
   return match ? match[1] : undefined;
 }
 
+function hasNativeDepsLockChanged(
+  cwd,
+  sinceRef,
+  targetRef,
+  changedFiles,
+  gitExec,
+) {
+  if (!changedFiles.includes("pnpm-lock.yaml")) return true;
+  const refLock = gitExec(["show", `${targetRef}:pnpm-lock.yaml`], {
+    cwd,
+    allowFailure: true,
+  });
+  const sinceLock = gitExec(["show", `${sinceRef}:pnpm-lock.yaml`], {
+    cwd,
+    allowFailure: true,
+  });
+  if (!refLock || !sinceLock) return true;
+  const prevNative = computeNativeDepsHash(sinceLock, {
+    nodeMajor: readNodeMajorAtRef(cwd, sinceRef, gitExec) ?? "26",
+  });
+  const nextNative = computeNativeDepsHash(refLock, {
+    nodeMajor: readNodeMajorAtRef(cwd, targetRef, gitExec) ?? "26",
+  });
+  return prevNative.hash !== nextNative.hash;
+}
+
+/**
+ * Resolves `compat.minShellVersion` for a unified `desktop-v<version>` release.
+ *
+ * Shared by both CI (`scripts/ci/unified-release-plan.mjs`) and pre-flight
+ * checks (`check-release-plan.mjs`) so local predictions and CI agree 100%.
+ */
+export function resolveUnifiedMinShellVersion({
+  inputMinShell = "auto",
+  releaseVersion,
+  prevManifest = null,
+  changedFilesSincePrevMin = [],
+  prevMinTagFound = true,
+  nativeDepsLockChanged = true,
+}) {
+  if (typeof releaseVersion !== "string" || !SEMVER_RE.test(releaseVersion)) {
+    throw new Error(`Invalid release version: ${String(releaseVersion)}`);
+  }
+
+  const normalizedInput =
+    typeof inputMinShell === "string" ? inputMinShell.trim() : "";
+  if (normalizedInput && normalizedInput !== "auto") {
+    if (!SEMVER_RE.test(normalizedInput)) {
+      throw new Error(`Invalid min_shell_version: ${normalizedInput}`);
+    }
+    return {
+      minShellVersion: normalizedInput,
+      reason: "explicit",
+      shellRequiredFiles: [],
+    };
+  }
+
+  const prevMin = prevManifest?.compat?.minShellVersion;
+  if (typeof prevMin !== "string" || !SEMVER_RE.test(prevMin.trim())) {
+    return {
+      minShellVersion: releaseVersion,
+      reason: "initial-baseline",
+      shellRequiredFiles: [],
+    };
+  }
+  const trimmedPrevMin = prevMin.trim();
+
+  if (compareSemver(trimmedPrevMin, releaseVersion) > 0) {
+    return {
+      minShellVersion: releaseVersion,
+      reason: "release-below-prev-min",
+      shellRequiredFiles: [],
+    };
+  }
+
+  if (!prevMinTagFound) {
+    return {
+      minShellVersion: releaseVersion,
+      reason: "prev-min-tag-missing",
+      shellRequiredFiles: [],
+    };
+  }
+
+  const classified = classifyChangedFiles(changedFilesSincePrevMin, {
+    nativeDepsLockChanged,
+  });
+  if (classified.shellRequired.length > 0) {
+    return {
+      minShellVersion: releaseVersion,
+      reason: "shell-changed",
+      shellRequiredFiles: classified.shellRequired,
+    };
+  }
+
+  return {
+    minShellVersion: trimmedPrevMin,
+    reason: "inherited",
+    shellRequiredFiles: [],
+  };
+}
+
+/**
+ * Resolves `compat.minShellVersion` against a git checkout by diffing
+ * `desktop-v<prevMinShell>..ref` when a prior verified Schema 3 manifest exists.
+ */
+export function resolveUnifiedMinShellFromGit({
+  repoRoot = REPO_ROOT,
+  ref = "HEAD",
+  releaseVersion,
+  inputMinShell = "auto",
+  prevManifest = null,
+  gitExec = defaultGitExec,
+}) {
+  const normalizedInput =
+    typeof inputMinShell === "string" ? inputMinShell.trim() : "";
+  const prevMin = prevManifest?.compat?.minShellVersion?.trim();
+  if (!prevMin || (normalizedInput && normalizedInput !== "auto")) {
+    return resolveUnifiedMinShellVersion({
+      inputMinShell: normalizedInput || "auto",
+      releaseVersion,
+      prevManifest,
+    });
+  }
+
+  const prevMinTag = `desktop-v${prevMin}`;
+  const resolvedTag = gitExec(
+    ["rev-parse", "--verify", `${prevMinTag}^{commit}`],
+    {
+      cwd: repoRoot,
+      allowFailure: true,
+    },
+  );
+  if (!resolvedTag) {
+    return resolveUnifiedMinShellVersion({
+      inputMinShell: normalizedInput || "auto",
+      releaseVersion,
+      prevManifest,
+      prevMinTagFound: false,
+    });
+  }
+
+  const diffOut = gitExec(
+    ["diff", "--name-only", "--no-renames", `${prevMinTag}..${ref}`],
+    { cwd: repoRoot },
+  );
+  const changedFilesSincePrevMin = diffOut
+    ? diffOut.split("\n").filter(Boolean)
+    : [];
+
+  const nativeDepsLockChanged = hasNativeDepsLockChanged(
+    repoRoot,
+    prevMinTag,
+    ref,
+    changedFilesSincePrevMin,
+    gitExec,
+  );
+
+  return resolveUnifiedMinShellVersion({
+    inputMinShell: normalizedInput || "auto",
+    releaseVersion,
+    prevManifest,
+    changedFilesSincePrevMin,
+    prevMinTagFound: true,
+    nativeDepsLockChanged,
+  });
+}
+
 function extractExecErrorMessage(error) {
   const stderr =
     error && typeof error === "object" && "stderr" in error && error.stderr
@@ -647,23 +814,13 @@ export function evaluateReleasePlan({
     allowFailure: true,
   });
   const refNodeMajor = readNodeMajorAtRef(repoRoot, ref, gitExec);
-  let nativeDepsLockChanged = true;
-  if (changedFiles.includes("pnpm-lock.yaml") && refLock) {
-    const sinceLock = gitExec(["show", `${sinceTag}:pnpm-lock.yaml`], {
-      cwd: repoRoot,
-      allowFailure: true,
-    });
-    const sinceNodeMajor = readNodeMajorAtRef(repoRoot, sinceTag, gitExec);
-    if (sinceLock) {
-      const prevNative = computeNativeDepsHash(sinceLock, {
-        nodeMajor: sinceNodeMajor ?? "26",
-      });
-      const nextNative = computeNativeDepsHash(refLock, {
-        nodeMajor: refNodeMajor ?? "26",
-      });
-      nativeDepsLockChanged = prevNative.hash !== nextNative.hash;
-    }
-  }
+  const nativeDepsLockChanged = hasNativeDepsLockChanged(
+    repoRoot,
+    sinceTag,
+    ref,
+    changedFiles,
+    gitExec,
+  );
 
   const classified = classifyChangedFiles(changedFiles, {
     nativeDepsLockChanged,
@@ -701,7 +858,7 @@ export function evaluateReleasePlan({
       : []),
   ];
 
-  const nextVersion = proposedVersion
+  const baseNextVersion = proposedVersion
     ? validateProposedVersion(proposedVersion, occupiedVersions)
     : computeNextPatchVersion(occupiedVersions);
 
@@ -715,7 +872,10 @@ export function evaluateReleasePlan({
         ? "unified-desktop-release"
         : "prerelease-app-bundle";
 
-  const shellUpgradeRequired = mode === "desktop";
+  const nextVersion =
+    delivery === "prerelease-app-bundle" && !baseNextVersion.includes("-")
+      ? `${baseNextVersion}-${channel}.1`
+      : baseNextVersion;
 
   const nextTag =
     delivery === "unified-desktop-release"
@@ -724,15 +884,61 @@ export function evaluateReleasePlan({
         ? `app-v${nextVersion}`
         : null;
 
+  // Use the exact same `desktop-v<prevMinShell>..ref` resolution logic as CI
+  // (`desktop-release.yml`) whenever we have a verified channel manifest or
+  // know the channel is uninitialized, so pre-flight and CI never disagree.
+  let minShellResolution = null;
+  if (delivery === "unified-desktop-release") {
+    if (mode === "desktop") {
+      minShellResolution = {
+        minShellVersion: nextVersion,
+        reason: "shell-changed",
+        shellRequiredFiles: classified.shellRequired,
+      };
+    } else if (channelStatus === "ready") {
+      minShellResolution = resolveUnifiedMinShellFromGit({
+        repoRoot,
+        ref,
+        releaseVersion: nextVersion,
+        inputMinShell: "auto",
+        prevManifest: ghState.channelManifest,
+        gitExec,
+      });
+    } else if (channelStatus === "missing") {
+      minShellResolution = {
+        minShellVersion: nextVersion,
+        reason: "initial-baseline",
+        shellRequiredFiles: [],
+      };
+    }
+  } else if (delivery === "prerelease-app-bundle") {
+    minShellResolution =
+      channelStatus === "ready" &&
+      ghState.channelManifest?.compat?.minShellVersion
+        ? {
+            minShellVersion: ghState.channelManifest.compat.minShellVersion,
+            reason: "inherited",
+            shellRequiredFiles: [],
+          }
+        : latestDesktop
+          ? {
+              minShellVersion: latestDesktop.version,
+              reason: "latest-desktop",
+              shellRequiredFiles: [],
+            }
+          : null;
+  }
+
   const recommendedMinShellVersion =
-    mode === "none"
-      ? null
-      : shellUpgradeRequired
-        ? nextVersion
-        : channelStatus === "ready" &&
-            ghState.channelManifest?.compat?.minShellVersion
-          ? ghState.channelManifest.compat.minShellVersion
-          : nextVersion;
+    minShellResolution?.minShellVersion ?? null;
+  const effectiveShellRequiredFiles =
+    classified.shellRequired.length > 0
+      ? classified.shellRequired
+      : (minShellResolution?.shellRequiredFiles ?? []);
+  const shellUpgradeRequired =
+    mode === "desktop" ||
+    (delivery === "unified-desktop-release" &&
+      recommendedMinShellVersion === nextVersion);
 
   const riskyMigrations = inspectDestructiveMigrations(
     classified.migrations,
@@ -742,7 +948,7 @@ export function evaluateReleasePlan({
   );
 
   const warnings = [];
-  if (classified.shellAdvisory.length > 0 && mode !== "desktop") {
+  if (classified.shellAdvisory.length > 0 && !shellUpgradeRequired) {
     warnings.push(
       `Release workflow/script changed (${classified.shellAdvisory.join(", ")}); confirm whether min_shell_version should bump to ${nextVersion}.`,
     );
@@ -764,8 +970,18 @@ export function evaluateReleasePlan({
     );
   }
   if (
+    delivery === "unified-desktop-release" &&
+    mode === "app" &&
+    minShellResolution?.reason === "shell-changed"
+  ) {
+    warnings.push(
+      `Shell files changed since desktop-v${ghState.channelManifest?.compat?.minShellVersion} (${effectiveShellRequiredFiles.slice(0, 3).join(", ")}${effectiveShellRequiredFiles.length > 3 ? ", ..." : ""}); CI auto mode will bump minShellVersion to ${nextVersion} (full shell upgrade).`,
+    );
+  }
+  if (
     mode === "app" &&
     channelStatus === "ready" &&
+    !shellUpgradeRequired &&
     ghState.channelManifest?.compat?.minShellVersion &&
     latestDesktop &&
     compareSemver(
@@ -791,7 +1007,12 @@ export function evaluateReleasePlan({
     );
   }
   const hasChangelogEntry = changelogVersions.includes(nextVersion);
-  if (!hasChangelogEntry && nextTag) {
+  if (
+    !hasChangelogEntry &&
+    nextTag &&
+    delivery === "unified-desktop-release" &&
+    !nextVersion.includes("-")
+  ) {
     warnings.push(
       `Add version ${nextVersion} to docs/changelog/releases.json and run 'node scripts/ci/changelog.mjs validate --require-version ${nextVersion}' before tagging.`,
     );
@@ -815,9 +1036,10 @@ export function evaluateReleasePlan({
     delivery,
     shellUpgradeRequired,
     recommendedMinShellVersion,
+    recommendedMinShellReason: minShellResolution?.reason ?? null,
     recommendedVersion: nextVersion,
     recommendedTag: nextTag,
-    shellRequiredFiles: classified.shellRequired,
+    shellRequiredFiles: effectiveShellRequiredFiles,
     shellAdvisoryFiles: classified.shellAdvisory,
     changedByBundlePath: {
       web: classified.appBundles.web.length,
@@ -845,13 +1067,13 @@ export function formatReleasePlan(result) {
           : "skipped (--offline or gh unavailable)";
 
   const modeLabel =
-    result.mode === "desktop"
-      ? "UNIFIED RELEASE - FULL DESKTOP SHELL UPGRADE (desktop-v*)"
-      : result.mode === "app"
-        ? result.delivery === "unified-desktop-release"
-          ? "UNIFIED RELEASE - 2+1 INCREMENTAL FOR EXISTING CLIENTS (desktop-v*)"
-          : "PRERELEASE 2+1 APP BUNDLE (app-v*)"
-        : "NO RUNTIME RELEASE NEEDED (docs/tests/CI only)";
+    result.mode === "none"
+      ? "NO RUNTIME RELEASE NEEDED (docs/tests/CI only)"
+      : result.delivery === "prerelease-app-bundle"
+        ? "PRERELEASE 2+1 APP BUNDLE (app-v*)"
+        : result.shellUpgradeRequired
+          ? "UNIFIED RELEASE - FULL DESKTOP SHELL UPGRADE (desktop-v*)"
+          : "UNIFIED RELEASE - 2+1 INCREMENTAL FOR EXISTING CLIENTS (desktop-v*)";
 
   const lines = [
     `=== Linger Release Plan (${result.sinceTag}..${result.ref}) ===`,
@@ -904,7 +1126,7 @@ export function formatReleasePlan(result) {
       "",
       `Next commands (Prerelease 2+1 App Bundle on ${result.channel}):`,
       `  gh workflow run app-release.yml --ref main \\`,
-      `    -f version=${result.recommendedVersion}-${result.channel}.1 \\`,
+      `    -f version=${result.recommendedVersion} \\`,
       `    -f channel=${result.channel} \\`,
       `    -f publish=true`,
     );

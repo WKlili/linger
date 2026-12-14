@@ -350,6 +350,7 @@ describe("unified-release-plan: resolveUnifiedMinShellVersion", () => {
     const shellChanged = resolveUnifiedMinShellFromGit({
       repoRoot: repo,
       releaseVersion: "0.2.7",
+      inputMinShell: " auto ",
       prevManifest: { compat: { minShellVersion: "0.2.5" } },
     });
     expect(shellChanged.minShellVersion).toBe("0.2.7");
@@ -584,21 +585,37 @@ describe("unified-release-plan: HTTP probe parsing, asset staging & summary", ()
 });
 
 describe("GitHub Actions workflow invariants for unified single release", () => {
-  it("desktop-release.yml builds 3-OS installers and 2+1 bundles in parallel into one Release", () => {
+  it("desktop-release.yml builds 3-OS installers and 2+1 bundles via shared composite action into one Release", () => {
     const wf = YAML.parse(
       readFileSync(
         path.join(REPO_ROOT, ".github/workflows/desktop-release.yml"),
         "utf8",
       ),
     );
+    const action = YAML.parse(
+      readFileSync(
+        path.join(REPO_ROOT, ".github/actions/app-bundle-build/action.yml"),
+        "utf8",
+      ),
+    );
+    expect(action.runs.using).toBe("composite");
     expect(wf.on.push.tags).toEqual(["desktop-v*"]);
     expect(wf.on.workflow_dispatch.inputs.min_shell_version.default).toBe(
       "auto",
     );
     expect(wf.jobs["plan-bundles"]).toBeDefined();
-    expect(wf.jobs["build-bundle-web"]).toBeDefined();
-    expect(wf.jobs["build-bundle-backend"]).toBeDefined();
-    expect(wf.jobs["build-bundle-node-native-deps"]).toBeDefined();
+    for (const jobName of [
+      "build-bundle-web",
+      "build-bundle-backend",
+      "build-bundle-node-native-deps",
+    ]) {
+      expect(
+        wf.jobs[jobName].steps.some(
+          (s: { uses?: string }) =>
+            s.uses === "./.github/actions/app-bundle-build",
+        ),
+      ).toBe(true);
+    }
     expect(wf.jobs.release.needs).toEqual(
       expect.arrayContaining([
         "prepare",
@@ -615,7 +632,7 @@ describe("GitHub Actions workflow invariants for unified single release", () => 
     );
   });
 
-  it("app-release.yml is restricted to prerelease channels only and has no app-v* push trigger", () => {
+  it("app-release.yml is restricted to prerelease channels only, shares app-bundle-build, and has no app-v* push trigger", () => {
     const wf = YAML.parse(
       readFileSync(
         path.join(REPO_ROOT, ".github/workflows/app-release.yml"),
@@ -628,5 +645,17 @@ describe("GitHub Actions workflow invariants for unified single release", () => 
       "beta",
       "canary",
     ]);
+    for (const jobName of [
+      "build-web",
+      "build-backend",
+      "build-node-native-deps",
+    ]) {
+      expect(
+        wf.jobs[jobName].steps.some(
+          (s: { uses?: string }) =>
+            s.uses === "./.github/actions/app-bundle-build",
+        ),
+      ).toBe(true);
+    }
   });
 });
