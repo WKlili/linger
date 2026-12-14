@@ -98,42 +98,63 @@ On a verified local endpoint a Document waiting at its soft cap lets the Task
 behind it use the last place. Routines and follow-ups retain rank 11 and can
 ask an active Task to yield. Each Context runs one Operation at a time.
 
-| Work in priority order        | Unit                                                                                                       |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Tool approval                 | The review borrows the reviewed Run's place on the same endpoint. A standalone review queues first.        |
-| Recording questions and notes | A question in a recording's Ask tab, and the quick notes written when a recording ends.                    |
-| Chat                          | A Human's message, a Human's answer to a card, and a request sent to the Agent from a recording's Ask tab. |
-| Conversation work             | Task callbacks, agent messages, automatic follow-ups, routines and proactive Runs share one priority.      |
-| Tasks and documents           | Task and document Runs share one priority.                                                                 |
-| Compaction                    | An idle conversation's session compaction. New work for that conversation cancels it.                      |
-| Background                    | Agent memory, user memory, profile, insights and wiki refresh, in descending priority.                     |
+| Work in priority order        | Unit                                                                                                                                                             |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tool approval                 | The review borrows the reviewed Run's place on the same endpoint. A standalone review queues first.                                                              |
+| Recording questions and notes | A question in a recording's Ask tab, and the quick notes written when a recording ends.                                                                          |
+| Chat                          | A Human's message, a Human's answer to a card, and a request sent to the Agent from a recording's Ask tab.                                                       |
+| Conversation work             | Task callbacks, agent messages, automatic follow-ups, routines and proactive Runs share one priority.                                                            |
+| Tasks and documents           | Task and document Runs share one priority.                                                                                                                       |
+| Compaction                    | An idle conversation's session compaction and Voice Live rolling summary calls (`voice_live_summary`). New work for an idle conversation cancels its compaction. |
+| Background                    | Agent memory, user memory, profile, insights and wiki refresh, in descending priority.                                                                           |
 
 Each confirmed place is free, active or warm. Only active leases count toward
 capacity and probe measurements. When a conversation turn completes cleanly
-on a local GPU with at most 16 GiB, its place stays warm for 20 seconds. The
-queue identifies a conversation by tenant, Agent and Context, including the
-native session ID when available. Compaction rewrites the prefix and has no chat
-affinity. Cloud and BYOK conversation turns have zero foreground hold time.
+on a local GPU with at most 16 GiB, its place stays warm for 20 seconds at any
+concurrency limit. On a single-slot (`limit = 1`) BYOK or managed local
+endpoint (including local GPUs above 16 GiB and standby local models), a
+foreground turn also holds a 20-second quiet window so lower-priority
+background work does not steal the sole slot between consecutive turns; when
+the endpoint's effective limit is 2 or more (and the model has no `<= 16 GiB`
+VRAM hold), single-slot foreground warmth clears immediately so multi-slot
+endpoints run foreground and background work concurrently. The queue identifies
+a conversation by tenant, Agent and Context, including the native session ID
+when available. Compaction rewrites the prefix and has no chat affinity.
+Subscription and generic cloud API conversation turns have zero foreground hold
+time.
 
-A waiter first takes a warm place with matching affinity, then a free place.
-With only other owners' warm places available, higher-priority work and
-interactive peers take over immediately. Lower-priority switching work waits
-for a place's protection to expire. A chat warming one place on a two-slot
-model leaves the other place available immediately, subject to the waiter's
-capacity policy.
+A waiter first takes a warm place with matching affinity (or, for
+`voice_live_summary`, an idle warm place owned by the same tenant and Agent's
+`voice_live` `warmGroup`), then a free place. When a `voice_live_summary`
+reuses its own Agent's idle warm place, releasing the summary restores only
+the remaining unexpired portion of the original foreground hold without
+extending its deadline, so waiting Tasks are neither blocked past the original
+quiet window nor able to sneak in early. With only other owners' warm places
+available, higher-priority work and interactive peers take over immediately.
+Lower-priority switching work waits for a place's protection to expire. A chat
+warming one place on a two-slot model leaves the other place available
+immediately, subject to the waiter's capacity policy. Speculative warm-up calls
+(`skipWhenSingleSlotBusy`) fail fast without enqueueing or preempting running
+work when a single-slot endpoint already has an active lease or active BYOK
+cooldown.
 
 Each acquire or resume fixes its locality deadline when it joins the queue.
 It can wait for cache locality for at most the longer of the endpoint's
-foreground hold and its one-second chain hold. Once that deadline passes, the
-waiter can take a warm place even if another chat or chain has refreshed it.
-Active leases, capacity caps, higher-ranked eligible waiters and BYOK cooldown
-still govern admission. One endpoint timer wakes the queue at the next expiry.
+effective foreground hold and its one-second chain hold. Once that deadline
+passes, the waiter can take a warm place even if another chat or chain has
+refreshed it. Active leases, capacity caps, higher-ranked eligible waiters and
+BYOK cooldown still govern admission. One endpoint timer wakes the queue at the
+next expiry.
 
-A failed, unsent, yielded or suspended operation releases its place cold.
-Disconnects, model unloads, and BYOK cooldown invalidate cached places.
-Concurrent models sharing a lane keep their own warm-place affinity and hold
-times without invalidating each other. A smaller confirmed limit discards
-excess warmth while active leases finish normally.
+A failed, unsent, yielded or suspended operation releases its place cold,
+except that a single-slot `voice_live` turn preserves the 20-second quiet
+window across recoverable `failed` and `output_limited` outcomes (even on
+stateless retries without affinity) while cancellations, aborts, timeouts,
+rate limits, and unavailable outcomes release cold immediately. Disconnects,
+model unloads, and BYOK cooldown invalidate cached places. Concurrent models
+sharing a lane keep their own warm-place affinity and hold times without
+invalidating each other. A smaller confirmed limit discards excess warmth while
+active leases finish normally.
 
 When conversation work or anything before it is first in line and cannot
 start, it swaps out the lowest-priority work below it on that endpoint, one

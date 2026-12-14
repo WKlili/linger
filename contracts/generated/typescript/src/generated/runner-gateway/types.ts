@@ -1705,6 +1705,10 @@ export interface ModelInvoke {
    * Optional resident session instance identifier previously returned in ModelInvoked.session_instance_id. When set, the Daemon executes only if the live retained resident session for session_key matches this instance and otherwise fails fast with session_mismatch=true without spawning an empty process. Sent only to Computer 0.78.0 and later.
    */
   expected_session_instance_id?: string;
+  /**
+   * True for speculative session warm-up calls so the Daemon may retain a verified idle resident process after recoverable empty or length-truncated warm-up output. Sent only to Computer 0.80.0 and later.
+   */
+  warmup?: boolean;
 }
 export interface ModelInvokeFile {
   path: string;
@@ -3655,7 +3659,7 @@ export interface ModelInvoked {
   model?: string;
   runtime_version?: string;
   /**
-   * True when the Runtime executed this call inside a resident stateful session for the requested session_key and retained that session for follow-up turns. Sent only after a runner.welcome whose service_features names model_invoke_delta.
+   * True when the Runtime executed this call inside a resident stateful session for the requested session_key and retained that session for follow-up turns (including verified idle retention after a recoverable warm-up failure when warmup=true). Sent only after a runner.welcome whose service_features names model_invoke_delta.
    */
   stateful_session?: boolean;
   /**

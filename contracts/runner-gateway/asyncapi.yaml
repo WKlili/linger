@@ -194,7 +194,8 @@ info:
     service_features names model_invoke_delta. stream_deltas and
     expected_session_instance_id on execute:model_invoke and context_id on
     execute:local_tts_synthesize / execute:local_tts_stream travel only to
-    Computer 0.78.0 and later.
+    Computer 0.78.0 and later. warmup on execute:model_invoke travels only to
+    Computer 0.80.0 and later.
 x-frame-limits:
   maxBytes: 4194304
   maxDepth: 32

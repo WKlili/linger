@@ -34,7 +34,7 @@ interface PreOutputRetryParams {
   readonly allowInvalidOutput: boolean;
   readonly emittedAnyOutput: boolean;
   readonly aborted: boolean;
-  readonly warmup: boolean;
+  readonly noRetry: boolean;
   readonly expectedSessionInstanceId?: string;
   readonly remainingBudgetMs: number;
 }
@@ -54,7 +54,7 @@ function resolvePreOutputRetryDecision(
   if (
     !(params.error instanceof ModelCallError) ||
     params.error.canceled === true ||
-    params.warmup ||
+    params.noRetry ||
     params.emittedAnyOutput ||
     params.aborted ||
     params.remainingBudgetMs < VOICE_LIVE_RETRY_MIN_REMAINING_MS
@@ -86,6 +86,8 @@ function resolvePreOutputRetryDecision(
   };
 }
 
+export type VoiceLiveLlmPurpose = "turn" | "summary" | "warmup";
+
 export interface VoiceLiveLlmToolDef {
   readonly name: string;
   readonly description: string;
@@ -104,6 +106,7 @@ export interface VoiceLiveLlmStreamRequest {
   readonly tools: readonly VoiceLiveLlmToolDef[];
   readonly timeoutMs: number;
   readonly warmup?: boolean;
+  readonly purpose?: VoiceLiveLlmPurpose;
 }
 
 export function buildVoiceLiveTurnOutputSchema(
@@ -213,6 +216,22 @@ export function parseVoiceLiveLlmRequest(
   }
   const warmup = body.warmup;
 
+  const purpose: VoiceLiveLlmPurpose | undefined | null =
+    body.purpose === undefined
+      ? undefined
+      : body.purpose === "turn" ||
+          body.purpose === "summary" ||
+          body.purpose === "warmup"
+        ? body.purpose
+        : null;
+  if (
+    purpose === null ||
+    (purpose !== undefined && purpose !== "warmup" && warmup === true) ||
+    (purpose === "warmup" && warmup === false)
+  ) {
+    return undefined;
+  }
+
   const tools: VoiceLiveLlmToolDef[] = [];
   if (body.tools !== undefined) {
     if (!Array.isArray(body.tools) || body.tools.length > 64) return undefined;
@@ -233,6 +252,13 @@ export function parseVoiceLiveLlmRequest(
     }
   }
 
+  if (
+    purpose === "summary" &&
+    (tools.length > 0 || expectedSessionInstanceId !== undefined)
+  ) {
+    return undefined;
+  }
+
   return {
     tenantId: body.tenant_id,
     ...(ownerActorId ? { ownerActorId } : {}),
@@ -245,6 +271,7 @@ export function parseVoiceLiveLlmRequest(
     tools,
     timeoutMs,
     ...(warmup !== undefined ? { warmup } : {}),
+    ...(purpose !== undefined ? { purpose } : {}),
   };
 }
 
@@ -425,16 +452,21 @@ interface StructuredAttemptResult {
   readonly model: string;
   readonly statefulSession: boolean;
   readonly sessionInstanceId?: string;
+  readonly contextWindow?: number;
   readonly streamedSpeech: string;
 }
 
 interface VoiceLiveTurnExecutionContext {
   readonly modelCall: ModelCall;
   readonly parsed: VoiceLiveLlmStreamRequest;
+  readonly purpose: VoiceLiveLlmPurpose;
   readonly instructions: string;
   readonly invokeWithTargetFallback: <T>(
     run: (target: ModelTarget) => Promise<T>,
   ) => Promise<T>;
+  readonly resolveContextWindow: (
+    observed?: number,
+  ) => Promise<number | undefined>;
   readonly signal: AbortSignal;
   readonly startedAt: number;
   readonly deadlineMs: number;
@@ -483,8 +515,10 @@ async function streamStructuredLiveTurn(
   const {
     modelCall,
     parsed,
+    purpose,
     instructions,
     invokeWithTargetFallback,
+    resolveContextWindow,
     signal,
     startedAt,
     deadlineMs,
@@ -493,7 +527,9 @@ async function streamStructuredLiveTurn(
   const allowedToolNameList = parsed.tools.map((tool) => tool.name);
   const allowedToolNames = new Set(allowedToolNameList);
   const outputSchema = buildVoiceLiveTurnOutputSchema(allowedToolNameList);
-  const isWarmupTurn = parsed.warmup === true;
+  const isWarmupTurn = purpose === "warmup";
+  const isSummaryTurn = purpose === "summary";
+  const callKind = isSummaryTurn ? "voice_live_summary" : "voice_live";
   let emittedAnyDelta = false;
 
   const ensureNonEmptyTurn = (
@@ -533,7 +569,7 @@ async function streamStructuredLiveTurn(
     try {
       const result = await invokeWithTargetFallback((target) =>
         modelCall.call({
-          kind: "voice_live",
+          kind: callKind,
           key: options.attemptKey,
           ...target,
           effort: "none",
@@ -548,6 +584,7 @@ async function streamStructuredLiveTurn(
                   options.attemptExpectedSessionInstanceId,
               }
             : {}),
+          ...(isWarmupTurn ? { warmup: true } : {}),
           timeoutMs: options.attemptTimeoutMs,
           signal,
           schemaName: "voice_live_turn",
@@ -586,6 +623,9 @@ async function streamStructuredLiveTurn(
         statefulSession: result.statefulSession === true,
         ...(result.sessionInstanceId
           ? { sessionInstanceId: result.sessionInstanceId }
+          : {}),
+        ...(result.contextWindow
+          ? { contextWindow: result.contextWindow }
           : {}),
         streamedSpeech,
       };
@@ -634,7 +674,7 @@ async function streamStructuredLiveTurn(
       allowInvalidOutput: true,
       emittedAnyOutput: emittedAnyDelta,
       aborted: signal.aborted,
-      warmup: parsed.warmup === true,
+      noRetry: isWarmupTurn || isSummaryTurn,
       ...(parsed.expectedSessionInstanceId
         ? {
             expectedSessionInstanceId: parsed.expectedSessionInstanceId,
@@ -689,6 +729,7 @@ async function streamStructuredLiveTurn(
   if (toolCalls.length > 0) {
     push("tool_calls", { calls: toolCalls });
   }
+  const contextWindow = await resolveContextWindow(turnResult.contextWindow);
   push("done", {
     model,
     effort: "none",
@@ -697,6 +738,7 @@ async function streamStructuredLiveTurn(
     ...(statefulSession && sessionInstanceId
       ? { session_instance_id: sessionInstanceId }
       : {}),
+    ...(contextWindow ? { context_window: contextWindow } : {}),
   });
 }
 
@@ -706,13 +748,18 @@ async function streamTextLiveTurn(
   const {
     modelCall,
     parsed,
+    purpose,
     instructions,
     invokeWithTargetFallback,
+    resolveContextWindow,
     signal,
     startedAt,
     deadlineMs,
     push,
   } = ctx;
+  const isWarmupTurn = purpose === "warmup";
+  const isSummaryTurn = purpose === "summary";
+  const callKind = isSummaryTurn ? "voice_live_summary" : "voice_live";
   let streamedText = "";
   const runTextAttempt = (options: {
     readonly attemptKey: string;
@@ -722,7 +769,7 @@ async function streamTextLiveTurn(
   }) =>
     invokeWithTargetFallback((target) =>
       modelCall.text({
-        kind: "voice_live",
+        kind: callKind,
         key: options.attemptKey,
         ...target,
         effort: "none",
@@ -737,13 +784,18 @@ async function streamTextLiveTurn(
                 options.attemptExpectedSessionInstanceId,
             }
           : {}),
+        ...(isWarmupTurn ? { warmup: true } : {}),
         timeoutMs: options.attemptTimeoutMs,
         signal,
-        onDelta: (chunk) => {
-          if (!chunk) return;
-          streamedText += chunk;
-          push("delta", { text: chunk });
-        },
+        ...(!isSummaryTurn
+          ? {
+              onDelta: (chunk: string) => {
+                if (!chunk) return;
+                streamedText += chunk;
+                push("delta", { text: chunk });
+              },
+            }
+          : {}),
       }),
     );
 
@@ -765,7 +817,7 @@ async function streamTextLiveTurn(
       allowInvalidOutput: false,
       emittedAnyOutput: streamedText.length > 0,
       aborted: signal.aborted,
-      warmup: parsed.warmup === true,
+      noRetry: isWarmupTurn || isSummaryTurn,
       ...(parsed.expectedSessionInstanceId
         ? {
             expectedSessionInstanceId: parsed.expectedSessionInstanceId,
@@ -788,6 +840,7 @@ async function streamTextLiveTurn(
   if (trailingText) {
     push("delta", { text: trailingText });
   }
+  const contextWindow = await resolveContextWindow(result.contextWindow);
   push("done", {
     model: result.model,
     effort: "none",
@@ -796,6 +849,7 @@ async function streamTextLiveTurn(
     ...(result.statefulSession === true && result.sessionInstanceId
       ? { session_instance_id: result.sessionInstanceId }
       : {}),
+    ...(contextWindow ? { context_window: contextWindow } : {}),
   });
 }
 
@@ -838,6 +892,30 @@ export function registerVoiceLiveLlmRoute(
       parsed,
       signal,
     );
+    const purpose: VoiceLiveLlmPurpose =
+      parsed.purpose ?? (parsed.warmup === true ? "warmup" : "turn");
+    const resolveContextWindow = async (
+      observed?: number,
+    ): Promise<number | undefined> => {
+      if (
+        observed !== undefined &&
+        Number.isSafeInteger(observed) &&
+        observed > 0
+      ) {
+        return observed;
+      }
+      if (!modelCall.contextWindow) return undefined;
+      try {
+        const value = await invokeWithTargetFallback((target) =>
+          modelCall.contextWindow!(target, signal),
+        );
+        return value !== undefined && Number.isSafeInteger(value) && value > 0
+          ? value
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    };
     const instructions = buildLiveToolInstructions(
       parsed.instructions,
       parsed.tools,
@@ -866,8 +944,10 @@ export function registerVoiceLiveLlmRoute(
           const executionContext: VoiceLiveTurnExecutionContext = {
             modelCall,
             parsed,
+            purpose,
             instructions,
             invokeWithTargetFallback,
+            resolveContextWindow,
             signal,
             startedAt,
             deadlineMs: startedAt + parsed.timeoutMs,
@@ -881,13 +961,42 @@ export function registerVoiceLiveLlmRoute(
             }
           } catch (error) {
             if (!signal.aborted) {
-              const code =
-                error instanceof ModelCallError
-                  ? error.kind
-                  : "model_call_failed";
-              const message =
-                error instanceof Error ? error.message : String(error);
-              push("error", { code, message });
+              if (
+                error instanceof ModelCallError &&
+                error.kind === "warmup_skipped"
+              ) {
+                const contextWindow = await resolveContextWindow();
+                push("done", {
+                  model: "",
+                  effort: "none",
+                  latency_ms: Date.now() - startedAt,
+                  stateful_session: false,
+                  skipped: true,
+                  ...(contextWindow ? { context_window: contextWindow } : {}),
+                });
+              } else {
+                const code =
+                  error instanceof ModelCallError
+                    ? error.kind
+                    : "model_call_failed";
+                const message =
+                  error instanceof Error ? error.message : String(error);
+                const statefulSession =
+                  error instanceof ModelCallError &&
+                  error.statefulSession === true;
+                const sessionInstanceId =
+                  statefulSession && error.sessionInstanceId
+                    ? error.sessionInstanceId
+                    : undefined;
+                push("error", {
+                  code,
+                  message,
+                  ...(statefulSession ? { stateful_session: true } : {}),
+                  ...(sessionInstanceId
+                    ? { session_instance_id: sessionInstanceId }
+                    : {}),
+                });
+              }
             }
           } finally {
             finish();

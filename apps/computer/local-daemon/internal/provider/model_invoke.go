@@ -168,6 +168,10 @@ type ModelInvokeRequest struct {
 	// StreamDeltas reports that the caller explicitly opted into incremental
 	// streaming deltas (for example interactive Voice Live turns).
 	StreamDeltas bool
+	// Warmup marks a speculative session warm-up call so resident Pi sessions
+	// may retain a verified idle process after recoverable empty or
+	// length-truncated warm-up output.
+	Warmup bool
 	// OnDelta, when non-nil, receives streamed reply text chunks as the
 	// underlying Runtime emits them.
 	OnDelta func(string)
@@ -1511,6 +1515,25 @@ func classifyNativeModelInvokeFailure(runtimeName string, err error, answer nati
 	if forwardSanitizedError {
 		if sanitized := truncateRunes(redact.Text(strings.TrimSpace(answer.Error)), 300); sanitized != "" {
 			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: sanitized}
+		}
+	}
+	switch answer.InternalReason {
+	case "length":
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: runtimeName + " background response truncated by token limit (stop_reason=length)"}
+	case "no_assistant":
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: runtimeName + " background turn settled without an assistant response (no_assistant)"}
+	case "unsettled":
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: runtimeName + " background process exited before settling the turn (unsettled)"}
+	case "aborted":
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: runtimeName + " background turn was aborted (aborted)"}
+	case "prompt_error":
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: runtimeName + " background prompt command failed (prompt_error)"}
+	case "":
+		switch answer.StopReason {
+		case "length":
+			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: runtimeName + " background response truncated by token limit (stop_reason=length)"}
+		case "aborted":
+			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: runtimeName + " background turn was aborted (aborted)"}
 		}
 	}
 	return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: runtimeName + " background call did not complete"}

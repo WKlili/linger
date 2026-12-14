@@ -1100,6 +1100,7 @@ export interface components {
     ModelCallKind:
       | "approval"
       | "voice_live"
+      | "voice_live_summary"
       | "voice_ask"
       | "meeting_notes"
       | "memory"
@@ -1738,6 +1739,11 @@ export interface components {
       timeout_ms?: number;
       /** @description True when pre-warming a resident Live session without expecting user-facing speech or tool calls. */
       warmup?: boolean;
+      /**
+       * @description Optional role of this Live LLM request. Background rolling summaries use summary so they schedule on the non-interactive compaction lane instead of preempting foreground turns or tasks.
+       * @enum {string}
+       */
+      purpose?: "turn" | "summary" | "warmup";
     };
     /**
      * @description Opaque, case-sensitive identifier. Clients must not infer type or time from it.

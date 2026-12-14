@@ -3963,6 +3963,7 @@ type ModelInvoke struct {
 	WakeLocalModel            *bool             `json:"wake_local_model,omitempty"`
 	StreamDeltas              *bool             `json:"stream_deltas,omitempty"`
 	ExpectedSessionInstanceID string            `json:"expected_session_instance_id,omitempty"`
+	Warmup                    *bool             `json:"warmup,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a ModelInvoke.

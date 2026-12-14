@@ -7,6 +7,7 @@
 const modelCallKinds = [
   "approval",
   "voice_live",
+  "voice_live_summary",
   "voice_ask",
   "meeting_notes",
   "memory",
@@ -129,6 +130,10 @@ export interface ModelCallPolicy {
   /** One Runtime attempt when the request names none. The Runtime counts it
    * from the attempt's start, so waiting for a place never counts. */
   readonly timeoutMs: number;
+  /** Whether a non-interactive call reports completion/failure to TeamHub's
+   * Another Me background-call health tracker. Defaults to true for
+   * non-interactive kinds. */
+  readonly reportBackgroundFailure?: boolean;
 }
 
 export const modelCallPolicies: Readonly<
@@ -145,6 +150,13 @@ export const modelCallPolicies: Readonly<
     interactive: true,
     attempts: 1,
     timeoutMs: 30_000,
+  },
+  voice_live_summary: {
+    priority: COMPACTION_PRIORITY,
+    interactive: false,
+    attempts: 1,
+    timeoutMs: 30_000,
+    reportBackgroundFailure: false,
   },
   voice_ask: {
     priority: RECORDING_PRIORITY,
@@ -200,4 +212,10 @@ export function isModelCallKind(value: unknown): value is ModelCallKind {
 /** Whether kind is a yieldable background model call. */
 export function isBackgroundModelCall(kind: string): boolean {
   return isModelCallKind(kind) && !modelCallPolicies[kind].interactive;
+}
+
+/** Whether a model call kind reports outcomes to Another Me background health tracking. */
+export function shouldReportBackgroundOutcome(kind: ModelCallKind): boolean {
+  const policy = modelCallPolicies[kind];
+  return !policy.interactive && policy.reportBackgroundFailure !== false;
 }

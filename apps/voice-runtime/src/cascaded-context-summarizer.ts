@@ -8,6 +8,8 @@ export interface CompactionMessage {
 }
 
 export interface CascadedContextCompactionConfig {
+  /** Reported context window of the serving model in tokens, used to scale compaction thresholds. */
+  readonly contextWindow?: number;
   /** High-watermark total session tokens before triggering async summarization. */
   readonly maxContextTokens?: number;
   /** Minimum conversation tokens above base prompt before compacting. */
@@ -68,11 +70,33 @@ export function resolveContextCompactionConfig(
   config?: CascadedContextCompactionConfig,
 ): ResolvedContextCompactionConfig {
   if (!config) return DEFAULT_CONTEXT_COMPACTION_CONFIG;
+  const contextWindow = config.contextWindow;
+  const hasContextWindow =
+    contextWindow !== undefined &&
+    Number.isFinite(contextWindow) &&
+    contextWindow > 0;
+  const scaledMaxContextTokens = hasContextWindow
+    ? Math.min(
+        64_000,
+        Math.max(
+          DEFAULT_CONTEXT_COMPACTION_CONFIG.maxContextTokens,
+          Math.floor(contextWindow * 0.5),
+        ),
+      )
+    : DEFAULT_CONTEXT_COMPACTION_CONFIG.maxContextTokens;
+  const scaledHardMaxHistoryTokens = hasContextWindow
+    ? Math.min(
+        96_000,
+        Math.max(
+          DEFAULT_CONTEXT_COMPACTION_CONFIG.hardMaxHistoryTokens,
+          Math.floor(contextWindow * 0.75),
+        ),
+      )
+    : DEFAULT_CONTEXT_COMPACTION_CONFIG.hardMaxHistoryTokens;
   return {
     maxContextTokens: Math.max(
       1_000,
-      config.maxContextTokens ??
-        DEFAULT_CONTEXT_COMPACTION_CONFIG.maxContextTokens,
+      config.maxContextTokens ?? scaledMaxContextTokens,
     ),
     minConversationTokensBeforeCompaction: Math.max(
       250,
@@ -96,8 +120,7 @@ export function resolveContextCompactionConfig(
     ),
     hardMaxHistoryTokens: Math.max(
       2_000,
-      config.hardMaxHistoryTokens ??
-        DEFAULT_CONTEXT_COMPACTION_CONFIG.hardMaxHistoryTokens,
+      config.hardMaxHistoryTokens ?? scaledHardMaxHistoryTokens,
     ),
   };
 }

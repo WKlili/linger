@@ -495,14 +495,22 @@ processTest(
               },
             }),
         ),
-      ).resolves.toEqual({ output: { answer: "memory" }, model: piModel });
+      ).resolves.toEqual({
+        output: { answer: "memory" },
+        model: piModel,
+        contextWindow: 128_000,
+      });
       await expect(
         model.chain(
           { kind: "wiki", key: "fixture-wiki", anotherMe, signal },
           (chain) =>
             chain.text({ step: "write", input: "Wiki fixture evidence" }),
         ),
-      ).resolves.toEqual({ output: "Wiki fixture reply.", model: piModel });
+      ).resolves.toEqual({
+        output: "Wiki fixture reply.",
+        model: piModel,
+        contextWindow: 128_000,
+      });
       expect(inputs).toHaveLength(2);
       expect(inputs[1]).toContain("Wiki fixture evidence");
       // Configured Another Me placements override Pi's default model and switch providers.
@@ -519,6 +527,7 @@ processTest(
       ).resolves.toEqual({
         output: "Wiki fixture reply.",
         model: "localmodels-byok/hosted",
+        contextWindow: 128_000,
       });
       expect(inputs).toHaveLength(3);
       expect(inputs[2]).toContain("Own key evidence");

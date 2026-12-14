@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,9 +16,10 @@ import (
 )
 
 const (
-	piSessionFixtureRecordEnv = "PI_MODEL_SESSION_FAKE_RECORD"
-	piSessionFixtureModeEnv   = "PI_MODEL_SESSION_FAKE_MODE"
-	piSessionFixtureWindowEnv = "PI_MODEL_SESSION_FAKE_WINDOW"
+	piSessionFixtureRecordEnv   = "PI_MODEL_SESSION_FAKE_RECORD"
+	piSessionFixtureModeEnv     = "PI_MODEL_SESSION_FAKE_MODE"
+	piSessionFixtureWindowEnv   = "PI_MODEL_SESSION_FAKE_WINDOW"
+	piSessionFixtureClampLowEnv = "PI_MODEL_SESSION_FAKE_CLAMP_LOW"
 )
 
 func piModelSessionFixture(args []string) int {
@@ -67,6 +69,8 @@ func piModelSessionFixture(args []string) int {
 	}
 	recordPath := os.Getenv(piSessionFixtureRecordEnv)
 	mode := os.Getenv(piSessionFixtureModeEnv)
+	clampLow := strings.TrimSpace(os.Getenv(piSessionFixtureClampLowEnv)) != ""
+	cliThinking := thinking
 
 	var writeMu sync.Mutex
 	enc := json.NewEncoder(os.Stdout)
@@ -93,10 +97,13 @@ func piModelSessionFixture(args []string) int {
 	}
 
 	var (
-		turnNum    int
-		abortMu    sync.Mutex
-		abortCh    chan struct{}
-		activeTurn bool
+		turnNum          int
+		newSessionCount  int
+		setThinkingCount int
+		messages         []string
+		abortMu          sync.Mutex
+		abortCh          chan struct{}
+		activeTurn       bool
 	)
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
@@ -112,6 +119,38 @@ func piModelSessionFixture(args []string) int {
 		}
 		switch cmd.Type {
 		case "get_state":
+			if mode == "warmup-post-reset-error" && newSessionCount > 0 {
+				emit(map[string]any{
+					"type":    "response",
+					"id":      cmd.ID,
+					"command": "get_state",
+					"success": false,
+					"error":   "post-reset state read failed",
+				})
+				continue
+			}
+			isStreaming := false
+			if (mode == "warmup-length-busy-state" && turnNum > 0) ||
+				(mode == "warmup-post-reset-busy" && newSessionCount > 0) {
+				isStreaming = true
+			}
+			stateProvider := providerName
+			if mode == "warmup-post-reset-unmanaged" && newSessionCount > 0 {
+				stateProvider = "openai"
+			}
+			modelPayload := map[string]any{
+				"provider":      stateProvider,
+				"id":            modelID,
+				"reasoning":     true,
+				"contextWindow": contextWindow,
+				"maxTokens":     4096,
+			}
+			if clampLow {
+				modelPayload["thinkingLevelMap"] = map[string]any{
+					"off":     nil,
+					"minimal": nil,
+				}
+			}
 			emit(map[string]any{
 				"type":    "response",
 				"id":      cmd.ID,
@@ -119,18 +158,44 @@ func piModelSessionFixture(args []string) int {
 				"success": true,
 				"data": map[string]any{
 					"sessionId":     "",
-					"isStreaming":   false,
+					"isStreaming":   isStreaming,
 					"thinkingLevel": thinking,
-					"model": map[string]any{
-						"provider":      providerName,
-						"id":            modelID,
-						"reasoning":     true,
-						"contextWindow": contextWindow,
-						"maxTokens":     4096,
-					},
+					"model":         modelPayload,
 				},
 			})
+		case "new_session":
+			newSessionCount++
+			if mode == "warmup-new-session-error" {
+				emit(map[string]any{
+					"type":    "response",
+					"id":      cmd.ID,
+					"command": "new_session",
+					"success": false,
+					"error":   "new_session failed",
+				})
+				continue
+			}
+			if mode == "warmup-new-session-cancelled" || mode == "warmup-empty-new-session-cancelled" {
+				emit(map[string]any{
+					"type":    "response",
+					"id":      cmd.ID,
+					"command": "new_session",
+					"success": true,
+					"data":    map[string]any{"cancelled": true},
+				})
+				continue
+			}
+			messages = nil
+			thinking = cliThinking
+			emit(map[string]any{
+				"type":    "response",
+				"id":      cmd.ID,
+				"command": "new_session",
+				"success": true,
+				"data":    map[string]any{"cancelled": false},
+			})
 		case "set_thinking_level":
+			setThinkingCount++
 			thinking = cmd.Level
 			emit(map[string]any{
 				"type":    "response",
@@ -160,14 +225,19 @@ func piModelSessionFixture(args []string) int {
 		case "prompt":
 			turnNum++
 			currentTurn := turnNum
+			priorMessages := len(messages)
+			messages = append(messages, cmd.Message)
 			record(map[string]any{
-				"pid":          os.Getpid(),
-				"turn":         currentTurn,
-				"systemPrompt": systemPrompt,
-				"model":        model,
-				"thinking":     thinking,
-				"hasExtension": extension != "",
-				"message":      cmd.Message,
+				"pid":              os.Getpid(),
+				"turn":             currentTurn,
+				"systemPrompt":     systemPrompt,
+				"model":            model,
+				"thinking":         thinking,
+				"hasExtension":     extension != "",
+				"message":          cmd.Message,
+				"priorMessages":    priorMessages,
+				"newSessionCount":  newSessionCount,
+				"setThinkingCount": setThinkingCount,
 			})
 			emit(map[string]any{
 				"type":    "response",
@@ -251,6 +321,121 @@ func piModelSessionFixture(args []string) int {
 						"stopReason": "stop",
 						"content":    []any{map[string]any{"type": "text", "text": ""}},
 						"usage":      map[string]any{"input": 40, "output": 5},
+					},
+				})
+				emit(map[string]any{"type": "agent_end"})
+				emit(map[string]any{"type": "agent_settled"})
+			case "warmup-length-then-normal",
+				"warmup-length-busy-state",
+				"warmup-new-session-cancelled",
+				"warmup-new-session-error",
+				"warmup-post-reset-busy",
+				"warmup-post-reset-unmanaged",
+				"warmup-post-reset-error":
+				if currentTurn == 1 {
+					emit(map[string]any{"type": "agent_start"})
+					emit(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+					emit(map[string]any{
+						"type": "message_end",
+						"message": map[string]any{
+							"role":       "assistant",
+							"provider":   providerName,
+							"model":      modelID,
+							"stopReason": "length",
+							"content":    []any{map[string]any{"type": "text", "text": ""}},
+							"usage":      map[string]any{"input": 100, "output": 4096},
+						},
+					})
+					emit(map[string]any{"type": "agent_end"})
+					emit(map[string]any{"type": "agent_settled"})
+					break
+				}
+				reply := fmt.Sprintf(`{"speech":"turn %d: %s","tool_calls":[]}`, currentTurn, cmd.Message)
+				emit(map[string]any{"type": "agent_start"})
+				emit(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+				emit(map[string]any{
+					"type": "message_end",
+					"message": map[string]any{
+						"role":       "assistant",
+						"provider":   providerName,
+						"model":      modelID,
+						"stopReason": "stop",
+						"content":    []any{map[string]any{"type": "text", "text": reply}},
+						"usage":      map[string]any{"input": 50, "cacheRead": 800, "output": 12},
+					},
+				})
+				emit(map[string]any{"type": "agent_end"})
+				emit(map[string]any{"type": "agent_settled"})
+			case "warmup-empty-then-normal", "warmup-empty-new-session-cancelled":
+				if currentTurn == 1 {
+					emit(map[string]any{"type": "agent_start"})
+					emit(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+					emit(map[string]any{
+						"type": "message_end",
+						"message": map[string]any{
+							"role":       "assistant",
+							"provider":   providerName,
+							"model":      modelID,
+							"stopReason": "stop",
+							"content":    []any{map[string]any{"type": "text", "text": ""}},
+							"usage":      map[string]any{"input": 40, "output": 5},
+						},
+					})
+					emit(map[string]any{"type": "agent_end"})
+					emit(map[string]any{"type": "agent_settled"})
+					break
+				}
+				reply := fmt.Sprintf(`{"speech":"turn %d: %s","tool_calls":[]}`, currentTurn, cmd.Message)
+				emit(map[string]any{"type": "agent_start"})
+				emit(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+				emit(map[string]any{
+					"type": "message_end",
+					"message": map[string]any{
+						"role":       "assistant",
+						"provider":   providerName,
+						"model":      modelID,
+						"stopReason": "stop",
+						"content":    []any{map[string]any{"type": "text", "text": reply}},
+						"usage":      map[string]any{"input": 50, "cacheRead": 800, "output": 12},
+					},
+				})
+				emit(map[string]any{"type": "agent_end"})
+				emit(map[string]any{"type": "agent_settled"})
+			case "warmup-no-assistant-then-normal":
+				if currentTurn == 1 {
+					emit(map[string]any{"type": "agent_start"})
+					emit(map[string]any{"type": "agent_end"})
+					emit(map[string]any{"type": "agent_settled"})
+					break
+				}
+				reply := fmt.Sprintf(`{"speech":"turn %d: %s","tool_calls":[]}`, currentTurn, cmd.Message)
+				emit(map[string]any{"type": "agent_start"})
+				emit(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+				emit(map[string]any{
+					"type": "message_end",
+					"message": map[string]any{
+						"role":       "assistant",
+						"provider":   providerName,
+						"model":      modelID,
+						"stopReason": "stop",
+						"content":    []any{map[string]any{"type": "text", "text": reply}},
+						"usage":      map[string]any{"input": 50, "cacheRead": 800, "output": 12},
+					},
+				})
+				emit(map[string]any{"type": "agent_end"})
+				emit(map[string]any{"type": "agent_settled"})
+			case "warmup-error-secret":
+				emit(map[string]any{"type": "agent_start"})
+				emit(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+				emit(map[string]any{
+					"type": "message_end",
+					"message": map[string]any{
+						"role":         "assistant",
+						"provider":     providerName,
+						"model":        modelID,
+						"stopReason":   "error",
+						"errorMessage": "upstream failed with Bearer topsecret-token-value\nsecond\tline",
+						"content":      []any{},
 					},
 				})
 				emit(map[string]any{"type": "agent_end"})
@@ -692,4 +877,302 @@ func TestPiModelSessionsReuseRotateAbortAndLimits(t *testing.T) {
 			t.Fatalf("turn 3 = (%+v, %v), want reused instance %q", ans3, err, ans2.SessionInstanceID)
 		}
 	})
+
+	t.Run("warmup_retains_verified_idle_session_across_recoverable_outcomes_and_reuses_pid", func(t *testing.T) {
+		for _, tc := range []struct {
+			name           string
+			mode           string
+			wantErr        bool
+			wantReasonKind string
+			wantStopReason string
+		}{
+			{
+				name:           "length_truncated",
+				mode:           "warmup-length-then-normal",
+				wantErr:        true,
+				wantReasonKind: "length",
+				wantStopReason: "length",
+			},
+			{
+				name:    "empty_reply",
+				mode:    "warmup-empty-then-normal",
+				wantErr: false,
+			},
+			{
+				name:           "no_assistant",
+				mode:           "warmup-no-assistant-then-normal",
+				wantErr:        true,
+				wantReasonKind: "no_assistant",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				recordPath := filepath.Join(t.TempDir(), "turns.jsonl")
+				sessions := &PiModelSessions{}
+				defer sessions.Close()
+				rt := PiModelRuntime{
+					Executable: exe,
+					Environment: map[string]string{
+						fixtureEnvKey:               "pi-model-session",
+						piSessionFixtureModeEnv:     tc.mode,
+						piSessionFixtureRecordEnv:   recordPath,
+						piSessionFixtureClampLowEnv: "1",
+					},
+					Dir:  t.TempDir(),
+					Root: filepath.Join(t.TempDir(), "pi-sessions"),
+				}
+
+				if piModelSessionSignature(rt, PiModelCall{Session: "s", Instructions: "Rules.", Warmup: true}) !=
+					piModelSessionSignature(rt, PiModelCall{Session: "s", Instructions: "Rules.", Warmup: false}) {
+					t.Fatal("Warmup must not change piModelSessionSignature")
+				}
+
+				ans1, err := sessions.Run(t.Context(), rt, PiModelCall{
+					Session:      "live:warm-" + tc.name,
+					Instructions: "Rules.",
+					Input:        "## Session Readiness",
+					Effort:       "none",
+					Warmup:       true,
+				})
+				if tc.wantErr {
+					var failErr *PiModelFailureError
+					if !errors.As(err, &failErr) {
+						t.Fatalf("warmup err = %v, want *PiModelFailureError", err)
+					}
+					if failErr.ReasonKind != tc.wantReasonKind || failErr.StopReason != tc.wantStopReason {
+						t.Fatalf("failErr = %+v, want ReasonKind=%q StopReason=%q", failErr, tc.wantReasonKind, tc.wantStopReason)
+					}
+				} else if err != nil {
+					t.Fatalf("warmup err = %v, want nil", err)
+				}
+				if !ans1.SessionRetained || ans1.SessionInstanceID == "" {
+					t.Fatalf("warmup answer = %+v, want SessionRetained=true and non-empty SessionInstanceID", ans1)
+				}
+
+				ans2, err := sessions.Run(t.Context(), rt, PiModelCall{
+					Session:                   "live:warm-" + tc.name,
+					ExpectedSessionInstanceID: ans1.SessionInstanceID,
+					Instructions:              "Rules.",
+					Input:                     "USER: Hello",
+					Effort:                    "none",
+					Warmup:                    false,
+				})
+				if err != nil || !ans2.SessionRetained || ans2.SessionInstanceID != ans1.SessionInstanceID || !strings.Contains(ans2.Text, "turn 2:") {
+					t.Fatalf("turn 1 after warmup = (%+v, %v), want reused session %q", ans2, err, ans1.SessionInstanceID)
+				}
+
+				raw, err := os.ReadFile(recordPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+				if len(lines) != 2 {
+					t.Fatalf("expected 2 turn records, got %d: %s", len(lines), raw)
+				}
+				var r1, r2 struct {
+					PID              int    `json:"pid"`
+					PriorMessages    int    `json:"priorMessages"`
+					NewSessionCount  int    `json:"newSessionCount"`
+					SetThinkingCount int    `json:"setThinkingCount"`
+					Thinking         string `json:"thinking"`
+				}
+				if json.Unmarshal([]byte(lines[0]), &r1) != nil || json.Unmarshal([]byte(lines[1]), &r2) != nil || r1.PID != r2.PID {
+					t.Fatalf("expected identical PID across warmup and turn 1: %s", raw)
+				}
+				if r2.NewSessionCount != 1 || r2.PriorMessages != 0 || r2.SetThinkingCount != 2 || r2.Thinking != "low" {
+					t.Fatalf("expected new_session wipe and re-clamped thinking before turn 1: r2=%+v raw=%s", r2, raw)
+				}
+			})
+		}
+
+		t.Run("non_empty_warmup_skips_new_session", func(t *testing.T) {
+			recordPath := filepath.Join(t.TempDir(), "turns.jsonl")
+			sessions := &PiModelSessions{}
+			defer sessions.Close()
+			rt := PiModelRuntime{
+				Executable: exe,
+				Environment: map[string]string{
+					fixtureEnvKey:             "pi-model-session",
+					piSessionFixtureRecordEnv: recordPath,
+				},
+				Dir:  t.TempDir(),
+				Root: filepath.Join(t.TempDir(), "pi-sessions"),
+			}
+			ans1, err := sessions.Run(t.Context(), rt, PiModelCall{
+				Session:      "live:warm-ok",
+				Instructions: "Rules.",
+				Input:        "## Session Readiness",
+				Warmup:       true,
+			})
+			if err != nil || !ans1.SessionRetained || ans1.SessionInstanceID == "" {
+				t.Fatalf("non-empty warmup = (%+v, %v)", ans1, err)
+			}
+			ans2, err := sessions.Run(t.Context(), rt, PiModelCall{
+				Session:                   "live:warm-ok",
+				ExpectedSessionInstanceID: ans1.SessionInstanceID,
+				Instructions:              "Rules.",
+				Input:                     "USER: Hello",
+				Warmup:                    false,
+			})
+			if err != nil || !ans2.SessionRetained || ans2.SessionInstanceID != ans1.SessionInstanceID {
+				t.Fatalf("turn 1 after non-empty warmup = (%+v, %v)", ans2, err)
+			}
+			raw, err := os.ReadFile(recordPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			var r2 struct {
+				PriorMessages   int `json:"priorMessages"`
+				NewSessionCount int `json:"newSessionCount"`
+			}
+			if len(lines) != 2 || json.Unmarshal([]byte(lines[1]), &r2) != nil {
+				t.Fatalf("unexpected records: %s", raw)
+			}
+			if r2.NewSessionCount != 0 || r2.PriorMessages != 1 {
+				t.Fatalf("non-empty warmup should not invoke new_session: r2=%+v", r2)
+			}
+		})
+	})
+
+	t.Run("warmup_retires_when_reset_fails", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			mode    string
+			wantErr bool
+		}{
+			{name: "new_session_cancelled", mode: "warmup-new-session-cancelled", wantErr: true},
+			{name: "empty_new_session_cancelled", mode: "warmup-empty-new-session-cancelled", wantErr: false},
+			{name: "new_session_error", mode: "warmup-new-session-error", wantErr: true},
+			{name: "post_reset_busy", mode: "warmup-post-reset-busy", wantErr: true},
+			{name: "post_reset_unmanaged", mode: "warmup-post-reset-unmanaged", wantErr: true},
+			{name: "post_reset_get_state_error", mode: "warmup-post-reset-error", wantErr: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sessions := &PiModelSessions{}
+				defer sessions.Close()
+				ans, err := sessions.Run(t.Context(), PiModelRuntime{
+					Executable: exe,
+					Environment: map[string]string{
+						fixtureEnvKey:           "pi-model-session",
+						piSessionFixtureModeEnv: tc.mode,
+					},
+					Dir:  t.TempDir(),
+					Root: filepath.Join(t.TempDir(), "pi-sessions"),
+				}, PiModelCall{
+					Session:      "live:warm-reset-fail-" + tc.name,
+					Instructions: "Rules.",
+					Input:        "probe",
+					Warmup:       true,
+				})
+				if tc.wantErr && err == nil {
+					t.Fatalf("expected error for mode %s, got nil", tc.mode)
+				}
+				if !tc.wantErr && err != nil {
+					t.Fatalf("unexpected error for mode %s: %v", tc.mode, err)
+				}
+				if ans.SessionRetained || ans.SessionInstanceID != "" {
+					t.Fatalf("mode %s should retire session, got %+v", tc.mode, ans)
+				}
+			})
+		}
+	})
+
+	t.Run("warmup_retires_when_busy_or_unrecoverable_and_redacts_failure_logs", func(t *testing.T) {
+		// Busy get_state retires even on length truncation.
+		busySessions := &PiModelSessions{}
+		defer busySessions.Close()
+		busyAns, busyErr := busySessions.Run(t.Context(), PiModelRuntime{
+			Executable: exe,
+			Environment: map[string]string{
+				fixtureEnvKey:           "pi-model-session",
+				piSessionFixtureModeEnv: "warmup-length-busy-state",
+			},
+			Dir:  t.TempDir(),
+			Root: filepath.Join(t.TempDir(), "pi-sessions"),
+		}, PiModelCall{
+			Session:      "live:warm-busy",
+			Instructions: "Rules.",
+			Input:        "probe",
+			Warmup:       true,
+		})
+		if busyErr == nil || busyAns.SessionRetained || busyAns.SessionInstanceID != "" {
+			t.Fatalf("busy warmup = (%+v, %v), want retired session", busyAns, busyErr)
+		}
+
+		// Non-warmup empty reply still retires.
+		nonWarmupSessions := &PiModelSessions{}
+		defer nonWarmupSessions.Close()
+		nonWarmupAns, nonWarmupErr := nonWarmupSessions.Run(t.Context(), PiModelRuntime{
+			Executable: exe,
+			Environment: map[string]string{
+				fixtureEnvKey:           "pi-model-session",
+				piSessionFixtureModeEnv: "warmup-empty-then-normal",
+			},
+			Dir:  t.TempDir(),
+			Root: filepath.Join(t.TempDir(), "pi-sessions"),
+		}, PiModelCall{
+			Session:      "live:non-warm-empty",
+			Instructions: "Rules.",
+			Input:        "hello",
+			Warmup:       false,
+		})
+		if nonWarmupErr != nil || nonWarmupAns.SessionRetained {
+			t.Fatalf("non-warmup empty = (%+v, %v), want retired session", nonWarmupAns, nonWarmupErr)
+		}
+
+		// stopReason=error retires even for warmup and logs redacted stop_reason/failure.
+		var logBuf strings.Builder
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		errSessions := &PiModelSessions{}
+		defer errSessions.Close()
+		errAns, errOut := errSessions.Run(t.Context(), PiModelRuntime{
+			Executable: exe,
+			Environment: map[string]string{
+				fixtureEnvKey:           "pi-model-session",
+				piSessionFixtureModeEnv: "warmup-error-secret",
+			},
+			Dir:    t.TempDir(),
+			Root:   filepath.Join(t.TempDir(), "pi-sessions"),
+			Logger: logger,
+		}, PiModelCall{
+			Session:      "live:warm-err",
+			Instructions: "Rules.",
+			Input:        "probe",
+			Warmup:       true,
+		})
+		if errOut == nil || errAns.SessionRetained {
+			t.Fatalf("error warmup = (%+v, %v), want error and retired session", errAns, errOut)
+		}
+		logged := logBuf.String()
+		if !strings.Contains(logged, `"stop_reason":"error"`) || !strings.Contains(logged, `[REDACTED]`) {
+			t.Fatalf("expected stop_reason and redacted failure in log: %s", logged)
+		}
+		if strings.Contains(logged, "topsecret-token-value") {
+			t.Fatalf("log leaked secret token: %s", logged)
+		}
+	})
+}
+
+func TestSanitizePiFailureSummaryRedactsBeforeTruncating(t *testing.T) {
+	prefix := strings.Repeat("a", 20)
+	raw := prefix + " Bearer sk-secret-boundary-token-1234567890\n\tnext"
+	got := sanitizePiFailureSummary(raw, 40)
+	if strings.Contains(got, "sk-secret") || strings.Contains(got, "\n") || strings.Contains(got, "\t") {
+		t.Fatalf("sanitizePiFailureSummary leaked secret or control char: %q", got)
+	}
+	if !strings.Contains(got, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] placeholder in %q", got)
+	}
+}
+
+func TestIsRecoverableWarmupOutcomeRequiresRecoverableReasonKind(t *testing.T) {
+	if isRecoverableWarmupOutcome(&PiModelFailureError{ReasonKind: "unsettled", StopReason: "length"}, "") {
+		t.Fatal("unsettled crash after stopReason=length must not be recoverable")
+	}
+	if !isRecoverableWarmupOutcome(&PiModelFailureError{ReasonKind: "length", StopReason: "length"}, "") {
+		t.Fatal("length ReasonKind should be recoverable")
+	}
+	if !isRecoverableWarmupOutcome(&PiModelFailureError{ReasonKind: "no_assistant"}, "") {
+		t.Fatal("no_assistant ReasonKind should be recoverable")
+	}
 }

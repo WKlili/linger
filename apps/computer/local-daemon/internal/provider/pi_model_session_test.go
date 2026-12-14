@@ -188,6 +188,71 @@ func TestModelInvokerPiResidentSession(t *testing.T) {
 			t.Fatal("background non-streaming Pi call with SessionKey unexpectedly entered resident PiSessions pool")
 		}
 	})
+
+	t.Run("warmup_length_failure_retains_stateful_session_for_turn_1_reuse", func(t *testing.T) {
+		recordPath := filepath.Join(t.TempDir(), "warm-turns.jsonl")
+		inv := makeInvoker(map[string]string{
+			"PI_MODEL_SESSION_FAKE_MODE":   "warmup-length-then-normal",
+			"PI_MODEL_SESSION_FAKE_RECORD": recordPath,
+		})
+		defer inv.Close()
+
+		warmRes := inv.Invoke(t.Context(), ModelInvokeRequest{
+			RuntimeType:     "pi",
+			Mode:            ModelInvokeStructured,
+			Model:           "localmodels-byok/model-a",
+			ReasoningEffort: "none",
+			Instructions:    "Short voice assistant.",
+			Input:           "## Session Readiness",
+			OutputSchema:    schema,
+			SessionKey:      "live:warm-reuse",
+			StreamDeltas:    true,
+			Warmup:          true,
+			Timeout:         15 * time.Second,
+		})
+		if warmRes.Outcome != ModelInvokeFailed ||
+			warmRes.Reason != "Pi background response truncated by token limit (stop_reason=length)" ||
+			!warmRes.StatefulSession ||
+			warmRes.SessionInstanceID == "" {
+			t.Fatalf("warmup result = %+v, want failed length with retained stateful session", warmRes)
+		}
+
+		turn1Res := inv.Invoke(t.Context(), ModelInvokeRequest{
+			RuntimeType:               "pi",
+			Mode:                      ModelInvokeStructured,
+			Model:                     "localmodels-byok/model-a",
+			ReasoningEffort:           "none",
+			Instructions:              "Short voice assistant.",
+			Input:                     "USER: Hi",
+			OutputSchema:              schema,
+			SessionKey:                "live:warm-reuse",
+			ExpectedSessionInstanceID: warmRes.SessionInstanceID,
+			StreamDeltas:              true,
+			Warmup:                    false,
+			Timeout:                   15 * time.Second,
+		})
+		if turn1Res.Outcome != ModelInvokeCompleted ||
+			!turn1Res.StatefulSession ||
+			turn1Res.SessionInstanceID != warmRes.SessionInstanceID ||
+			!strings.Contains(turn1Res.Text, "turn 2:") {
+			t.Fatalf("turn 1 result = %+v, want completed reusing %q", turn1Res, warmRes.SessionInstanceID)
+		}
+
+		raw, err := os.ReadFile(recordPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 turns, got %d: %s", len(lines), raw)
+		}
+		var t1, t2 struct {
+			PID int `json:"pid"`
+		}
+		if json.Unmarshal([]byte(lines[0]), &t1) != nil || json.Unmarshal([]byte(lines[1]), &t2) != nil || t1.PID != t2.PID {
+			t.Fatalf("expected identical PID across retained warmup and turn 1: %s", raw)
+		}
+	})
 }
 
 func TestModelInvokerPiResidentSessionRealCLI(t *testing.T) {

@@ -5533,4 +5533,119 @@ describe("CascadedLiveSession", () => {
       await session.close();
     }
   });
+
+  it("retains epoch 0 and reuses sessionInstanceId when warm-up fails with statefulSession: true, and keeps epoch 0 unseeded when warm-up is skipped", async () => {
+    const runScenario = async (mode: "retained_error" | "skipped") => {
+      const asr = createFakeAsr();
+      const vad = createScriptedVad([
+        ...Array<boolean>(6).fill(true),
+        ...Array<boolean>(12).fill(false),
+      ]);
+      const llmCalls: CascadedLlmTurnInput[] = [];
+      const warmupDone = createDeferred();
+
+      const session = await CascadedLiveSession.open({
+        voiceSessionId: `vs_warmup_${mode}`,
+        setup: {
+          instructions: "Be warm and brief.",
+          history: [],
+          tools: [
+            {
+              name: "ping",
+              description: "Ping",
+              parameters: { type: "object", properties: {} },
+            },
+          ],
+          tenantId: "tenant_1",
+          ownerActorId: "actor_1",
+        },
+        warmUpLlm: true,
+        asr: asr.provider,
+        vad,
+        eotDetector: { predict: async () => 0.9 },
+        llmStream: async function* (input) {
+          llmCalls.push(input);
+          if (input.warmup === true) {
+            if (mode === "retained_error") {
+              yield {
+                type: "error",
+                code: "failed",
+                message: "length truncated",
+                statefulSession: true,
+                sessionInstanceId: "inst_warm_retained",
+              };
+            } else {
+              yield {
+                type: "done",
+                model: "",
+                effort: "none",
+                statefulSession: false,
+                skipped: true,
+                contextWindow: 65_536,
+              };
+            }
+            warmupDone.resolve();
+            return;
+          }
+          yield { type: "delta", text: "Hello back." };
+          yield {
+            type: "done",
+            statefulSession: true,
+            sessionInstanceId:
+              mode === "retained_error" ? "inst_warm_retained" : "inst_turn_1",
+          };
+        },
+        tts: {
+          synthesize: async () => ({
+            pcm: syntheticSpeechPcm(0.1),
+            sampleRate: 24_000,
+          }),
+        },
+      });
+
+      try {
+        await warmupDone.promise;
+        await flushMicrotasks();
+
+        const iter = session.events()[Symbol.asyncIterator]();
+        const frame32ms = new Int16Array(768);
+        for (let i = 0; i < 6; i += 1) {
+          await session.appendAudio(frame32ms);
+        }
+        await asr.push({
+          kind: "final",
+          text: "Hi there.",
+          startOffsetMs: 0,
+          endOffsetMs: 192,
+        });
+        for (let i = 0; i < 12; i += 1) {
+          await session.appendAudio(frame32ms);
+        }
+        await collectUntil(iter, (ev) => ev.type === "response_finished");
+        return llmCalls;
+      } finally {
+        await session.close();
+      }
+    };
+
+    const retainedCalls = await runScenario("retained_error");
+    expect(retainedCalls).toHaveLength(2);
+    expect(retainedCalls[0]?.purpose).toBe("warmup");
+    expect(retainedCalls[0]?.sessionKey).toMatch(/:0$/);
+    // Epoch stays 0 (no resetSession) and Turn 1 passes expectedSessionInstanceId from retained warmup.
+    expect(retainedCalls[1]?.sessionKey).toBe(retainedCalls[0]?.sessionKey);
+    expect(retainedCalls[1]?.expectedSessionInstanceId).toBe(
+      "inst_warm_retained",
+    );
+    expect(retainedCalls[1]?.input).toContain("## Conversation");
+
+    const skippedCalls = await runScenario("skipped");
+    expect(skippedCalls).toHaveLength(2);
+    expect(skippedCalls[0]?.purpose).toBe("warmup");
+    expect(skippedCalls[0]?.sessionKey).toMatch(/:0$/);
+    // Epoch stays 0 (no resetSession), unseeded so Turn 1 omits expectedSessionInstanceId and seeds cleanly.
+    expect(skippedCalls[1]?.sessionKey).toBe(skippedCalls[0]?.sessionKey);
+    expect(skippedCalls[1]?.expectedSessionInstanceId).toBeUndefined();
+    expect(skippedCalls[1]?.input).toContain("## Conversation");
+  });
 });

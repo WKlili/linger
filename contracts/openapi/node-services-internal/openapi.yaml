@@ -2144,6 +2144,7 @@ components:
       enum:
         - approval
         - voice_live
+        - voice_live_summary
         - voice_ask
         - meeting_notes
         - memory
@@ -2154,6 +2155,7 @@ components:
       x-enum-varnames:
         - ModelCallKindApproval
         - ModelCallKindVoiceLive
+        - ModelCallKindVoiceLiveSummary
         - ModelCallKindVoiceAsk
         - ModelCallKindMeetingNotes
         - ModelCallKindMemory
@@ -3792,6 +3794,13 @@ components:
         warmup:
           type: boolean
           description: True when pre-warming a resident Live session without expecting user-facing speech or tool calls.
+        purpose:
+          type: string
+          enum:
+            - turn
+            - summary
+            - warmup
+          description: Optional role of this Live LLM request. Background rolling summaries use summary so they schedule on the non-interactive compaction lane instead of preempting foreground turns or tasks.
   responses:
     MemoryError:
       description: Memory internal request failed.

@@ -2391,6 +2391,198 @@ describe("Structured model invoke outcomes and interactive-isolated background b
     expect(invokeModel).toHaveBeenCalledTimes(5);
     expect(sessC.sessionInstanceId).toBe("inst-5");
   });
+
+  it("propagates model contextWindow, forwards warmup, and preserves statefulSession metadata on attempt-1 retained failures", async () => {
+    const piPlacement: ModelPlacement = {
+      ...alice,
+      runtimeType: "pi",
+      model: "localmodels-byok/qwen4",
+    };
+    const { modelCall, invokeModel } = setup({
+      placements: [piPlacement],
+      runtimeModels: () => [
+        {
+          id: "localmodels-byok/qwen4",
+          runtimeModel: "localmodels-byok/qwen4",
+          contextWindow: 131_072,
+          isDefault: true,
+        },
+      ],
+    });
+
+    invokeModel
+      .mockResolvedValueOnce({
+        outcome: "completed",
+        text: "summary text",
+        model: "localmodels-byok/qwen4",
+        duration_ms: 25,
+        stateful_session: true,
+        session_instance_id: "inst-cw-1",
+      })
+      .mockResolvedValueOnce({
+        outcome: "failed",
+        reason:
+          "Pi background response truncated by token limit (stop_reason=length)",
+        model: "localmodels-byok/qwen4",
+        duration_ms: 30,
+        stateful_session: true,
+        session_instance_id: "inst-warm-retained",
+      });
+
+    const okRes = await modelCall.text({
+      kind: "voice_live_summary",
+      key: "summary:1",
+      placement: piPlacement,
+      sessionKey: "voice-live-summary:s1:c1",
+      input: "Summarize turns.",
+    });
+    expect(okRes.contextWindow).toBe(131_072);
+    expect(okRes.statefulSession).toBe(true);
+    expect(okRes.sessionInstanceId).toBe("inst-cw-1");
+
+    await expect(
+      modelCall.text({
+        kind: "voice_live",
+        key: "warmup:1",
+        placement: piPlacement,
+        sessionKey: "voice-live:s1:c1:0",
+        warmup: true,
+        input: "## Session Readiness",
+      }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ModelCallError &&
+        error.kind === "failed" &&
+        error.statefulSession === true &&
+        error.sessionInstanceId === "inst-warm-retained",
+    );
+    expect(invokeModel.mock.calls[1]?.[1]?.warmup).toBe(true);
+  });
+
+  it("excludes voice_live_summary from Another Me background failure reporting while reporting memory and agent_memory, and aborts summary without onDelta", async () => {
+    const onBackgroundOutcome = vi.fn();
+    const { modelCall, invokeModel } = setup({
+      onBackgroundOutcome,
+    });
+
+    invokeModel
+      .mockResolvedValueOnce({
+        outcome: "failed",
+        reason: "summary failed",
+        duration_ms: 20,
+      })
+      .mockResolvedValueOnce({
+        outcome: "timed_out",
+        reason: "summary timed out",
+        duration_ms: 30_000,
+      })
+      .mockResolvedValueOnce({
+        outcome: "completed",
+        text: "summary ok",
+        duration_ms: 15,
+      })
+      .mockResolvedValueOnce({
+        outcome: "auth_required",
+        reason: "memory auth required",
+        duration_ms: 20,
+      })
+      .mockResolvedValueOnce({
+        outcome: "completed",
+        text: '{"ok":true}',
+        duration_ms: 20,
+      });
+
+    await expect(
+      modelCall.text({
+        kind: "voice_live_summary",
+        key: "summary:fail",
+        owner: alice,
+        sessionKey: "voice-live-summary:s1:c1:1",
+        input: "Summarize",
+      }),
+    ).rejects.toThrow(ModelCallError);
+    await expect(
+      modelCall.text({
+        kind: "voice_live_summary",
+        key: "summary:timeout",
+        owner: alice,
+        sessionKey: "voice-live-summary:s1:c1:2",
+        input: "Summarize",
+      }),
+    ).rejects.toThrow(ModelCallError);
+    await expect(
+      modelCall.text({
+        kind: "voice_live_summary",
+        key: "summary:ok",
+        owner: alice,
+        sessionKey: "voice-live-summary:s1:c1:3",
+        input: "Summarize",
+      }),
+    ).resolves.toMatchObject({ output: "summary ok" });
+
+    expect(onBackgroundOutcome).not.toHaveBeenCalled();
+
+    // memory and agent_memory still report outcomes to Another Me health tracking.
+    await expect(
+      modelCall.text({
+        kind: "memory",
+        key: "memory:fail",
+        owner: alice,
+        input: "Reflect",
+      }),
+    ).rejects.toThrow(ModelCallError);
+    await expect(
+      modelCall.call({
+        kind: "agent_memory",
+        key: "agent_memory:ok",
+        owner: alice,
+        input: "Reflect",
+        schemaName: "ok_schema",
+        outputSchema: { type: "object" },
+      }),
+    ).resolves.toMatchObject({ output: { ok: true } });
+
+    expect(onBackgroundOutcome).toHaveBeenCalledTimes(2);
+    expect(onBackgroundOutcome).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        kind: "memory",
+        failure: "runtime_auth_required",
+      }),
+    );
+    expect(onBackgroundOutcome).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ kind: "agent_memory" }),
+    );
+    expect(onBackgroundOutcome.mock.calls[1]?.[0]).not.toHaveProperty(
+      "failure",
+    );
+
+    // Caller abort cancels an in-flight non-streaming voice_live_summary call.
+    let summarySignal: AbortSignal | undefined;
+    invokeModel.mockImplementationOnce(
+      (_computerId, req) =>
+        new Promise((_resolve, reject) => {
+          summarySignal = req.signal;
+          req.signal.addEventListener("abort", () =>
+            reject(req.signal.reason ?? new Error("aborted")),
+          );
+        }),
+    );
+    const callerAbort = new AbortController();
+    const pending = modelCall.text({
+      kind: "voice_live_summary",
+      key: "summary:abort",
+      owner: alice,
+      sessionKey: "voice-live-summary:s1:c1:4",
+      input: "Summarize",
+      signal: callerAbort.signal,
+    });
+    await vi.waitFor(() => expect(summarySignal).toBeDefined());
+    callerAbort.abort(new Error("user started speaking"));
+    await expect(pending).rejects.toThrow("user started speaking");
+    expect(summarySignal?.aborted).toBe(true);
+  });
 });
 
 describe("Model call usage accounting", () => {

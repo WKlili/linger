@@ -13,6 +13,8 @@ export interface ModelCallAnswer {
   readonly statefulSession?: boolean;
   /** Opaque identifier of the live retained resident session instance. */
   readonly sessionInstanceId?: string;
+  /** Context length in tokens of the resolved serving model when known. */
+  readonly contextWindow?: number;
 }
 
 /**

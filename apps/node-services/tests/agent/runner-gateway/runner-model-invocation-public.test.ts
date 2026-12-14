@@ -18,6 +18,10 @@ import type {
 } from "../../../src/agent/runner-gateway/runner-gateway.js";
 import { RunnerModelInvokeUnavailableError } from "../../../src/agent/runner-gateway/runner-gateway.js";
 import {
+  CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+  ModelQueueSkippedError,
+} from "../../../src/agent/runner-gateway/model-queue.js";
+import {
   modelSignal,
   RunnerModelInvokeYieldedError,
 } from "../../../src/agent/runner-gateway/runner-model-invocation.js";
@@ -2140,6 +2144,7 @@ describe("RunnerGateway model invocation", () => {
       defaultAgentPlacement({
         runtime: { type: "pi", model: localModel },
       }),
+      { heartbeatTimeoutMs: 60_000, now: () => Date.now() },
     );
     try {
       const sentCompactions = () =>
@@ -2227,15 +2232,25 @@ describe("RunnerGateway model invocation", () => {
       // Still held while localRun holds the 1 local slot.
       expect(sentCompactions()).toHaveLength(1);
 
-      // Finishing localRun frees the local lane and admits the pi-default compaction.
-      await connection.receive(
-        event(start, 2, {
-          type: "operation.completed",
-          result: { type: "run", final_response: "done", session: {} },
-        }),
-      );
-      await localRun.result;
-      await vi.waitFor(() => expect(sentCompactions()).toHaveLength(2));
+      // Finishing localRun leaves the single-slot local lane warm for the
+      // foreground quiet window before admitting the pi-default compaction.
+      vi.useFakeTimers();
+      try {
+        await connection.receive(
+          event(start, 2, {
+            type: "operation.completed",
+            result: { type: "run", final_response: "done", session: {} },
+          }),
+        );
+        await localRun.result;
+        expect(sentCompactions()).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(
+          CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+        );
+        expect(sentCompactions()).toHaveLength(2);
+      } finally {
+        vi.useRealTimers();
+      }
       const localCompactCmd = sentCompactions()[1]!;
       expect(localCompactCmd).toMatchObject({
         type: "execute",
@@ -2522,6 +2537,185 @@ describe("RunnerGateway model invocation", () => {
     } finally {
       first.disconnect();
       second?.disconnect();
+    }
+  });
+
+  it("gates warmup on execute:model_invoke behind 0.80.0 and skips single-slot warmup when busy without yielding active work", async () => {
+    for (const daemonVersion of ["0.79.0", "0.80.0", "dev"] as const) {
+      const current = await connect({
+        ...invokingHello(),
+        daemon_version: daemonVersion,
+      });
+      try {
+        // When idle on a 1-slot endpoint, warmup runs and sends `warmup: true` only to >= 0.80.0 / dev.
+        const idleWarmup = current.gateway.invokeModel(
+          "runner-local",
+          request({
+            input: "warmup probe",
+            warmup: true,
+            queue: queued("voice_live"),
+          }),
+        );
+        await vi.waitFor(() =>
+          expect(sentInvocations(current.peer)).toHaveLength(1),
+        );
+        const cmd = sentInvocations(current.peer)[0]!;
+        if (daemonVersion === "0.79.0") {
+          expect(cmd).not.toHaveProperty("warmup");
+        } else {
+          expect(cmd.warmup).toBe(true);
+        }
+        await invoked(current.connection, cmd);
+        await expect(idleWarmup).resolves.toMatchObject({
+          outcome: "completed",
+        });
+
+        // When a background call already holds the sole slot, warmup skips immediately without sending cancel.
+        const background = current.gateway.invokeModel(
+          "runner-local",
+          request({
+            input: "background work",
+            queue: queued("memory"),
+          }),
+        );
+        await vi.waitFor(() =>
+          expect(sentInvocations(current.peer)).toHaveLength(2),
+        );
+        await expect(
+          current.gateway.invokeModel(
+            "runner-local",
+            request({
+              input: "busy warmup",
+              warmup: true,
+              queue: queued("voice_live"),
+            }),
+          ),
+        ).rejects.toBeInstanceOf(ModelQueueSkippedError);
+        expect(sentCancels(current.peer)).toHaveLength(0);
+        await invoked(current.connection, sentInvocations(current.peer)[1]!);
+        await expect(background).resolves.toMatchObject({
+          outcome: "completed",
+        });
+      } finally {
+        current.connection.disconnect();
+      }
+    }
+  });
+
+  it("cancels an abandoned voice_live_summary invocation on the Computer when its caller aborts", async () => {
+    const current = await connect();
+    try {
+      const abort = new AbortController();
+      const summary = current.gateway.invokeModel(
+        "runner-local",
+        request({
+          input: "summarize older turns",
+          queue: queued("voice_live_summary"),
+          signal: abort.signal,
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(sentInvocations(current.peer)).toHaveLength(1),
+      );
+      const cmd = sentInvocations(current.peer)[0]!;
+      abort.abort(new Error("user spoke"));
+      await expect(summary).rejects.toThrow("user spoke");
+      await vi.waitFor(() => expect(sentCancels(current.peer)).toHaveLength(1));
+      expect(sentCancels(current.peer)[0]).toMatchObject({
+        invoke_id: cmd.invoke_id,
+      });
+      await invoked(current.connection, cmd, "canceled");
+    } finally {
+      current.connection.disconnect();
+    }
+  });
+
+  it("wires warmGroup so same-agent voice_live_summary shares a single-slot voice_live warm hold while other agents wait", async () => {
+    const byokModel = "localmodels-byok/grok";
+    const piDiagnostics = runtimeDiagnostics({
+      ready: ["pi"],
+      link: "api",
+    }).map((diag) =>
+      diag.type === "pi"
+        ? {
+            ...diag,
+            models: [
+              {
+                id: byokModel,
+                label: "Grok",
+                allowed_reasoning_effort: [],
+                is_default: true,
+                link: "api" as const,
+              },
+            ],
+          }
+        : diag,
+    ) as RunnerHello["runtime_diagnostics"];
+    const current = await connect(
+      {
+        ...invokingHello(),
+        runtimes: ["pi"],
+        runtime_diagnostics: piDiagnostics,
+      },
+      defaultAgentPlacement({ runtime: { type: "pi", model: byokModel } }),
+    );
+    try {
+      const liveTurn = current.gateway.invokeModel(
+        "runner-local",
+        request({
+          agentId: "agent-alpha",
+          runtimeType: "pi",
+          model: byokModel,
+          sessionKey: "voice-live:s1:c1:0",
+          input: "hello",
+          queue: queued("voice_live"),
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(sentInvocations(current.peer)).toHaveLength(1),
+      );
+      await invoked(current.connection, sentInvocations(current.peer)[0]!);
+      await expect(liveTurn).resolves.toMatchObject({ outcome: "completed" });
+
+      // Another agent's summary is held by agent-alpha's 20s single-slot quiet window.
+      const otherAgentAbort = new AbortController();
+      const otherSummary = current.gateway.invokeModel(
+        "runner-local",
+        request({
+          agentId: "agent-beta",
+          runtimeType: "pi",
+          model: byokModel,
+          sessionKey: "voice-live-summary:s2:c2:1",
+          input: "summarize other agent",
+          queue: queued("voice_live_summary"),
+          signal: otherAgentAbort.signal,
+        }),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(sentInvocations(current.peer)).toHaveLength(1);
+
+      // Same agent's summary runs immediately on agent-alpha's idle warm hold.
+      const ownSummary = current.gateway.invokeModel(
+        "runner-local",
+        request({
+          agentId: "agent-alpha",
+          runtimeType: "pi",
+          model: byokModel,
+          sessionKey: "voice-live-summary:s1:c1:1",
+          input: "summarize alpha",
+          queue: queued("voice_live_summary"),
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(sentInvocations(current.peer)).toHaveLength(2),
+      );
+      await invoked(current.connection, sentInvocations(current.peer)[1]!);
+      await expect(ownSummary).resolves.toMatchObject({ outcome: "completed" });
+
+      otherAgentAbort.abort(new Error("cleanup"));
+      await expect(otherSummary).rejects.toThrow("cleanup");
+    } finally {
+      current.connection.disconnect();
     }
   });
 });

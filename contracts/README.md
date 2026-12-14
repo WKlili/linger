@@ -179,6 +179,11 @@ Progress and outcomes travel back only as snapshots:
    `execute` `model_invoke` accepts `reasoning_effort: "none"` on Computer
    0.72.0 and later (`FIRST_MODEL_INVOKE_NONE_EFFORT_COMPUTER_VERSION`); Agent
    Service downgrades `"none"` to `"low"` for older Computers.
+   `execute` `model_invoke` carries optional `warmup: true` only to Computer
+   0.80.0 and later (`FIRST_MODEL_INVOKE_WARMUP_COMPUTER_VERSION`) so the
+   Daemon may retain a verified idle resident process after recoverable empty
+   or length-truncated warm-up output without breaking older Daemons that
+   reject unknown envelope fields.
 2. Agent Service records it through TeamHub `recordAgentRuntimeLocalModels`
    (`POST /v0/agent-runtime/local-computers/local-models`). TeamHub keeps the
    latest snapshot per Computer, so an offline Computer shows what it last

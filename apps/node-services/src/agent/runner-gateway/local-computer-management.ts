@@ -188,6 +188,12 @@ export const FIRST_MODEL_INVOKE_DELTA_COMPUTER_VERSION = "0.78.0";
 // welcomed with `antigravity_model_source`).
 export const FIRST_RUNTIME_SETUP_COMPUTER_VERSION = "0.79.0";
 
+// The first release that decodes `warmup` on `execute:model_invoke` so
+// speculative session warm-up calls may retain a verified idle resident
+// process after recoverable empty or length-truncated output. An older
+// Computer rejects unknown envelope fields and closes the connection.
+export const FIRST_MODEL_INVOKE_WARMUP_COMPUTER_VERSION = "0.80.0";
+
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Source builds report `dev` and follow the current wire contract. */

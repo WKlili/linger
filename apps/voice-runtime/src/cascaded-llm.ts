@@ -25,6 +25,7 @@ export interface CascadedLlmTurnInput {
   readonly tools: readonly LiveTool[];
   readonly timeoutMs?: number;
   readonly warmup?: boolean;
+  readonly purpose?: "turn" | "summary" | "warmup";
   readonly signal: AbortSignal;
 }
 
@@ -38,8 +39,16 @@ export type CascadedLlmStreamEvent =
       readonly latencyMs?: number;
       readonly statefulSession?: boolean;
       readonly sessionInstanceId?: string;
+      readonly contextWindow?: number;
+      readonly skipped?: boolean;
     }
-  | { readonly type: "error"; readonly code: string; readonly message: string };
+  | {
+      readonly type: "error";
+      readonly code: string;
+      readonly message: string;
+      readonly statefulSession?: boolean;
+      readonly sessionInstanceId?: string;
+    };
 
 export type CascadedLlmStreamFn = (
   input: CascadedLlmTurnInput,
@@ -99,6 +108,7 @@ export function createNodeServicesLiveLlmStreamer(
             ? { timeout_ms: input.timeoutMs }
             : {}),
           ...(input.warmup !== undefined ? { warmup: input.warmup } : {}),
+          ...(input.purpose !== undefined ? { purpose: input.purpose } : {}),
         } satisfies VoiceLiveLlmStreamRequestBody),
       },
     );
@@ -274,6 +284,14 @@ function parseSseBlock(block: string): CascadedLlmStreamEvent | undefined {
         ...(typeof payload.session_instance_id === "string"
           ? { sessionInstanceId: payload.session_instance_id }
           : {}),
+        ...(typeof payload.context_window === "number" &&
+        Number.isSafeInteger(payload.context_window) &&
+        payload.context_window > 0
+          ? { contextWindow: payload.context_window }
+          : {}),
+        ...(typeof payload.skipped === "boolean"
+          ? { skipped: payload.skipped }
+          : {}),
       };
     case "error":
       return {
@@ -284,6 +302,13 @@ function parseSseBlock(block: string): CascadedLlmStreamEvent | undefined {
           typeof payload.message === "string"
             ? payload.message
             : "Live LLM turn failed",
+        ...(typeof payload.stateful_session === "boolean"
+          ? { statefulSession: payload.stateful_session }
+          : {}),
+        ...(typeof payload.session_instance_id === "string" &&
+        payload.session_instance_id.length > 0
+          ? { sessionInstanceId: payload.session_instance_id }
+          : {}),
       };
     default:
       return undefined;

@@ -415,6 +415,21 @@ take precedence.
   `expected_session_instance_id` fails fast before sending with
   `session_mismatch: true` (so callers re-seed with full history rather than
   running a delta-only turn context-free).
+- Sending `warmup: true` on `execute` `model_invoke` requires Computer 0.80.0
+  or later (`FIRST_MODEL_INVOKE_WARMUP_COMPUTER_VERSION`), because older
+  Computers reject unknown envelope fields and close the connection. On
+  `POST /internal/v1/voice/live-llm/stream`, callers may specify `purpose`
+  (`turn`, `summary`, or `warmup`): `summary` is restricted to text-only
+  stateless-per-compaction calls (rejecting non-empty `tools` or
+  `expected_session_instance_id` with HTTP 400), routes to the non-interactive
+  compaction-priority `voice_live_summary` model-call kind without pre-output
+  retries, delta streaming, or Another Me background-failure banner reporting,
+  `warmup` skips busy single-slot endpoints via
+  `skipWhenSingleSlotBusy` (emitting a clean SSE `done` event with
+  `skipped: true` rather than preempting active work or returning an error),
+  SSE `done` carries optional `context_window` from the resolved model catalog,
+  and SSE `error` forwards retained `stateful_session` / `session_instance_id`
+  when a first-attempt Daemon failure kept the resident session alive.
 - `execute` `download_source` goes only to Computer 0.75.0 or later
   (`FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION`). An older Computer closes the
   connection on a kind it cannot decode, so Agent Service refuses the command

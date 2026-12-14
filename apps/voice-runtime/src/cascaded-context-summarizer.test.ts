@@ -4,8 +4,10 @@ import {
   compactToolResultForHistory,
   CONVERSATION_SUMMARY_PREFIX,
   countUnsummarizedMessages,
+  DEFAULT_CONTEXT_COMPACTION_CONFIG,
   estimateTextTokens,
   formatConversationSummaryMessage,
+  resolveContextCompactionConfig,
   selectCompactionSplitIndex,
   trimHistoryToHardTokenCeiling,
   type CompactionMessage,
@@ -124,6 +126,44 @@ describe("cascaded-context-summarizer helpers", () => {
     expect(text).toContain("ASSISTANT: done");
     expect(text.length).toBeLessThan(4_300);
   });
+
+  it("scales compaction thresholds dynamically from contextWindow while honoring explicit overrides", () => {
+    expect(resolveContextCompactionConfig()).toEqual(
+      DEFAULT_CONTEXT_COMPACTION_CONFIG,
+    );
+    expect(resolveContextCompactionConfig({ contextWindow: 0 })).toMatchObject({
+      maxContextTokens: 12_000,
+      hardMaxHistoryTokens: 24_000,
+    });
+    expect(
+      resolveContextCompactionConfig({ contextWindow: 16_384 }),
+    ).toMatchObject({
+      maxContextTokens: 12_000,
+      hardMaxHistoryTokens: 24_000,
+    });
+    expect(
+      resolveContextCompactionConfig({ contextWindow: 65_536 }),
+    ).toMatchObject({
+      maxContextTokens: 32_768,
+      hardMaxHistoryTokens: 49_152,
+    });
+    expect(
+      resolveContextCompactionConfig({ contextWindow: 256_000 }),
+    ).toMatchObject({
+      maxContextTokens: 64_000,
+      hardMaxHistoryTokens: 96_000,
+    });
+    expect(
+      resolveContextCompactionConfig({
+        contextWindow: 128_000,
+        maxContextTokens: 18_000,
+        hardMaxHistoryTokens: 36_000,
+      }),
+    ).toMatchObject({
+      maxContextTokens: 18_000,
+      hardMaxHistoryTokens: 36_000,
+    });
+  });
 });
 
 describe("CascadedLlmController async watermark compaction", () => {
@@ -163,7 +203,10 @@ describe("CascadedLlmController async watermark compaction", () => {
         if (input.turnKey.includes(":summary:")) {
           summaryCallCount += 1;
           expect(input.tools).toEqual([]);
-          expect(input.sessionKey).toBeUndefined();
+          expect(input.purpose).toBe("summary");
+          expect(input.sessionKey).toBe(
+            "voice-live-summary:vs_compact_1:conn_1:1",
+          );
           await summaryGate.promise;
           yield {
             type: "delta",
@@ -1111,5 +1154,168 @@ describe("CascadedLlmController async watermark compaction", () => {
     await runTurn("Follow-up 2", "t2");
     expect(controller.isSeeded).toBe(true);
     expect(calls.every((call) => call.sessionKey?.endsWith(":0"))).toBe(true);
+  });
+
+  it("raises compaction token thresholds dynamically after observing contextWindow on done", async () => {
+    let summaryCallCount = 0;
+    const controller = new CascadedLlmController({
+      sessionId: "vs_dynamic_cw",
+      connectionId: "conn_1",
+      instructions: "Base prompt.",
+      warmUpLlm: false,
+      setup: {
+        instructions: "Base prompt.",
+        tenantId: "tenant_1",
+        ownerActorId: "actor_1",
+        history: [
+          { role: "user", text: "context block ".repeat(2_000) },
+          { role: "assistant", text: "answer block ".repeat(2_000) },
+          { role: "user", text: "recent 1" },
+          { role: "assistant", text: "recent 2" },
+          { role: "user", text: "recent 3" },
+          { role: "assistant", text: "recent 4" },
+          { role: "user", text: "recent 5" },
+        ],
+        tools: [],
+      },
+      llmStream: async function* (input) {
+        if (input.turnKey.includes(":summary:")) {
+          summaryCallCount += 1;
+          yield { type: "delta", text: "Summary." };
+          yield { type: "done", statefulSession: false };
+          return;
+        }
+        yield { type: "delta", text: "Ok." };
+        yield {
+          type: "done",
+          statefulSession: true,
+          sessionInstanceId: "inst_cw_1",
+          contextWindow: 131_072,
+        };
+      },
+    });
+
+    // ~15k estimated tokens exceeds default 12k, but observing contextWindow=131_072
+    // raises maxContextTokens to 64k before #maybeStartAsyncCompaction runs.
+    expect(controller.estimatedContextTokens).toBeGreaterThan(12_000);
+    controller.pushHistory({ role: "user", text: "Check status" });
+    const abort = new AbortController();
+    const prep = await controller.prepareTurnStream({
+      buildInput: () =>
+        controller.formatTurnInput({ deltaLines: ["USER: Check status"] }),
+      turnId: "t1",
+      signal: abort.signal,
+      isStillCurrent: () => true,
+      onLlmStarted: () => undefined,
+    });
+    await controller.consumeTurnStream({
+      prepared: prep!,
+      turnId: "t1",
+      buildInput: () =>
+        controller.formatTurnInput({ deltaLines: ["USER: Check status"] }),
+      allowTools: false,
+      afterTool: false,
+      signal: abort.signal,
+      isActive: () => true,
+      canStartCompaction: () => true,
+      onFirstToken: () => undefined,
+      onSpeechDelta: () => undefined,
+      onToolCalls: () => undefined,
+      onProviderError: () => undefined,
+      onLlmCompleted: () => undefined,
+      onFlushSpeech: () => undefined,
+      onFinally: () => undefined,
+    });
+    await flushMicrotasks();
+
+    expect(summaryCallCount).toBe(0);
+    expect(controller.isSeeded).toBe(true);
+  });
+
+  it("assigns a distinct per-compaction sessionKey sequence across successive compactions", async () => {
+    const summarySessionKeys: string[] = [];
+    const controller = new CascadedLlmController({
+      sessionId: "vs_multi_compact",
+      connectionId: "conn_7",
+      instructions: "Base prompt.",
+      warmUpLlm: false,
+      setup: {
+        instructions: "Base prompt.",
+        tenantId: "tenant_1",
+        ownerActorId: "actor_1",
+        history: [],
+        tools: [],
+      },
+      contextCompaction: {
+        maxContextTokens: 1_000,
+        minConversationTokensBeforeCompaction: 250,
+        maxUnsummarizedMessages: 4,
+        minRecentMessagesToKeep: 2,
+      },
+      llmStream: async function* (input) {
+        if (input.purpose === "summary") {
+          summarySessionKeys.push(input.sessionKey ?? "");
+          yield {
+            type: "delta",
+            text: `Summary #${summarySessionKeys.length}.`,
+          };
+          yield { type: "done", statefulSession: false };
+          return;
+        }
+        yield { type: "delta", text: "Ok." };
+        yield { type: "done", statefulSession: true, sessionInstanceId: "i1" };
+      },
+    });
+
+    async function runTurn(userText: string, turnId: string) {
+      controller.pushHistory({ role: "user", text: userText });
+      const abort = new AbortController();
+      const prep = await controller.prepareTurnStream({
+        buildInput: () =>
+          controller.formatTurnInput({ deltaLines: [`USER: ${userText}`] }),
+        turnId,
+        signal: abort.signal,
+        isStillCurrent: () => true,
+        onLlmStarted: () => undefined,
+      });
+      await controller.consumeTurnStream({
+        prepared: prep!,
+        turnId,
+        buildInput: () =>
+          controller.formatTurnInput({ deltaLines: [`USER: ${userText}`] }),
+        allowTools: false,
+        afterTool: false,
+        signal: abort.signal,
+        isActive: () => true,
+        canStartCompaction: () => true,
+        onFirstToken: () => undefined,
+        onSpeechDelta: () => undefined,
+        onToolCalls: () => undefined,
+        onProviderError: () => undefined,
+        onLlmCompleted: () => undefined,
+        onFlushSpeech: () => undefined,
+        onFinally: () => undefined,
+      });
+      controller.pushHistory({ role: "assistant", text: "Ok." });
+      await flushMicrotasks();
+    }
+
+    // Trigger compaction #1 (after 3 turns => 6 messages > 4 watermark and > 250 tokens).
+    const longTopic = "project timeline milestone details ".repeat(20);
+    for (let i = 1; i <= 3; i += 1) {
+      await runTurn(`Turn ${i}: ${longTopic}`, `t${i}`);
+    }
+    expect(summarySessionKeys).toEqual([
+      "voice-live-summary:vs_multi_compact:conn_7:1",
+    ]);
+
+    // Advance past 3-turn compaction cooldown and trigger compaction #2.
+    for (let i = 4; i <= 7; i += 1) {
+      await runTurn(`Turn ${i}: ${longTopic}`, `t${i}`);
+    }
+    expect(summarySessionKeys).toEqual([
+      "voice-live-summary:vs_multi_compact:conn_7:1",
+      "voice-live-summary:vs_multi_compact:conn_7:2",
+    ]);
   });
 });

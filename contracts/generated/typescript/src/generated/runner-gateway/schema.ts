@@ -7907,6 +7907,11 @@ export const runnerGatewayEnvelopeSchema = {
           minLength: 1,
           maxLength: 128,
         },
+        warmup: {
+          description:
+            "True for speculative session warm-up calls so the Daemon may retain a verified idle resident process after recoverable empty or length-truncated warm-up output. Sent only to Computer 0.80.0 and later.",
+          type: "boolean",
+        },
       },
     },
     ModelInvokeFile: {
@@ -8032,7 +8037,7 @@ export const runnerGatewayEnvelopeSchema = {
         },
         stateful_session: {
           description:
-            "True when the Runtime executed this call inside a resident stateful session for the requested session_key and retained that session for follow-up turns. Sent only after a runner.welcome whose service_features names model_invoke_delta.",
+            "True when the Runtime executed this call inside a resident stateful session for the requested session_key and retained that session for follow-up turns (including verified idle retention after a recoverable warm-up failure when warmup=true). Sent only after a runner.welcome whose service_features names model_invoke_delta.",
           type: "boolean",
         },
         session_instance_id: {

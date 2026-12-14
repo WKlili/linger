@@ -346,6 +346,7 @@ func (t *piTurn) noteFailure(message string) {
 	t.aborted = false
 	t.compactionAbortRequested = false
 	t.lengthTruncated = false
+	t.stopReason = ""
 	t.failureCode = failureCode
 	t.diagnostics = diagnostics
 	t.mu.Unlock()
@@ -465,6 +466,7 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 	}
 	t.textID = ""
 	t.sawAssistant = true
+	t.stopReason = strings.TrimSpace(message.StopReason)
 	t.output = piMessageText(message.Content)
 	if !t.oneShot {
 		t.output = piFilterMarkup(t.output)

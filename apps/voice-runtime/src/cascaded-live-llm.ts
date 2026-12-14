@@ -190,7 +190,11 @@ export class CascadedLlmController {
   readonly #resolveLocalTimeRule: (() => string) | undefined;
   readonly #warmUpLlm: boolean;
   readonly #llmWarmupJoinTimeoutMs: number;
-  readonly #compactionConfig: ResolvedContextCompactionConfig;
+  readonly #explicitCompactionConfig:
+    | CascadedContextCompactionConfig
+    | undefined;
+  #observedContextWindow: number | undefined;
+  #compactionConfig: ResolvedContextCompactionConfig;
   readonly #basePromptTokens: number;
 
   readonly #history: ConversationMessage[];
@@ -224,6 +228,7 @@ export class CascadedLlmController {
     this.#warmUpLlm = options.warmUpLlm;
     this.#llmWarmupJoinTimeoutMs =
       options.llmWarmupJoinTimeoutMs ?? DEFAULT_LLM_WARMUP_JOIN_TIMEOUT_MS;
+    this.#explicitCompactionConfig = options.contextCompaction;
     this.#compactionConfig = resolveContextCompactionConfig(
       options.contextCompaction,
     );
@@ -378,6 +383,22 @@ export class CascadedLlmController {
     }
   }
 
+  #applyObservedContextWindow(contextWindow: number | undefined): void {
+    if (
+      contextWindow === undefined ||
+      !Number.isSafeInteger(contextWindow) ||
+      contextWindow <= 0 ||
+      contextWindow === this.#observedContextWindow
+    ) {
+      return;
+    }
+    this.#observedContextWindow = contextWindow;
+    this.#compactionConfig = resolveContextCompactionConfig({
+      contextWindow,
+      ...this.#explicitCompactionConfig,
+    });
+  }
+
   startWarmup(isClosed: () => boolean): void {
     if (!this.#warmUpLlm || isClosed() || this.#warmup) return;
     const warmupEpoch = this.#sessionEpoch;
@@ -401,6 +422,7 @@ export class CascadedLlmController {
     };
     const promise = (async () => {
       let failed = false;
+      let skipped = false;
       let sawToolCalls = false;
       let statefulSession = false;
       let explicitUnstateful = false;
@@ -416,6 +438,7 @@ export class CascadedLlmController {
           input,
           tools: this.#setup.tools,
           warmup: true,
+          purpose: "warmup",
           ...(this.#llmWarmupJoinTimeoutMs >= 1_000
             ? {
                 timeoutMs: Math.min(60_000, this.#llmWarmupJoinTimeoutMs),
@@ -426,9 +449,15 @@ export class CascadedLlmController {
           if (abort.signal.aborted || isClosed()) return;
           if (ev.type === "error") {
             failed = true;
+            if (ev.statefulSession === true) {
+              statefulSession = true;
+              sessionInstanceId = ev.sessionInstanceId;
+            }
           } else if (ev.type === "tool_calls" && ev.calls.length > 0) {
             sawToolCalls = true;
           } else if (ev.type === "done") {
+            this.#applyObservedContextWindow(ev.contextWindow);
+            skipped = ev.skipped === true;
             statefulSession = ev.statefulSession === true;
             explicitUnstateful = ev.statefulSession === false;
             sessionInstanceId = statefulSession
@@ -441,7 +470,19 @@ export class CascadedLlmController {
           !isClosed() &&
           warmupEpoch === this.#sessionEpoch
         ) {
-          if (!failed && !sawToolCalls && !explicitUnstateful) {
+          if (skipped) {
+            this.#sessionSeeded = false;
+            this.#sessionHistoryDelivered = false;
+            this.#sessionInstanceId = undefined;
+            safeLogInfo(
+              {
+                voiceSessionId: this.#sessionId,
+                durationMs: Math.round(performance.now() - startedAtMs),
+                skipped: true,
+              },
+              "Voice cascaded live LLM warm-up skipped on busy single-slot endpoint",
+            );
+          } else if (!failed && !sawToolCalls && !explicitUnstateful) {
             // Only mark the thread seeded when the underlying Runtime actually
             // persisted state for sessionKey (Codex / Antigravity / Claude / Pi).
             // Stateless Runtimes still benefit from prefix and KV cache warm-up
@@ -458,6 +499,19 @@ export class CascadedLlmController {
                 statefulSession,
               },
               "Voice cascaded live LLM warm-up completed",
+            );
+          } else if (failed && !sawToolCalls && statefulSession) {
+            this.#sessionSeeded = true;
+            this.#sessionHistoryDelivered = false;
+            this.#sessionInstanceId = sessionInstanceId;
+            safeLogInfo(
+              {
+                voiceSessionId: this.#sessionId,
+                durationMs: Math.round(performance.now() - startedAtMs),
+                statefulSession: true,
+                retainedAfterWarmupFailure: true,
+              },
+              "Voice cascaded live LLM warm-up retained resident session after recoverable failure",
             );
           } else {
             this.resetSession();
@@ -621,10 +675,12 @@ export class CascadedLlmController {
           tenantId: this.#setup.tenantId ?? "default",
           ownerActorId: this.#setup.ownerActorId,
           agentActorId: this.#setup.agentActorId,
+          sessionKey: `voice-live-summary:${this.#sessionId}:${this.#connectionId}:${seq}`,
           turnKey: `${this.#sessionId}:${this.#connectionId}:summary:${seq}`,
           instructions: CONTEXT_SUMMARY_INSTRUCTIONS,
           input: summaryInput,
           tools: [],
+          purpose: "summary",
           timeoutMs: CONTEXT_SUMMARY_TIMEOUT_MS,
           signal: abort.signal,
         })) {
@@ -916,6 +972,7 @@ export class CascadedLlmController {
               : plannedSpeechParts.join("").trim();
             params.onToolCalls(ev.calls, plannedSpeech);
           } else if (ev.type === "done") {
+            this.#applyObservedContextWindow(ev.contextWindow);
             statefulSession = ev.statefulSession === true;
             explicitUnstateful = ev.statefulSession === false;
             sessionInstanceId = statefulSession

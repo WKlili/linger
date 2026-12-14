@@ -765,6 +765,7 @@ const modelCallFailures: Record<
   // A yielded attempt runs again, so a caller never receives it.
   yielded: [502, "model_call_failed"],
   session_stale: [409, "session_stale"],
+  warmup_skipped: [503, "model_call_failed"],
   failed: [502, "model_call_failed"],
 };
 

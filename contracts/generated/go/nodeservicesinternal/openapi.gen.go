@@ -1783,15 +1783,16 @@ func (e ModelCallEffort) Valid() bool {
 
 // Defines values for ModelCallKind.
 const (
-	ModelCallKindAgentMemory  ModelCallKind = "agent_memory"
-	ModelCallKindApproval     ModelCallKind = "approval"
-	ModelCallKindInsight      ModelCallKind = "insight"
-	ModelCallKindMeetingNotes ModelCallKind = "meeting_notes"
-	ModelCallKindMemory       ModelCallKind = "memory"
-	ModelCallKindProfile      ModelCallKind = "profile"
-	ModelCallKindVoiceAsk     ModelCallKind = "voice_ask"
-	ModelCallKindVoiceLive    ModelCallKind = "voice_live"
-	ModelCallKindWiki         ModelCallKind = "wiki"
+	ModelCallKindAgentMemory      ModelCallKind = "agent_memory"
+	ModelCallKindApproval         ModelCallKind = "approval"
+	ModelCallKindInsight          ModelCallKind = "insight"
+	ModelCallKindMeetingNotes     ModelCallKind = "meeting_notes"
+	ModelCallKindMemory           ModelCallKind = "memory"
+	ModelCallKindProfile          ModelCallKind = "profile"
+	ModelCallKindVoiceAsk         ModelCallKind = "voice_ask"
+	ModelCallKindVoiceLive        ModelCallKind = "voice_live"
+	ModelCallKindVoiceLiveSummary ModelCallKind = "voice_live_summary"
+	ModelCallKindWiki             ModelCallKind = "wiki"
 )
 
 // Valid indicates whether the value is a known member of the ModelCallKind enum.
@@ -1812,6 +1813,8 @@ func (e ModelCallKind) Valid() bool {
 	case ModelCallKindVoiceAsk:
 		return true
 	case ModelCallKindVoiceLive:
+		return true
+	case ModelCallKindVoiceLiveSummary:
 		return true
 	case ModelCallKindWiki:
 		return true
@@ -2048,6 +2051,27 @@ func (e RuntimeSetupPhase) Valid() bool {
 	case RuntimeSetupPhaseInstalling:
 		return true
 	case RuntimeSetupPhaseReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for VoiceLiveLlmStreamRequestPurpose.
+const (
+	Summary VoiceLiveLlmStreamRequestPurpose = "summary"
+	Turn    VoiceLiveLlmStreamRequestPurpose = "turn"
+	Warmup  VoiceLiveLlmStreamRequestPurpose = "warmup"
+)
+
+// Valid indicates whether the value is a known member of the VoiceLiveLlmStreamRequestPurpose enum.
+func (e VoiceLiveLlmStreamRequestPurpose) Valid() bool {
+	switch e {
+	case Summary:
+		return true
+	case Turn:
+		return true
+	case Warmup:
 		return true
 	default:
 		return false
@@ -4003,6 +4027,9 @@ type VoiceLiveLlmStreamRequest struct {
 	Instructions              string  `json:"instructions"`
 	OwnerActorId              *string `json:"owner_actor_id,omitempty"`
 
+	// Purpose Optional role of this Live LLM request. Background rolling summaries use summary so they schedule on the non-interactive compaction lane instead of preempting foreground turns or tasks.
+	Purpose *VoiceLiveLlmStreamRequestPurpose `json:"purpose,omitempty"`
+
 	// SessionKey Optional stateful Runtime thread key reused across Live turns.
 	SessionKey *string                       `json:"session_key,omitempty"`
 	TenantId   string                        `json:"tenant_id"`
@@ -4013,6 +4040,9 @@ type VoiceLiveLlmStreamRequest struct {
 	// Warmup True when pre-warming a resident Live session without expecting user-facing speech or tool calls.
 	Warmup *bool `json:"warmup,omitempty"`
 }
+
+// VoiceLiveLlmStreamRequestPurpose Optional role of this Live LLM request. Background rolling summaries use summary so they schedule on the non-interactive compaction lane instead of preempting foreground turns or tasks.
+type VoiceLiveLlmStreamRequestPurpose string
 
 // VoiceLiveLlmToolDefinition defines model for VoiceLiveLlmToolDefinition.
 type VoiceLiveLlmToolDefinition struct {

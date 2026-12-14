@@ -215,7 +215,14 @@ type Outcome struct {
 	Diagnostics  RuntimeFailureDiagnostics
 	// FailureCode is a public failure code set only from a runtime-specific
 	// structured signal; empty leaves classification to Diagnostics.
-	FailureCode     string
+	FailureCode string
+	// StopReason is the runtime's structured stopReason on the final assistant
+	// message when reported (for example "stop", "length", "aborted", "error").
+	StopReason string
+	// InternalReason is a structured, secret-free failure cause sentinel
+	// ("length", "aborted", "unsettled", "no_assistant", "prompt_error") for
+	// deterministic background model-call classification.
+	InternalReason  string
 	Usage           map[string]TokenCount
 	LastUsage       map[string]TokenCount
 	CompactionCount *int64

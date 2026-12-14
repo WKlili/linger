@@ -8,9 +8,11 @@ import {
   endpointLocality,
   INTERACTIVE_STALL_MS,
   ModelQueue,
+  ModelQueueSkippedError,
   resolveQueueEndpoint,
   sameModelEndpoint,
   type ModelEndpoint,
+  type ModelWork,
 } from "../../../src/agent/runner-gateway/model-queue.js";
 import { modelSignal } from "../../../src/agent/runner-gateway/runner-model-invocation.js";
 import { setAgentLogOptions } from "../../../src/agent/observability/agent-log.js";
@@ -4281,6 +4283,552 @@ describe("ModelQueue per-place warm slots and shared lanes", () => {
     expect(task2.value).toBeDefined();
 
     task1.value!.release(done);
+    task2.value!.release(done);
+  });
+});
+
+describe("ModelQueue single-slot foreground quiet window and speculative warmup skip", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const byokModelId = "localmodels-byok/openai/gpt-4o-mini";
+  const local24ModelId = "localmodels-lib-qwen4/Qwen4-35B";
+  const byokEp: ModelEndpoint = {
+    computerId: "runner-byok",
+    runtimeType: "pi",
+    model: byokModelId,
+  };
+  const local24Ep: ModelEndpoint = {
+    computerId: "runner-local-24",
+    runtimeType: "pi",
+    model: local24ModelId,
+  };
+
+  it("populates singleSlotForegroundHoldMs for BYOK and non-constrained local models without changing subscription or cloud endpoints", () => {
+    const byokModels = [
+      { id: byokModelId, link: "api" as const, isDefault: true },
+    ];
+    const localModels = [
+      { id: local24ModelId, link: "api" as const, isDefault: true },
+    ];
+    const snapshot24: LocalModelsSnapshot = {
+      ...localModelsSnapshot([
+        baseModel({
+          id: "qwen4",
+          pi_model: `localmodels-library/${local24ModelId}`,
+          pool: "gpu:0",
+        }),
+      ]),
+      pools: [gpuPool(24)],
+    };
+    const snapshot8: LocalModelsSnapshot = {
+      ...localModelsSnapshot([
+        baseModel({
+          id: "qwen4",
+          pi_model: `localmodels-library/${local24ModelId}`,
+          pool: "gpu:0",
+        }),
+      ]),
+      pools: [gpuPool(8)],
+    };
+
+    // BYOK keeps foregroundHoldMs=0 and sets singleSlotForegroundHoldMs even without a localModels snapshot.
+    expect(endpointLocality(byokModels)).toMatchObject({
+      foregroundHoldMs: 0,
+      singleSlotForegroundHoldMs: CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+    });
+    expect(
+      endpointLocality(byokModels, { ...snapshot8, available: false }),
+    ).toMatchObject({
+      foregroundHoldMs: 0,
+      singleSlotForegroundHoldMs: CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+    });
+
+    // >16 GiB local GPU and standby/unavailable local models set singleSlotForegroundHoldMs.
+    expect(endpointLocality(localModels, snapshot24)).toMatchObject({
+      foregroundHoldMs: 0,
+      singleSlotForegroundHoldMs: CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+    });
+    expect(endpointLocality(localModels)).toMatchObject({
+      foregroundHoldMs: 0,
+      singleSlotForegroundHoldMs: CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+    });
+
+    // <=16 GiB local GPU already uses foregroundHoldMs directly.
+    expect(endpointLocality(localModels, snapshot8)).toMatchObject({
+      foregroundHoldMs: CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+    });
+    expect(
+      endpointLocality(localModels, snapshot8).singleSlotForegroundHoldMs,
+    ).toBeUndefined();
+
+    // Subscription and generic cloud API models receive neither hold.
+    expect(
+      endpointLocality([{ id: byokModelId, link: "subscription" }], snapshot8)
+        .singleSlotForegroundHoldMs,
+    ).toBeUndefined();
+    expect(
+      endpointLocality([{ id: "openai/gpt-5", link: "api" }], snapshot8)
+        .singleSlotForegroundHoldMs,
+    ).toBeUndefined();
+  });
+
+  it("protects a single-slot BYOK voice_live turn for 20s against waiting tasks, admits immediate follow-up live turns, and resumes tasks after expiry", async () => {
+    const models = [{ id: byokModelId, link: "api" as const, isDefault: true }];
+    const queue = new ModelQueue(
+      () => ({ initial: 1, max: 1, fixed: true }),
+      Date.now,
+      undefined,
+      undefined,
+      undefined,
+      () => endpointLocality(models, undefined, byokModelId),
+    );
+    const liveWork = {
+      ...call("voice_live", "turn-1"),
+      affinity: "voice-live:s1",
+    };
+
+    const turn1 = await queue.acquire(byokEp, liveWork, signal);
+    const waitingTask = track(queue.acquire(byokEp, task, signal));
+    await vi.advanceTimersByTimeAsync(1_000);
+    turn1.release(done);
+
+    // Waiting task must not steal the sole slot after 80ms or even 18s.
+    await vi.advanceTimersByTimeAsync(80);
+    expect(waitingTask.value).toBeUndefined();
+
+    // Next voice_live turn hits immediately with 0 wait.
+    const turn2 = track(
+      queue.acquire(
+        byokEp,
+        { ...call("voice_live", "turn-2"), affinity: "voice-live:s1" },
+        signal,
+      ),
+    );
+    await flush();
+    expect(turn2.value).toBeDefined();
+    expect(waitingTask.value).toBeUndefined();
+    turn2.value!.release(done);
+
+    // Task enqueued at t=0, turn1 finished at t=1000, turn2 at t=1080 -> task's
+    // locality deadline is t=20_000 (18_920 ms remaining).
+    await vi.advanceTimersByTimeAsync(
+      CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS - 1_081,
+    );
+    expect(waitingTask.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(waitingTask.value).toBeDefined();
+    waitingTask.value!.release(done);
+  });
+
+  it("protects a single-slot >16 GiB local GPU endpoint for 20s and resumes waiting tasks after expiry", async () => {
+    const models = [
+      { id: local24ModelId, link: "api" as const, isDefault: true },
+    ];
+    const snapshot48: LocalModelsSnapshot = {
+      ...localModelsSnapshot([
+        baseModel({
+          id: "qwen4",
+          pi_model: `localmodels-library/${local24ModelId}`,
+          pool: "gpu:0",
+        }),
+      ]),
+      pools: [gpuPool(48)],
+    };
+    const queue = new ModelQueue(
+      () => ({ initial: 1, max: 1, pinned: true }),
+      Date.now,
+      undefined,
+      undefined,
+      undefined,
+      () => endpointLocality(models, snapshot48, local24ModelId),
+    );
+
+    const live = await queue.acquire(
+      local24Ep,
+      { ...call("voice_live", "turn-1"), affinity: "live-48g" },
+      signal,
+    );
+    const waitingTask = track(queue.acquire(local24Ep, task, signal));
+    live.release(done);
+
+    await vi.advanceTimersByTimeAsync(
+      CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS - 1,
+    );
+    expect(waitingTask.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(waitingTask.value).toBeDefined();
+    waitingTask.value!.release(done);
+  });
+
+  it("keeps the 20s quiet window for single-slot voice_live on recoverable failed/output_limited (even without affinity) while releasing cold on canceled/aborted and for non-live runs", async () => {
+    const models = [{ id: byokModelId, link: "api" as const, isDefault: true }];
+    const makeQueue = () =>
+      new ModelQueue(
+        () => ({ initial: 1, max: 1, fixed: true }),
+        Date.now,
+        undefined,
+        undefined,
+        undefined,
+        () => endpointLocality(models, undefined, byokModelId),
+      );
+
+    for (const outcome of ["failed", "output_limited"] as const) {
+      const queue = makeQueue();
+      // Stateless voice_live without affinity still preserves quiet window on single slot.
+      const live = await queue.acquire(byokEp, call("voice_live"), signal);
+      const waitingTask = track(queue.acquire(byokEp, task, signal));
+      live.release({ outcome });
+      await vi.advanceTimersByTimeAsync(
+        CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS - 1,
+      );
+      expect(waitingTask.value).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waitingTask.value).toBeDefined();
+      waitingTask.value!.release(done);
+    }
+
+    for (const outcome of ["canceled", "aborted", "rate_limited"] as const) {
+      const queue = makeQueue();
+      const live = await queue.acquire(
+        byokEp,
+        { ...call("voice_live"), affinity: "live-a" },
+        signal,
+      );
+      const waitingTask = track(queue.acquire(byokEp, task, signal));
+      live.release({ outcome });
+      await flush();
+      expect(waitingTask.value).toBeDefined();
+      waitingTask.value!.release(done);
+    }
+
+    // Non-voice_live interactive runs (chat) still release cold on failed/output_limited.
+    for (const outcome of ["failed", "output_limited"] as const) {
+      const queue = makeQueue();
+      const chat = await queue.acquire(byokEp, run("chat-fail"), signal);
+      const waitingTask = track(queue.acquire(byokEp, task, signal));
+      chat.release({ outcome });
+      await flush();
+      expect(waitingTask.value).toBeDefined();
+      waitingTask.value!.release(done);
+    }
+  });
+
+  it("applies 0ms blocking hold on multi-slot BYOK and >16 GiB local endpoints and immediately unblocks waiting tasks when limit grows 1 -> 2", async () => {
+    const byokModels = [
+      { id: byokModelId, link: "api" as const, isDefault: true },
+    ];
+    const multiByok = new ModelQueue(
+      () => ({ initial: 6, max: 6, fixed: true }),
+      Date.now,
+      undefined,
+      undefined,
+      undefined,
+      () => endpointLocality(byokModels, undefined, byokModelId),
+    );
+    const live6 = await multiByok.acquire(
+      byokEp,
+      { ...call("voice_live"), affinity: "live-6" },
+      signal,
+    );
+    const task6 = track(multiByok.acquire(byokEp, task, signal));
+    await flush();
+    expect(task6.value).toBeDefined();
+    live6.release(done);
+    // No warm-place timer created for multi-slot BYOK.
+    expect(vi.getTimerCount()).toBe(0);
+    task6.value!.release(done);
+
+    // >16 GiB local GPU with limit=2: voice_live and task run concurrently with 0ms hold.
+    const localModels = [
+      { id: local24ModelId, link: "api" as const, isDefault: true },
+    ];
+    const snapshot24: LocalModelsSnapshot = {
+      ...localModelsSnapshot([
+        baseModel({
+          id: "qwen4",
+          pi_model: `localmodels-library/${local24ModelId}`,
+          pool: "gpu:0",
+        }),
+      ]),
+      pools: [gpuPool(24)],
+    };
+    let slots = 1;
+    const growQueue = new ModelQueue(
+      () => ({ initial: slots, max: slots, pinned: true }),
+      Date.now,
+      undefined,
+      undefined,
+      undefined,
+      () => endpointLocality(localModels, snapshot24, local24ModelId),
+    );
+
+    const live1 = await growQueue.acquire(
+      local24Ep,
+      { ...call("voice_live"), affinity: "live-grow" },
+      signal,
+    );
+    const taskA = track(growQueue.acquire(local24Ep, task, signal));
+    const taskB = track(
+      growQueue.acquire(local24Ep, { ...task, key: "task-b" }, signal),
+    );
+    live1.release(done);
+    await flush();
+    expect(taskA.value).toBeUndefined();
+    expect(taskB.value).toBeUndefined();
+
+    // Growing 1 -> 2 clears the single-slot foreground warm place and admits both waiting tasks immediately.
+    slots = 2;
+    growQueue.refreshEndpoint(local24Ep);
+    await flush();
+    expect(taskA.value).toBeDefined();
+    expect(taskB.value).toBeDefined();
+    taskA.value!.release(done);
+    taskB.value!.release(done);
+  });
+
+  it("skips speculative warmup on busy or cooling-down single-slot endpoints without preempting, while running when idle or multi-slot", async () => {
+    const onInteractiveWait = vi.fn();
+    let slots = 1;
+    const queue = new ModelQueue(
+      () => ({ initial: slots, max: slots, fixed: true }),
+      Date.now,
+      onInteractiveWait,
+    );
+
+    // limit=1 && active=1: skip immediately without calling onInteractiveWait.
+    const activeTask = await queue.acquire(byokEp, task, signal);
+    await expect(
+      queue.acquire(
+        byokEp,
+        { ...call("voice_live", "warmup"), skipWhenSingleSlotBusy: true },
+        signal,
+      ),
+    ).rejects.toBeInstanceOf(ModelQueueSkippedError);
+    expect(onInteractiveWait).not.toHaveBeenCalled();
+
+    // limit=1 && active=0: runs normally.
+    activeTask.release(done);
+    const idleWarmup = await queue.acquire(
+      byokEp,
+      { ...call("voice_live", "warmup-idle"), skipWhenSingleSlotBusy: true },
+      signal,
+    );
+    idleWarmup.release(done);
+
+    // limit=1 && cooling down: skip immediately.
+    queue.observe(byokEp, { type: "overload", reason: "rate_limit" });
+    await expect(
+      queue.acquire(
+        byokEp,
+        {
+          ...call("voice_live", "warmup-cooldown"),
+          skipWhenSingleSlotBusy: true,
+        },
+        signal,
+      ),
+    ).rejects.toBeInstanceOf(ModelQueueSkippedError);
+    expect(onInteractiveWait).not.toHaveBeenCalled();
+
+    // limit=2 && active=1: runs concurrently without skipping.
+    slots = 2;
+    queue.refreshEndpoint(byokEp);
+    const active2 = await queue.acquire(byokEp, task, signal);
+    const multiWarmup = await queue.acquire(
+      byokEp,
+      { ...call("voice_live", "warmup-multi"), skipWhenSingleSlotBusy: true },
+      signal,
+    );
+    expect(multiWarmup).toBeDefined();
+    multiWarmup.release(done);
+    active2.release(done);
+  });
+
+  it("lets same-agent voice_live_summary share an idle voice_live warm hold and restores only the remaining hold without starving tasks", async () => {
+    const scenarios = [
+      {
+        name: "single-slot BYOK",
+        endpoint: byokEp,
+        locality: {
+          foregroundHoldMs: 0,
+          singleSlotForegroundHoldMs: CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+        },
+      },
+      {
+        name: "single-slot <=16 GiB local GPU",
+        endpoint: {
+          computerId: "runner-local",
+          runtimeType: "pi" as const,
+          model: "localmodels-lib-qwen4/qwen4",
+        },
+        locality: {
+          foregroundHoldMs: CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+        },
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      let now = 0;
+      const queue = new ModelQueue(
+        () => ({ initial: 1, max: 1, fixed: true }),
+        () => now,
+        undefined,
+        undefined,
+        () => true,
+        () => scenario.locality,
+      );
+      const groupA = JSON.stringify(["voice_live", "tenant-1", "agent-a"]);
+      const groupB = JSON.stringify(["voice_live", "tenant-1", "agent-b"]);
+      const liveTurnA: ModelWork = {
+        ...call("voice_live", "live-turn-a"),
+        affinity: "live-a",
+        warmGroup: groupA,
+      };
+      const summaryA: ModelWork = {
+        ...call("voice_live_summary", "summary-a"),
+        warmGroup: groupA,
+        shareWarmGroup: true,
+      };
+      const summaryB: ModelWork = {
+        ...call("voice_live_summary", "summary-b"),
+        warmGroup: groupB,
+        shareWarmGroup: true,
+      };
+
+      // 1. Live turn finishes at t=0 -> 20s warm hold protects against waiting task.
+      const turn1 = await queue.acquire(scenario.endpoint, liveTurnA, signal);
+      const waitingTask = track(queue.acquire(scenario.endpoint, task, signal));
+      turn1.release(done);
+      await flush();
+      expect(waitingTask.value).toBeUndefined();
+
+      // 2. Different agent's voice_live_summary does NOT bypass Agent A's warm hold.
+      const otherSummary = track(
+        queue.acquire(scenario.endpoint, summaryB, signal),
+      );
+      await flush();
+      expect(otherSummary.value).toBeUndefined();
+
+      // 3. Same-agent voice_live_summary reuses the idle warm hold immediately (0ms wait).
+      const ownSummary = await queue.acquire(
+        scenario.endpoint,
+        summaryA,
+        signal,
+      );
+      expect(waitingTask.value).toBeUndefined();
+
+      // 4. Summary finishes at t=2s -> remaining 18s of original 20s hold is restored (never extended).
+      now = 2_000;
+      ownSummary.release(done);
+      await flush();
+      expect(waitingTask.value).toBeUndefined();
+
+      // Turn 17 arriving at t=5s hits immediately with 0ms wait.
+      now = 5_000;
+      const turn17 = await queue.acquire(scenario.endpoint, liveTurnA, signal);
+      turn17.release(done);
+      await flush();
+      expect(waitingTask.value).toBeUndefined();
+
+      // Another summary runs from t=6s to t=8s; original Turn 17 warm hold (until t=25s)
+      // and waitingTask's locality deadline (enqueuedAt=0 + 20s = 20s) still prevent starvation past t=20s.
+      now = 6_000;
+      const summary2 = await queue.acquire(scenario.endpoint, summaryA, signal);
+      now = 8_000;
+      summary2.release(done);
+      await flush();
+      expect(waitingTask.value).toBeUndefined();
+
+      now = CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS;
+      queue.recheckInteractiveWait(scenario.endpoint);
+      await flush();
+      expect(waitingTask.value).toBeDefined();
+
+      // 5. While task is active, voice_live_summary queues behind it and does NOT preempt.
+      const onInteractiveWait = vi.fn();
+      const activeTaskQueue = new ModelQueue(
+        () => ({ initial: 1, max: 1, fixed: true }),
+        () => now,
+        onInteractiveWait,
+        undefined,
+        () => true,
+        () => scenario.locality,
+      );
+      const runningTask = await activeTaskQueue.acquire(
+        scenario.endpoint,
+        task,
+        signal,
+      );
+      const queuedSummary = track(
+        activeTaskQueue.acquire(scenario.endpoint, summaryA, signal),
+      );
+      await flush();
+      expect(queuedSummary.value).toBeUndefined();
+      expect(onInteractiveWait).not.toHaveBeenCalled();
+      runningTask.release(done);
+      await flush();
+      expect(queuedSummary.value).toBeDefined();
+      queuedSummary.value!.release(done);
+
+      waitingTask.value!.release(done);
+      await flush();
+      expect(otherSummary.value).toBeDefined();
+      otherSummary.value!.release(done);
+    }
+  });
+
+  it("drops inherited warm hold cleanly on model invalidation or capacity growth during voice_live_summary", async () => {
+    let now = 0;
+    let slots = 1;
+    let modelIdentity = "model-v1";
+    const queue = new ModelQueue(
+      () => ({ initial: slots, max: slots, fixed: true }),
+      () => now,
+      undefined,
+      undefined,
+      () => true,
+      () => ({
+        foregroundHoldMs: 0,
+        singleSlotForegroundHoldMs: CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
+        modelIdentity,
+      }),
+    );
+    const groupA = JSON.stringify(["voice_live", "tenant-1", "agent-a"]);
+    const liveA: ModelWork = {
+      ...call("voice_live", "live-a"),
+      affinity: "live-a",
+      warmGroup: groupA,
+    };
+    const summaryA: ModelWork = {
+      ...call("voice_live_summary", "summary-a"),
+      warmGroup: groupA,
+      shareWarmGroup: true,
+    };
+
+    // Invalidation during voice_live_summary clears inheritedWarm so waiting task runs immediately on release.
+    const live1 = await queue.acquire(byokEp, liveA, signal);
+    const task1 = track(queue.acquire(byokEp, task, signal));
+    live1.release(done);
+    const sum1 = await queue.acquire(byokEp, summaryA, signal);
+    modelIdentity = "model-v2";
+    queue.refreshEndpoint(byokEp);
+    now = 1_000;
+    sum1.release(done);
+    await flush();
+    expect(task1.value).toBeDefined();
+    task1.value!.release(done);
+
+    // Growing capacity 1 -> 2 during voice_live_summary also suppresses single-slot inherited warm restore.
+    const live2 = await queue.acquire(byokEp, liveA, signal);
+    const task2 = track(queue.acquire(byokEp, task, signal));
+    live2.release(done);
+    const sum2 = await queue.acquire(byokEp, summaryA, signal);
+    slots = 2;
+    queue.refreshEndpoint(byokEp);
+    now = 2_000;
+    sum2.release(done);
+    await flush();
+    expect(task2.value).toBeDefined();
     task2.value!.release(done);
   });
 });

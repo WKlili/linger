@@ -304,4 +304,80 @@ describe("createNodeServicesLiveLlmStreamer", () => {
     expect(seenBodies[0]?.warmup).toBe(true);
     expect(seenBodies[1]).not.toHaveProperty("warmup");
   });
+
+  it("serializes purpose and parses context_window, skipped on done, and stateful_session/session_instance_id on error", async () => {
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const responses = [
+      'event: done\ndata: {"model":"","effort":"none","stateful_session":false,"skipped":true,"context_window":65536}\n\n',
+      'event: error\ndata: {"code":"failed","message":"length truncated","stateful_session":true,"session_instance_id":"inst_warm_1"}\n\n',
+      'event: done\ndata: {"model":"pi","context_window":-10}\n\n',
+    ];
+    let idx = 0;
+    const fetchImpl: typeof fetch = vi.fn(
+      async (_url: string | URL | Request, init?: RequestInit) => {
+        const rawBody = typeof init?.body === "string" ? init.body : "{}";
+        seenBodies.push(JSON.parse(rawBody) as Record<string, unknown>);
+        return new Response(responses[idx++] ?? "", {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    );
+    const stream = createNodeServicesLiveLlmStreamer({
+      url: "http://127.0.0.1:8788",
+      token: "secret",
+      fetchImpl,
+    });
+
+    const collect = async (
+      purpose: "turn" | "summary" | "warmup",
+      turnKey: string,
+    ) => {
+      const out: CascadedLlmStreamEvent[] = [];
+      for await (const ev of stream({
+        tenantId: "tenant_1",
+        turnKey,
+        instructions: "Short.",
+        input: "Input.",
+        tools: [],
+        purpose,
+        signal: new AbortController().signal,
+      })) {
+        out.push(ev);
+      }
+      return out;
+    };
+
+    expect(await collect("warmup", "t1")).toEqual([
+      {
+        type: "done",
+        model: "",
+        effort: "none",
+        statefulSession: false,
+        skipped: true,
+        contextWindow: 65_536,
+      },
+    ]);
+    expect(await collect("warmup", "t2")).toEqual([
+      {
+        type: "error",
+        code: "failed",
+        message: "length truncated",
+        statefulSession: true,
+        sessionInstanceId: "inst_warm_1",
+      },
+    ]);
+    expect(await collect("summary", "t3")).toEqual([
+      {
+        type: "done",
+        model: "pi",
+      },
+    ]);
+
+    expect(seenBodies.map((body) => body.purpose)).toEqual([
+      "warmup",
+      "warmup",
+      "summary",
+    ]);
+  });
 });

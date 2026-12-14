@@ -6,7 +6,17 @@ interface PlaceOwner {
   readonly affinity?: string;
   readonly chain?: AbortSignal;
   readonly model?: string;
+  readonly warmGroup?: string;
+  readonly shareWarmGroup?: boolean;
   readonly priority: () => number;
+}
+
+interface InheritedWarm {
+  readonly affinity?: string | AbortSignal;
+  readonly model?: string;
+  readonly ownerRank: number;
+  readonly warmGroup?: string;
+  readonly until: number;
 }
 
 interface Active {
@@ -14,6 +24,7 @@ interface Active {
   readonly leaseId: symbol;
   /** Invalidating the cache during a call fences its eventual warm release. */
   owner?: PlaceOwner;
+  inheritedWarm?: InheritedWarm;
 }
 
 interface Warm {
@@ -21,6 +32,7 @@ interface Warm {
   readonly affinity?: string | AbortSignal;
   readonly model?: string;
   readonly ownerRank: number;
+  readonly warmGroup?: string;
   readonly until: number;
   readonly clear: () => void;
 }
@@ -65,8 +77,10 @@ export class ModelPlaces {
       } else if (state.kind === "warm") {
         if (
           state.model === owner.model &&
-          affinity !== undefined &&
-          state.affinity === affinity
+          ((affinity !== undefined && state.affinity === affinity) ||
+            (owner.shareWarmGroup === true &&
+              owner.warmGroup !== undefined &&
+              state.warmGroup === owner.warmGroup))
         )
           return place;
         if (
@@ -94,42 +108,96 @@ export class ModelPlaces {
   occupy(
     place: ModelPlace,
     leaseId: symbol,
-    { affinity, chain, model, priority }: PlaceOwner,
+    { affinity, chain, model, warmGroup, shareWarmGroup, priority }: PlaceOwner,
+    now?: number,
   ): void {
-    if (place.state.kind === "warm") place.state.clear();
+    let inheritedWarm: InheritedWarm | undefined;
+    if (place.state.kind === "warm") {
+      if (
+        shareWarmGroup === true &&
+        warmGroup !== undefined &&
+        place.state.warmGroup === warmGroup &&
+        place.state.model === model &&
+        (now === undefined || place.state.until > now)
+      ) {
+        inheritedWarm = {
+          affinity: place.state.affinity,
+          model: place.state.model,
+          ownerRank: place.state.ownerRank,
+          warmGroup: place.state.warmGroup,
+          until: place.state.until,
+        };
+      }
+      place.state.clear();
+    }
     place.state = {
       kind: "active",
       leaseId,
-      owner: { affinity, chain, model, priority },
+      owner: { affinity, chain, model, warmGroup, shareWarmGroup, priority },
+      ...(inheritedWarm ? { inheritedWarm } : {}),
     };
     this.#active.set(leaseId, place);
   }
 
-  finish(leaseId: symbol, until?: number, onChainAbort?: () => void): void {
+  finish(
+    leaseId: symbol,
+    until?: number,
+    onChainAbort?: () => void,
+    restoreInheritedWarm?: boolean,
+    now?: number,
+  ): void {
     const place = this.#active.get(leaseId);
     if (!place || place.state.kind !== "active") return;
     this.#active.delete(leaseId);
-    const { owner } = place.state;
+    const { owner, inheritedWarm } = place.state;
     place.state = FREE;
-    if (!owner || until === undefined || owner.chain?.aborted) return;
+    if (!owner) return;
 
-    const clear = () => {
-      owner.chain?.removeEventListener("abort", abort);
-      place.state = FREE;
-    };
-    const abort = () => {
-      clear();
-      onChainAbort?.();
-    };
-    place.state = {
-      kind: "warm",
-      affinity: owner.affinity ?? owner.chain,
-      model: owner.model,
-      ownerRank: owner.priority(),
-      until,
-      clear,
-    };
-    owner.chain?.addEventListener("abort", abort, { once: true });
+    if (until !== undefined) {
+      if (owner.chain?.aborted) return;
+      const clear = () => {
+        owner.chain?.removeEventListener("abort", abort);
+        place.state = FREE;
+      };
+      const abort = () => {
+        clear();
+        onChainAbort?.();
+      };
+      place.state = {
+        kind: "warm",
+        affinity: owner.affinity ?? owner.chain,
+        model: owner.model,
+        ownerRank: owner.priority(),
+        ...(owner.warmGroup !== undefined
+          ? { warmGroup: owner.warmGroup }
+          : {}),
+        until,
+        clear,
+      };
+      owner.chain?.addEventListener("abort", abort, { once: true });
+      return;
+    }
+
+    if (
+      restoreInheritedWarm &&
+      inheritedWarm &&
+      (now === undefined || inheritedWarm.until > now)
+    ) {
+      const clear = () => {
+        place.state = FREE;
+      };
+      place.state = {
+        kind: "warm",
+        affinity: inheritedWarm.affinity,
+        model: inheritedWarm.model,
+        ownerRank: inheritedWarm.ownerRank,
+        ...(inheritedWarm.warmGroup !== undefined
+          ? { warmGroup: inheritedWarm.warmGroup }
+          : {}),
+        until: inheritedWarm.until,
+        clear,
+      };
+    }
   }
 
   reconcile(capacity: number, now: number): void {
@@ -158,11 +226,28 @@ export class ModelPlaces {
     while (this.#places.size < capacity) this.#addFree();
   }
 
+  clearForegroundWarm(
+    shouldClear?: (model: string | undefined) => boolean,
+  ): void {
+    for (const place of this.#places) {
+      if (
+        place.state.kind === "warm" &&
+        place.state.ownerRank <= INTERACTIVE_PRIORITY &&
+        (!shouldClear || shouldClear(place.state.model))
+      ) {
+        place.state.clear();
+      }
+    }
+  }
+
   invalidate(): void {
     for (const { state } of this.#places) {
       if (state.kind === "free") continue;
       if (state.kind === "warm") state.clear();
-      else state.owner = undefined;
+      else {
+        state.owner = undefined;
+        state.inheritedWarm = undefined;
+      }
     }
   }
 }

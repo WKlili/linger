@@ -1983,3 +1983,91 @@ func TestModelInvokeDeltaRespectsTimeoutAndNeverRacesAfterTerminal(t *testing.T)
 		}
 	})
 }
+
+func TestModelInvokeWarmupForwardingAndRetainedFailureReceipt(t *testing.T) {
+	stream := &fakeStream{}
+	invoker := newFakeModelInvoker()
+	close(invoker.release)
+	d, err := newTestDaemon(t, Options{
+		ComputerID:        "computer-1",
+		ControlPlane:      fakeControlPlane{stream: stream},
+		IdentityStore:     fakeStore{},
+		OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
+		ModelInvoker:      invoker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.dialNetwork = func(context.Context, string, string) error { return nil }
+	t.Cleanup(d.WaitForOperations)
+
+	// 1. With model_invoke_delta enabled, warmup: true is forwarded and a failed
+	// retained warmup emits stateful_session + session_instance_id on the receipt.
+	d.modelInvokeDelta.Store(true)
+	invoker.results = []provider.ModelInvokeResult{
+		{
+			Outcome:           provider.ModelInvokeFailed,
+			Reason:            "Pi background response truncated by token limit (stop_reason=length)",
+			StatefulSession:   true,
+			SessionInstanceID: "inst-warm-1",
+		},
+		{
+			Outcome:           provider.ModelInvokeFailed,
+			Reason:            "Resident model session is no longer active",
+			StatefulSession:   true,
+			SessionInstanceID: "inst-should-not-send",
+			SessionMismatch:   true,
+		},
+		{
+			Outcome:           provider.ModelInvokeFailed,
+			Reason:            "Pi background response truncated by token limit (stop_reason=length)",
+			StatefulSession:   true,
+			SessionInstanceID: "inst-no-delta-feature",
+		},
+	}
+
+	cmd1 := modelInvokeCommand("warmup-retained-fail", map[string]any{
+		"warmup":        true,
+		"stream_deltas": true,
+	})
+	if err := d.handleModelInvoke(context.Background(), stream, cmd1); err != nil {
+		t.Fatal(err)
+	}
+	req1 := <-invoker.started
+	if !req1.Warmup {
+		t.Fatal("expected Warmup=true to be forwarded to provider.ModelInvokeRequest")
+	}
+	receipt1 := waitForModelInvoked(t, stream, "warmup-retained-fail")
+	if receipt1["outcome"] != "failed" ||
+		receipt1["stateful_session"] != true ||
+		receipt1["session_instance_id"] != "inst-warm-1" {
+		t.Fatalf("retained warmup failure receipt = %+v, want stateful_session=true session_instance_id=inst-warm-1", receipt1)
+	}
+
+	// 2. SessionMismatch suppresses stateful_session even if set.
+	cmd2 := modelInvokeCommand("warmup-mismatch", map[string]any{
+		"warmup": true,
+	})
+	if err := d.handleModelInvoke(context.Background(), stream, cmd2); err != nil {
+		t.Fatal(err)
+	}
+	<-invoker.started
+	receipt2 := waitForModelInvoked(t, stream, "warmup-mismatch")
+	if receipt2["stateful_session"] != nil || receipt2["session_mismatch"] != true {
+		t.Fatalf("mismatch receipt = %+v, want session_mismatch=true without stateful_session", receipt2)
+	}
+
+	// 3. Without model_invoke_delta advertised, stateful_session is omitted.
+	d.modelInvokeDelta.Store(false)
+	cmd3 := modelInvokeCommand("warmup-no-delta-feature", map[string]any{
+		"warmup": true,
+	})
+	if err := d.handleModelInvoke(context.Background(), stream, cmd3); err != nil {
+		t.Fatal(err)
+	}
+	<-invoker.started
+	receipt3 := waitForModelInvoked(t, stream, "warmup-no-delta-feature")
+	if receipt3["stateful_session"] != nil || receipt3["session_instance_id"] != nil {
+		t.Fatalf("no-delta receipt = %+v, want stateful_session omitted", receipt3)
+	}
+}
