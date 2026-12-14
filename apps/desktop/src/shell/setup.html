@@ -2510,6 +2510,9 @@
         border-top: 1px solid var(--line);
         border-bottom: 1px solid var(--line);
       }
+      .m-specs[data-cols="1"] {
+        grid-template-columns: 1fr;
+      }
       .m-specs[data-cols="3"] {
         grid-template-columns: repeat(3, 1fr);
       }
@@ -2520,7 +2523,7 @@
         gap: 1px;
         min-width: 0;
       }
-      .m-specs > div + div {
+      .m-specs > div:not([hidden]) ~ div:not([hidden]) {
         padding-left: 16px;
         border-left: 1px solid var(--line);
       }
@@ -5362,7 +5365,6 @@
       const MEMORY_SIZES = [16, 24, 32, 36, 48, 64, 96, 128, 192, 256, 512];
       const QUALITY_PEERS = [
         [/^inkling-2-mini/, "≈ Sonnet 4.6"],
-        [/^spark-x2\.6-4b-q4km/, "≈ Gemini 2.5 Pro"],
         [/^qwen3\.8-flash-next-iq2xs/, "≈ Opus 4.6"],
       ];
       const HIGH_FIDELITY_TIERS = new Set([
@@ -7997,6 +7999,7 @@
           setText(savingsEl, "");
           $("local-model-why-row").hidden = true;
           if (existingCtxCell) existingCtxCell.remove();
+          $("local-facts").hidden = false;
           $("local-facts").dataset.cols = "2";
           for (const id of ["local-model-quality", "local-model-speed"]) {
             setText($(id), "");
@@ -8098,7 +8101,8 @@
           speed !== "–",
           Boolean(ctx),
         ].filter(Boolean).length;
-        $("local-facts").dataset.cols = visibleSpecs >= 3 ? "3" : "2";
+        $("local-facts").hidden = visibleSpecs === 0;
+        $("local-facts").dataset.cols = String(Math.max(1, visibleSpecs));
         const memory = option?.memoryBytes;
         const hostRam = option?.hostRamBytes ?? 0;
         const isHybridGpu = option?.fit === "gpu" && hostRam > 0;

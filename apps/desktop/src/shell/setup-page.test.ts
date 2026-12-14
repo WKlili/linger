@@ -3059,12 +3059,14 @@ describe("setup page model picker", () => {
     expect(
       rowFor("inkling-2-mini:IQ3_XXS").querySelector(".nm")!.textContent,
     ).toBe("Inkling 2 Mini (IQ3_XXS)");
-    // Fastest only where the kit says so.
+    // Fastest only where the kit says so; Spark uses its catalog quality band.
+    const sparkRow = rowFor("spark-x2.6-4b-q4km:Q4_K_M");
     expect(
-      [...rowFor("spark-x2.6-4b-q4km:Q4_K_M").querySelectorAll(".mc")].map(
-        (c) => c.textContent,
-      ),
+      [...sparkRow.querySelectorAll(".mc")].map((c) => c.textContent),
     ).toEqual(["3.0 GB", "Fastest"]);
+    expect(
+      [...sparkRow.querySelectorAll(".meter em")].map((c) => c.textContent),
+    ).toEqual(["Capable", "~140 tok/s"]);
     const large = rowFor("qwen3.8-flash-next-iq2xs:IQ2_XS");
     expect(large.disabled).toBe(true);
     expect(large.querySelector(".needs")!.textContent).toBe(
@@ -3202,7 +3204,10 @@ describe("setup page model picker", () => {
     expect($("local-model-sub").textContent).toBe("XHToken");
     expect($("local-model-icon").dataset.brand).toBe("xhtoken");
     expect($("local-model-icon").dataset.fullBleed).toBe("false");
-    expect($("local-model-quality").textContent).toBe("≈ Gemini 2.5 Pro");
+    expect($("local-model-quality").textContent).toBe("Capable");
+    expect($("local-model-quality").textContent).not.toContain(
+      "Gemini 2.5 Pro",
+    );
     expect(run).toHaveBeenCalledWith({
       op: "local.model.check",
       model: "spark-x2.6-4b-q4km:Q4_K_M",
@@ -3239,6 +3244,144 @@ describe("setup page model picker", () => {
         model: "spark-x2.6-4b-q4km:Q4_K_M",
       }),
     );
+  });
+
+  it("omits quality for unrated spark-x2.6-4b-q4km while keeping catalog and other peer labels intact", async () => {
+    const unratedSpark: SetupLocalModelsCheck = {
+      ...listed,
+      memoryBytes: 16 * GB,
+      totalMemoryBytes: 16 * GB,
+      availableMemoryBytes: 12 * GB,
+      model: {
+        name: "Spark X2.6 4B (Q4_K_M)",
+        library: "spark-x2.6-4b-q4km:Q4_K_M",
+        downloadBytes: 3 * GB,
+        diskBytes: 3 * GB,
+        memoryBytes: 5 * GB,
+      },
+      models: [
+        option({
+          library: "spark-x2.6-4b-q4km:Q4_K_M",
+          name: "Spark X2.6 4B (Q4_K_M)",
+          displayName: "Spark X2.6 4B",
+          publisher: "XHToken",
+          quant: "Q4_K_M",
+          featured: undefined,
+          contextTokens: 65536,
+          downloadBytes: 3 * GB,
+          memoryBytes: 5 * GB,
+          decodeTokS: 41,
+          recommended: true,
+        }),
+        option({
+          library: "inkling-2-mini:UD-Q4_K_M",
+          quality: 61,
+          decodeTokS: 63,
+        }),
+        option({
+          library: "qwen3.8-flash-next-iq2xs:IQ2_XS",
+          name: "Qwen 3.8 Flash Next (IQ2_XS)",
+          publisher: "Qwen",
+          family: "qwen",
+          featured: undefined,
+          quality: 64,
+          decodeTokS: 48,
+        }),
+        option({
+          library: "qwen3-4b:Q4_K_M",
+          name: "Qwen3 4B (Q4_K_M)",
+          publisher: "Qwen",
+          family: "qwen",
+          featured: undefined,
+          quality: 31,
+          decodeTokS: 88,
+        }),
+      ],
+    };
+    const { push } = await openPage(
+      { ...welcome(unratedSpark), platform: "darwin" as const },
+      "welcome",
+    );
+    open("local");
+
+    // Unrated Spark hides the quality cell cleanly without a hardcoded peer label.
+    expect($("local-model-name").textContent).toBe("Spark X2.6 4B");
+    expect($("local-model-quality").parentElement!.hidden).toBe(true);
+    expect($("local-model-speed").parentElement!.hidden).toBe(false);
+    expect($("local-model-speed").textContent).toBe("~41 tok/s");
+    expect($("local-model-context").textContent).toBe("64K");
+    expect($("local-facts").hidden).toBe(false);
+    expect($("local-facts").dataset.cols).toBe("2");
+    expect(document.body.textContent).not.toContain("Gemini 2.5 Pro");
+    expect(document.body.textContent).not.toContain("undefined");
+
+    // Picker omits the quality meter for unrated Spark and preserves other models' labels.
+    $("model-change").click();
+    expect(
+      [
+        ...rowFor("spark-x2.6-4b-q4km:Q4_K_M").querySelectorAll(".meter em"),
+      ].map((c) => c.textContent),
+    ).toEqual(["~41 tok/s"]);
+    expect(
+      [...rowFor("inkling-2-mini:UD-Q4_K_M").querySelectorAll(".meter em")].map(
+        (c) => c.textContent,
+      ),
+    ).toEqual(["≈ Sonnet 4.6", "~63 tok/s"]);
+    expect(
+      [
+        ...rowFor("qwen3.8-flash-next-iq2xs:IQ2_XS").querySelectorAll(
+          ".meter em",
+        ),
+      ].map((c) => c.textContent),
+    ).toEqual(["≈ Opus 4.6", "~48 tok/s"]);
+    expect(
+      [...rowFor("qwen3-4b:Q4_K_M").querySelectorAll(".meter em")].map(
+        (c) => c.textContent,
+      ),
+    ).toEqual(["Everyday", "~88 tok/s"]);
+
+    // Without context, a single remaining spec cell collapses cleanly to one column.
+    const speedOnly: SetupLocalModelsCheck = {
+      ...unratedSpark,
+      models: [
+        option({
+          library: "spark-x2.6-4b-q4km:Q4_K_M",
+          name: "Spark X2.6 4B (Q4_K_M)",
+          displayName: "Spark X2.6 4B",
+          publisher: "XHToken",
+          quant: "Q4_K_M",
+          featured: undefined,
+          downloadBytes: 3 * GB,
+          memoryBytes: 5 * GB,
+          decodeTokS: 41,
+          recommended: true,
+        }),
+      ],
+    };
+    push({ ...welcome(speedOnly), platform: "darwin" as const });
+    expect($("local-model-quality").parentElement!.hidden).toBe(true);
+    expect($("local-facts").hidden).toBe(false);
+    expect($("local-facts").dataset.cols).toBe("1");
+
+    // Without quality, speed, or context, the specs row hides completely.
+    const noSpecs: SetupLocalModelsCheck = {
+      ...unratedSpark,
+      models: [
+        option({
+          library: "spark-x2.6-4b-q4km:Q4_K_M",
+          name: "Spark X2.6 4B (Q4_K_M)",
+          displayName: "Spark X2.6 4B",
+          publisher: "XHToken",
+          quant: "Q4_K_M",
+          featured: undefined,
+          downloadBytes: 3 * GB,
+          memoryBytes: 5 * GB,
+          recommended: true,
+        }),
+      ],
+    };
+    push({ ...welcome(noSpecs), platform: "darwin" as const });
+    expect($("local-facts").hidden).toBe(true);
   });
 
   it("words a picked model refused for its ports and checks it again when picked again", async () => {
