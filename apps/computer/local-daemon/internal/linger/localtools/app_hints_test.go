@@ -105,8 +105,8 @@ func TestUIExecutionAppHintsInjectOnceAndReEmitOnGuideReload(t *testing.T) {
 	}
 
 	// Playbook V2 trims app-specific Finder/Preview prose when app_hints=true.
-	withHints := buildUIPlaybookV2WithAppHints("darwin", true, true, true)
-	withoutHints := buildUIPlaybookV2WithAppHints("darwin", true, true, false)
+	withHints := buildUIPlaybookV2("darwin", true, true, computerconfig.DefaultUIFeatures())
+	withoutHints := buildUIPlaybookV2("darwin", true, true, computerconfig.ParseUIFeatures("-app_hints"))
 	if strings.Contains(withHints, "AXSlider") {
 		t.Fatalf("macOS playbook with app_hints=true should migrate Preview AXSlider rule out, got: %s", withHints)
 	}

@@ -260,16 +260,17 @@ func (u *uiExecution) targetOS() string {
 
 func uiFeatureFlagMap(f computerconfig.UIFeatures) map[string]bool {
 	return map[string]bool{
-		"guide_v2":     f.GuideV2,
-		"settle_v2":    f.SettleV2,
-		"save_v2":      f.SaveV2,
-		"ax_boost":     f.AXBoost,
-		"browser_fast": f.BrowserFast,
-		"mask":         f.Mask,
-		"think_gears":  f.ThinkGears,
-		"micro_prefix": f.MicroPrefix,
-		"app_hints":    f.AppHints,
-		"pip":          f.PiP,
+		"guide_v2":       f.GuideV2,
+		"settle_v2":      f.SettleV2,
+		"save_v2":        f.SaveV2,
+		"ax_boost":       f.AXBoost,
+		"browser_fast":   f.BrowserFast,
+		"mask":           f.Mask,
+		"think_gears":    f.ThinkGears,
+		"micro_prefix":   f.MicroPrefix,
+		"app_hints":      f.AppHints,
+		"pip":            f.PiP,
+		"window_binding": f.WindowBinding,
 	}
 }
 
@@ -277,7 +278,7 @@ func (u *uiExecution) playbook() string {
 	_, hasBrowser := u.endpoints["browser"]
 	_, hasComputer := u.endpoints["computer"]
 	if u.features.GuideV2 {
-		return buildUIPlaybookV2WithAppHints(u.targetOS(), hasBrowser, hasComputer, u.features.AppHints)
+		return buildUIPlaybookV2(u.targetOS(), hasBrowser, hasComputer, u.features)
 	}
 	return buildUIPlaybook(u.targetOS(), hasBrowser, hasComputer)
 }
@@ -315,16 +316,16 @@ func (u *uiExecution) playbookForCall(receipts []uiDispatchReceipt) string {
 		}
 		u.guideBrowserInjected = wantBrowser
 		u.guideComputerInjected = wantComputer
-		return buildUIPlaybookV2WithAppHints(u.targetOS(), wantBrowser, wantComputer, u.features.AppHints)
+		return buildUIPlaybookV2(u.targetOS(), wantBrowser, wantComputer, u.features)
 	}
 	var extra []string
 	if usedBrowser && hasBrowser && !u.guideBrowserInjected {
 		u.guideBrowserInjected = true
-		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "browser", u.features.AppHints))
+		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "browser", u.features))
 	}
 	if usedComputer && hasComputer && !u.guideComputerInjected {
 		u.guideComputerInjected = true
-		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "computer", u.features.AppHints))
+		extra = append(extra, buildUIPlaybookSurfaceSection(u.targetOS(), "computer", u.features))
 	}
 	return strings.Join(extra, "\n\n")
 }

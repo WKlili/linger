@@ -96,7 +96,7 @@ func TestUIPlaybookV2IsLeanerThanLegacyAndPreservesSafety(t *testing.T) {
 	t.Parallel()
 	for _, targetOS := range []string{"darwin", "windows", "linux"} {
 		legacy := buildUIPlaybook(targetOS, true, true)
-		v2 := buildUIPlaybookV2(targetOS, true, true)
+		v2 := buildUIPlaybookV2(targetOS, true, true, computerconfig.DefaultUIFeatures())
 		if len(v2) >= len(legacy) {
 			t.Fatalf("%s buildUIPlaybookV2 (%d B) should be leaner than legacy (%d B)", targetOS, len(v2), len(legacy))
 		}
@@ -128,6 +128,48 @@ func TestUIPlaybookV2IsLeanerThanLegacyAndPreservesSafety(t *testing.T) {
 	} {
 		if !strings.Contains(CodexUIExecDirectGuide, mustHave) {
 			t.Fatalf("CodexUIExecDirectGuide missing %q", mustHave)
+		}
+	}
+}
+
+func TestWindowBindingOnlyChangesTheWindowsDesktopGuide(t *testing.T) {
+	t.Parallel()
+	for _, platform := range []string{"windows", "linux", "darwin"} {
+		runtime := func(spec string) *uiExecution {
+			return &uiExecution{
+				goos:      platform,
+				features:  computerconfig.ParseUIFeatures(spec),
+				endpoints: map[string]mcpproxy.ToolEndpoint{"browser": {}, "computer": {}},
+			}
+		}
+		on, off := runtime(""), runtime("-window_binding")
+		if computerconfig.ParseUIFeatures(off.features.Encode()) != off.features {
+			t.Fatalf("%s rollback did not survive forwarding", platform)
+		}
+		browser := []uiDispatchReceipt{{Server: "browser"}}
+		desktop := []uiDispatchReceipt{{Server: "computer"}}
+		if on.playbookForCall(browser) != off.playbookForCall(browser) {
+			t.Fatalf("%s browser guide changed", platform)
+		}
+		enabled, disabled := on.playbookForCall(desktop), off.playbookForCall(desktop)
+		if platform != "windows" {
+			if enabled != disabled || on.playbook() != off.playbook() {
+				t.Fatalf("%s desktop guide changed", platform)
+			}
+			continue
+		}
+		if !strings.Contains(disabled, "ui.computer.list_windows({}) for custom titles") || strings.Contains(disabled, "ui.window(") {
+			t.Fatal("rollback must retain the original Windows guidance")
+		}
+		for _, guide := range []string{enabled, on.playbook(), runtime("all").playbookForCall(desktop)} {
+			for _, want := range []string{"ui.computer.list_windows({})", "ui.window(pid, window_id).observe()", "strictly background"} {
+				if !strings.Contains(guide, want) {
+					t.Fatalf("Windows desktop guide missing %q", want)
+				}
+			}
+		}
+		if on.playbookForCall(desktop) != "" {
+			t.Fatal("repeated the window guidance")
 		}
 	}
 }

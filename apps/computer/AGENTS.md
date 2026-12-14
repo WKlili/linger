@@ -513,9 +513,12 @@
   booleans to `extensions/pi-mcp.mjs` and its sibling modules
   `pi-ui-obs-meta.mjs` / `pi-ui-compaction.mjs` / `pi-ui-masking.mjs` /
   `pi-think-gears.mjs`, default `"all"`) provides a
-  unified runtime rollback switch across the 10 CUA/Browser-Use optimization
+  unified runtime rollback switch across the CUA/Browser-Use optimization
   flags (`guide_v2`, `settle_v2`, `save_v2`, `ax_boost`, `browser_fast`, `mask`,
-  `think_gears`, `micro_prefix`, `app_hints`, `pip`). Prefix any flag with `-`
+  `think_gears`, `micro_prefix`, `app_hints`, `pip`, `window_binding`).
+  With `guide_v2`, `window_binding` directs Windows desktop tasks to use the
+  exact PID and window ID of a title match from `list_windows`. It changes
+  guidance only. Prefix any flag with `-`
   to disable it individually (for example `"-pip,-think_gears"`), or set `"off"`
   to restore legacy pre-overhaul behavior across Daemon, QuickJS runtime, and Pi
   extension (note: `micro_prefix` reverts the Daemon's local Pi skill-index
