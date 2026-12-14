@@ -210,7 +210,10 @@ jobs:
           docker-image: wintool
           ghcr-token: ${{ github.token }}
           diagnostics-upload-url: ${{ secrets.LINGER_DIAGNOSTICS_UPLOAD_URL }}
-          esigner-username: ${{ secrets.ESIGNER_USERNAME }}
+          # eSigner bills per signature, so only builds that publish a
+          # release sign; test builds stay unsigned. Without the username the
+          # signing script treats eSigner as not configured.
+          esigner-username: ${{ (github.event_name == 'push' || inputs.publish) && secrets.ESIGNER_USERNAME || '' }}
           esigner-password: ${{ secrets.ESIGNER_PASSWORD }}
           esigner-credential-id: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
           esigner-totp-secret: ${{ secrets.ESIGNER_TOTP_SECRET }}
