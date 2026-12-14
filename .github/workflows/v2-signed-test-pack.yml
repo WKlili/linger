@@ -90,7 +90,7 @@ jobs:
           REQUIRE_MACOS: ${{ inputs.require_macos_signing }}
           HAS_MACOS_DEVELOPER_ID: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 != '' && secrets.MACOS_DEVELOPER_ID_PASSWORD != '' }}
           HAS_MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY_JSON != '' }}
-          HAS_WINDOWS_SIGNING: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 != '' && secrets.WINDOWS_SIGNING_PASSWORD != '' }}
+          HAS_WINDOWS_SIGNING: ${{ secrets.ESIGNER_USERNAME != '' && secrets.ESIGNER_PASSWORD != '' && secrets.ESIGNER_CREDENTIAL_ID != '' && secrets.ESIGNER_TOTP_SECRET != '' }}
           HAS_UPDATE_KEY: ${{ secrets.DESKTOP_UPDATE_KEY_PEM != '' }}
         run: |
           set -euo pipefail
@@ -123,7 +123,7 @@ jobs:
             [ "$HAS_MACOS_DEVELOPER_ID" = true ] || echo "::warning::MACOS_DEVELOPER_ID_P12_BASE64 not set; macOS artifacts will be ad-hoc signed."
             [ "$HAS_UPDATE_KEY" = true ] || echo "::warning::DESKTOP_UPDATE_KEY_PEM not set; upgrade manifests will use an ephemeral Ed25519 test key."
           fi
-          [ "$HAS_WINDOWS_SIGNING" = true ] || echo "::warning::WINDOWS_SIGNING_P12_BASE64 not set; Windows binaries will be unsigned."
+          [ "$HAS_WINDOWS_SIGNING" = true ] || echo "::warning::ESIGNER_* secrets not set; Windows binaries will be unsigned."
 
   # -------------------------------------------------------------------------
   # Output 1A & 1C: Signed + Notarized macOS arm64 & Linux x64 Baseline Installers
@@ -242,7 +242,7 @@ jobs:
 
   # -------------------------------------------------------------------------
   # Output 1B: Signed Windows x64 Baseline Installer
-  # 100% reuses ./.github/actions/desktop-build + wintool + osslsigncode.
+  # 100% reuses ./.github/actions/desktop-build + wintool + Jsign (SSL.com eSigner).
   # -------------------------------------------------------------------------
   build-installer-win32:
     name: installer (win32-x64)
@@ -265,8 +265,10 @@ jobs:
           docker-image: wintool
           ghcr-token: ${{ github.token }}
           diagnostics-upload-url: ${{ secrets.LINGER_DIAGNOSTICS_UPLOAD_URL }}
-          windows-signing-p12-base64: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 }}
-          windows-signing-password: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+          esigner-username: ${{ secrets.ESIGNER_USERNAME }}
+          esigner-password: ${{ secrets.ESIGNER_PASSWORD }}
+          esigner-credential-id: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          esigner-totp-secret: ${{ secrets.ESIGNER_TOTP_SECRET }}
           upload-artifacts: "false"
       - name: Write platform SHA256SUMS.txt
         shell: bash
@@ -308,7 +310,7 @@ jobs:
   # Output 2: 2+1 Signed Upgrade Kit (step-00..step-04) + Local Test Feed Server
   # Compiles real web/installer/node-services/teamhub/computer-daemon/faulty-go
   # payloads for all 3 targets, signs macOS Mach-O binaries with rcodesign and
-  # Windows .exe binaries with osslsigncode, packs unified atomic `backend`
+  # Windows .exe binaries through SSL.com eSigner, packs unified atomic `backend`
   # bundles, and Ed25519-signs every Schema 3 app-manifest.json with
   # DESKTOP_UPDATE_KEY_PEM (matching built-in UPDATE_PUBLIC_KEY).
   # -------------------------------------------------------------------------
@@ -338,13 +340,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP"
           echo "RCODESIGN=$RUNNER_TEMP/$name/rcodesign" >>"$GITHUB_ENV"
 
-      - name: Install osslsigncode for Windows binary signing
+      - name: Install Jsign for Windows binary signing
         if: needs.prepare.outputs.has_windows_signing == 'true'
         shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 update -q &&
-            sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y -q osslsigncode
+        run: scripts/ci/windows-sign.sh install
 
       - name: Build real 2+1 payloads for step-00..step-04
         shell: bash
@@ -462,13 +461,15 @@ jobs:
             )
           done
 
-      - name: Sign macOS (rcodesign) and Windows (osslsigncode) binaries in unified backend packs
+      - name: Sign macOS (rcodesign) and Windows (eSigner) binaries in unified backend packs
         shell: bash
         env:
           MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
           MACOS_DEVELOPER_ID_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_PASSWORD }}
-          WINDOWS_SIGNING_P12_BASE64: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 }}
-          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+          ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
+          ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
+          ESIGNER_CREDENTIAL_ID: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
         run: |
           set -euo pipefail
           umask 077
@@ -514,10 +515,8 @@ jobs:
             fi
           fi
 
-          if [ -n "$WINDOWS_SIGNING_P12_BASE64" ]; then
-            base64 -d <<<"$WINDOWS_SIGNING_P12_BASE64" >"$keys/authenticode.p12"
-            printf '%s' "$WINDOWS_SIGNING_PASSWORD" >"$keys/authenticode.password"
-            for exe in \
+          if scripts/ci/windows-sign.sh configured; then
+            scripts/ci/windows-sign.sh sign \
               "$stage/teamhub-v0/win32-x64/teamhub.exe" \
               "$stage/teamhub-v0/win32-x64/migrate.exe" \
               "$stage/teamhub-v0/win32-x64/account.exe" \
@@ -529,15 +528,7 @@ jobs:
               "$stage/teamhub-faulty/win32-x64/account.exe" \
               "$stage/daemon-v0/win32-x64/linger-computer-daemon.exe" \
               "$stage/daemon-v2/win32-x64/linger-computer-daemon.exe" \
-              "$stage/teamhub-cli/teamhub.exe"; do
-              echo "osslsigncode: signing $(basename "$exe") ($(dirname "$exe"))"
-              osslsigncode sign \
-                -pkcs12 "$keys/authenticode.p12" \
-                -readpass "$keys/authenticode.password" \
-                -n Linger -h sha256 -ts http://timestamp.digicert.com \
-                -in "$exe" -out "${exe}.signed"
-              mv "${exe}.signed" "$exe"
-            done
+              "$stage/teamhub-cli/teamhub.exe"
           fi
 
       - name: Assemble, Ed25519-sign, and verify all 5 steps (step-00..step-04)

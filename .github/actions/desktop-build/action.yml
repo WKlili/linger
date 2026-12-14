@@ -29,11 +29,17 @@ inputs:
   macos-window-share-bin:
     description: Precompiled macOS linger-window-share Mach-O helper to bundle beside linger-computer-daemon.
     default: ""
-  windows-signing-p12-base64:
-    description: Base64-encoded Windows Authenticode .p12 certificate.
+  esigner-username:
+    description: SSL.com account username that owns the Windows code signing certificate.
     default: ""
-  windows-signing-password:
-    description: Password for the Windows Authenticode .p12 certificate.
+  esigner-password:
+    description: SSL.com account password.
+    default: ""
+  esigner-credential-id:
+    description: eSigner credential ID of the Windows code signing certificate.
+    default: ""
+  esigner-totp-secret:
+    description: eSigner TOTP secret of the Windows code signing certificate.
     default: ""
   upload-artifacts:
     description: Upload individual release files as workflow artifacts (set false when caller uploads grouped test artifacts).
@@ -179,28 +185,28 @@ runs:
         fi
         tar -xzf "$cached" -C "$RUNNER_TEMP"
         echo "RCODESIGN=$RUNNER_TEMP/$name/rcodesign" >>"$GITHUB_ENV"
-    - name: Install osslsigncode
+    - name: Install Jsign
       if: inputs.target == 'win32-x64'
       shell: bash
       env:
-        WINDOWS_SIGNING_P12_BASE64: ${{ inputs.windows-signing-p12-base64 }}
+        ESIGNER_USERNAME: ${{ inputs.esigner-username }}
+        ESIGNER_PASSWORD: ${{ inputs.esigner-password }}
+        ESIGNER_CREDENTIAL_ID: ${{ inputs.esigner-credential-id }}
+        ESIGNER_TOTP_SECRET: ${{ inputs.esigner-totp-secret }}
       run: |
-        if [ -z "$WINDOWS_SIGNING_P12_BASE64" ]; then
-          echo "Skipping osslsigncode install: WINDOWS_SIGNING_P12_BASE64 is not set."
+        if ! scripts/ci/windows-sign.sh configured; then
+          echo "Skipping Jsign install: eSigner is not configured."
           exit 0
         fi
-        sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 update -q &&
-          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y -q osslsigncode
-    # Optional signing material goes to files only rcodesign, openssl and
-    # osslsigncode read; each is skipped when its secret is empty.
+        scripts/ci/windows-sign.sh install
+    # Optional macOS signing material goes to files only rcodesign and
+    # openssl read; each is skipped when its secret is empty.
     - name: Write signing files
       shell: bash
       env:
         MACOS_DEVELOPER_ID_P12_BASE64: ${{ inputs.macos-developer-id-p12-base64 }}
         MACOS_DEVELOPER_ID_PASSWORD: ${{ inputs.macos-developer-id-password }}
         MACOS_NOTARY_KEY_JSON: ${{ inputs.macos-notary-key-json }}
-        WINDOWS_SIGNING_P12_BASE64: ${{ inputs.windows-signing-p12-base64 }}
-        WINDOWS_SIGNING_PASSWORD: ${{ inputs.windows-signing-password }}
         TARGET: ${{ inputs.target }}
       run: |
         set -euo pipefail
@@ -217,12 +223,6 @@ runs:
             echo "MACOS_NOTARY_KEY=$keys/notary.json" >>"$GITHUB_ENV"
           fi
         fi
-        if [ "$TARGET" = win32-x64 ] && [ -n "$WINDOWS_SIGNING_P12_BASE64" ]; then
-          base64 -d <<<"$WINDOWS_SIGNING_P12_BASE64" >"$keys/authenticode.p12"
-          printf '%s' "$WINDOWS_SIGNING_PASSWORD" >"$keys/authenticode.password"
-          echo "WINDOWS_SIGNING_P12=$keys/authenticode.p12" >>"$GITHUB_ENV"
-          echo "WINDOWS_SIGNING_PASSWORD_FILE=$keys/authenticode.password" >>"$GITHUB_ENV"
-        fi
     - name: Build and package ${{ inputs.target }}
       shell: bash
       env:
@@ -231,6 +231,10 @@ runs:
         LINGER_DIAGNOSTICS_UPLOAD_URL: ${{ inputs.diagnostics-upload-url }}
         DESKTOP_REQUIRE_MACOS_SIGNING: ${{ inputs.require-macos-signing }}
         LINGER_MACOS_WINDOW_SHARE_BIN: ${{ inputs.macos-window-share-bin }}
+        ESIGNER_USERNAME: ${{ inputs.esigner-username }}
+        ESIGNER_PASSWORD: ${{ inputs.esigner-password }}
+        ESIGNER_CREDENTIAL_ID: ${{ inputs.esigner-credential-id }}
+        ESIGNER_TOTP_SECRET: ${{ inputs.esigner-totp-secret }}
       run: scripts/ci/desktop-release.sh build ${{ inputs.target }}
     - name: Prune unused Go build cache entries
       if: success() && steps.gobuild.outputs.cache-hit != 'true'

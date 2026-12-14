@@ -69,9 +69,9 @@ set -euo pipefail
 #   MACOS_NOTARY_KEY             App Store Connect API key JSON; notarizes and staples
 #   DESKTOP_UPDATE_KEY           Ed25519 PEM file that signs the update manifest; without
 #                                it the release has no manifest and offers no update
-#   WINDOWS_SIGNING_P12, WINDOWS_SIGNING_PASSWORD_FILE
-#                                Authenticode .p12 and a file with its password for
-#                                the setup program (osslsigncode); unsigned without
+#   ESIGNER_USERNAME, ESIGNER_PASSWORD, ESIGNER_CREDENTIAL_ID, ESIGNER_TOTP_SECRET, JSIGN_JAR
+#                                SSL.com eSigner signing of the setup program
+#                                (scripts/ci/windows-sign.sh); unsigned without
 #   CI_API_V4_URL, CI_PROJECT_ID, CI_JOB_TOKEN
 #                                GitLab CI's own variables for gitlab-upload
 #   DESKTOP_PACKAGE_NAME         generic package of the dry-run files (linger-desktop-dry-run)
@@ -482,15 +482,10 @@ package_windows() {
   ensure_docker_image wintool "$desktop/packaging/win"
   (cd "$desktop" && python3 packaging/win/package.py --out "$pkg")
   setup="$pkg/Linger-$version-x64-setup.exe"
-  if [[ -n "${WINDOWS_SIGNING_P12:-}" ]]; then
-    command -v osslsigncode >/dev/null || die "WINDOWS_SIGNING_P12 is set but osslsigncode is not installed"
-    osslsigncode sign -pkcs12 "$WINDOWS_SIGNING_P12" \
-      -readpass "${WINDOWS_SIGNING_PASSWORD_FILE:?WINDOWS_SIGNING_PASSWORD_FILE is required with WINDOWS_SIGNING_P12}" \
-      -n Linger -h sha256 -ts http://timestamp.digicert.com \
-      -in "$setup" -out "$setup.signed"
-    mv "$setup.signed" "$setup"
+  if "$repo_root/scripts/ci/windows-sign.sh" configured; then
+    "$repo_root/scripts/ci/windows-sign.sh" sign "$setup"
   else
-    echo "desktop-release: no Authenticode certificate; the setup program is unsigned" >&2
+    echo "desktop-release: eSigner is not configured; the setup program is unsigned" >&2
   fi
   mv "$setup" "$assets/Linger-$version-windows-x64-setup.exe"
   mv "$pkg/Linger-$version-x64.zip" "$assets/Linger-$version-windows-x64-portable.zip"

@@ -425,7 +425,7 @@ This test kit was built by GitHub Actions (\`v2-signed-test-pack.yml\`, **non-re
 - **DB Schema Epoch**: \`${dbSchemaEpoch}\` (\`step-03\` / \`step-04\` bump to \`${dbSchemaEpoch + 1}\` with \`rollbackSafe: false\`)
 - **Manifest Ed25519 Key**: \`${signedWith}\`
 - **macOS Binary Code Signing**: \`${macosSigned ? "Developer ID (rcodesign + hardened runtime)" : "unsigned / dry-run"}\`
-- **Windows Binary Code Signing**: \`${windowsSigned ? "Authenticode (osslsigncode)" : "unsigned / dry-run"}\`
+- **Windows Binary Code Signing**: \`${windowsSigned ? "Authenticode (SSL.com eSigner)" : "unsigned / dry-run"}\`
 - **Manifest URL Mode**: \`${isPortable ? "portable feed-relative (works on any localhost / LAN / HTTPS tunnel without re-signing)" : baseUrl}\`
 
 ---

@@ -115,7 +115,7 @@ jobs:
           GH_TOKEN: ${{ env.RELEASE_REPO == github.repository && github.token || secrets.LINGER_RELEASE_TOKEN }}
           HAS_RELEASE_TOKEN: ${{ secrets.LINGER_RELEASE_TOKEN != '' }}
           HAS_MACOS_DEVELOPER_ID: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 != '' && secrets.MACOS_DEVELOPER_ID_PASSWORD != '' }}
-          HAS_WINDOWS_SIGNING: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 != '' && secrets.WINDOWS_SIGNING_PASSWORD != '' }}
+          HAS_WINDOWS_SIGNING: ${{ secrets.ESIGNER_USERNAME != '' && secrets.ESIGNER_PASSWORD != '' && secrets.ESIGNER_CREDENTIAL_ID != '' && secrets.ESIGNER_TOTP_SECRET != '' }}
           HAS_UPDATE_KEY: ${{ secrets.DESKTOP_UPDATE_KEY_PEM != '' }}
         run: |
           set -euo pipefail
@@ -469,21 +469,20 @@ jobs:
           tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP"
           echo "RCODESIGN=$RUNNER_TEMP/$name/rcodesign" >>"$GITHUB_ENV"
 
-      - name: Install osslsigncode for Windows binary signing
+      - name: Install Jsign for Windows binary signing
         if: needs.plan.outputs.has_windows_signing == 'true'
         shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 update -q &&
-            sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y -q osslsigncode
+        run: scripts/ci/windows-sign.sh install
 
       - name: Build, sign, and pack unified backend bundles
         shell: bash
         env:
           MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
           MACOS_DEVELOPER_ID_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_PASSWORD }}
-          WINDOWS_SIGNING_P12_BASE64: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 }}
-          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+          ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
+          ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
+          ESIGNER_CREDENTIAL_ID: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
         run: |
           set -euo pipefail
           umask 077
@@ -561,23 +560,13 @@ jobs:
           fi
 
           win_signed="none"
-          if [ -n "$WINDOWS_SIGNING_P12_BASE64" ]; then
-            base64 -d <<<"$WINDOWS_SIGNING_P12_BASE64" >"$keys/authenticode.p12"
-            printf '%s' "$WINDOWS_SIGNING_PASSWORD" >"$keys/authenticode.password"
-            for exe in \
+          if scripts/ci/windows-sign.sh configured; then
+            scripts/ci/windows-sign.sh sign \
               "$stage/teamhub/win32-x64/teamhub.exe" \
               "$stage/teamhub/win32-x64/migrate.exe" \
               "$stage/teamhub/win32-x64/account.exe" \
               "$stage/daemon/win32-x64/linger-computer-daemon.exe" \
-              "$stage/teamhub-cli/teamhub.exe"; do
-              echo "osslsigncode: signing $(basename "$exe")"
-              osslsigncode sign \
-                -pkcs12 "$keys/authenticode.p12" \
-                -readpass "$keys/authenticode.password" \
-                -n Linger -h sha256 -ts http://timestamp.digicert.com \
-                -in "$exe" -out "${exe}.signed"
-              mv "${exe}.signed" "$exe"
-            done
+              "$stage/teamhub-cli/teamhub.exe"
             win_signed="authenticode"
           fi
 

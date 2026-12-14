@@ -210,8 +210,10 @@ jobs:
           docker-image: wintool
           ghcr-token: ${{ github.token }}
           diagnostics-upload-url: ${{ secrets.LINGER_DIAGNOSTICS_UPLOAD_URL }}
-          windows-signing-p12-base64: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 }}
-          windows-signing-password: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+          esigner-username: ${{ secrets.ESIGNER_USERNAME }}
+          esigner-password: ${{ secrets.ESIGNER_PASSWORD }}
+          esigner-credential-id: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          esigner-totp-secret: ${{ secrets.ESIGNER_TOTP_SECRET }}
 
   macos-smoke:
     needs: [prepare, build]
