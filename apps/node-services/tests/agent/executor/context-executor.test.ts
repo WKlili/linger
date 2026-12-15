@@ -65,15 +65,18 @@ import type {
   RuntimeStatusSession,
   RuntimeStatusUpdate,
 } from "../../../src/agent/executor/runtime-status.js";
-import type {
-  AgentInput,
-  AgentProvider,
-  AgentRun,
-  ExecutionSpec,
-  ProviderSessionOptions,
-  ProviderSteerOptions,
-  RunResult,
-  RuntimeSession,
+import {
+  ProviderRunYieldedError,
+  RuntimeExecutionError,
+  type AgentInput,
+  type AgentProvider,
+  type AgentRun,
+  type ExecutionSpec,
+  type ProviderSessionOptions,
+  type ProviderSteerOptions,
+  type RunEvent,
+  type RunResult,
+  type RuntimeSession,
 } from "../../../src/agent/executor/provider.js";
 import type { Message } from "../../../src/agent/executor/types.js";
 import { TestContextRuntimeState as ContextRuntimeState } from "../test-support/context-runtime-state.js";
@@ -3112,5 +3115,360 @@ describe("ContextExecutor activation abort", () => {
     expect(preflights).toEqual([]);
     expect(activations).toEqual([]);
     await shell.stop();
+  });
+});
+
+describe("ContextExecutor silent session recovery for long alter_ego tasks", () => {
+  const taskRef: ExecutionContextRef = {
+    kind: "alter_ego",
+    agentId: "agent-1",
+    taskId: "task-long-1",
+  };
+
+  const createRecoveryHarness = async (
+    script: (attempt: {
+      readonly activationIndex: number;
+      readonly startIndex: number;
+      readonly input: AgentInput;
+      readonly spec: ExecutionSpec;
+    }) => {
+      readonly events?: readonly RunEvent[];
+      readonly waitBeforeOutcome?: Promise<void>;
+      readonly outcome: "complete" | "yield" | "context_too_long";
+      readonly finalResponse?: string;
+    },
+  ) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "context-shell-rec-"));
+    temporaryDirectories.push(root);
+    let activationIndex = 0;
+    let startIndex = 0;
+    const activations: Array<{
+      readonly mode: "start" | "resume";
+      readonly sessionId: string;
+    }> = [];
+    const starts: Array<{
+      readonly activationIndex: number;
+      readonly input: AgentInput;
+      readonly spec: ExecutionSpec;
+    }> = [];
+    const terminals: RunTerminalEvent[] = [];
+
+    const activator: ContextRuntimeActivator<TestRuntime> = {
+      async activate(request) {
+        activationIndex += 1;
+        const currentActivation = activationIndex;
+        const sessionId = `pi-session-${currentActivation}`;
+        activations.push({ mode: request.mode, sessionId });
+        const runtimeSession: RuntimeSession = {
+          provider: "pi",
+          sessionId,
+          lingerMaterialized: false,
+        };
+        const provider: AgentProvider = {
+          createSession: vi.fn(async () => runtimeSession),
+          resumeSession: vi.fn(async () => runtimeSession),
+          startRun: vi.fn(
+            async (
+              _session: RuntimeSession,
+              input: AgentInput,
+              spec: ExecutionSpec = {},
+            ): Promise<AgentRun> => {
+              startIndex += 1;
+              starts.push({ activationIndex: currentActivation, input, spec });
+              const step = script({
+                activationIndex: currentActivation,
+                startIndex,
+                input,
+                spec,
+              });
+              const events = step.events ?? [];
+              return {
+                events: {
+                  async *[Symbol.asyncIterator]() {
+                    yield { type: "run.started" };
+                    for (const ev of events) yield ev;
+                  },
+                },
+                wait: async () => {
+                  if (step.waitBeforeOutcome) {
+                    await step.waitBeforeOutcome;
+                  }
+                  if (step.outcome === "yield") {
+                    throw new ProviderRunYieldedError({
+                      provider: "pi",
+                      sessionId,
+                      lingerMaterialized: true,
+                    });
+                  }
+                  if (step.outcome === "context_too_long") {
+                    throw new RuntimeExecutionError({
+                      code: "context_too_long",
+                      runtime_type: "pi",
+                    });
+                  }
+                  return { finalResponse: step.finalResponse ?? "task done" };
+                },
+                cancel: () => undefined,
+              };
+            },
+          ),
+          close: vi.fn(async () => undefined),
+          steer: vi.fn(),
+        };
+        return {
+          ref: request.ref,
+          provider,
+          runtimeName: "pi",
+          runtimeSession,
+          sessionSpec: {
+            workingDirectory: root,
+            threadName: "task-long-1",
+            sandboxMode: "workspace-write",
+            resources: { mcpServers: [] },
+          },
+          setActiveRunContext: () => undefined,
+          deactivate: async () => undefined,
+        };
+      },
+    };
+
+    const statePort = new ContextRuntimeState({
+      databasePath: path.join(root, "runtime.sqlite"),
+      ref: taskRef,
+    });
+    let clearedPrevious: { providerType: "pi"; sessionId: string } | null =
+      null;
+    const baseClear = statePort.clearRuntimeSession.bind(statePort);
+    const wrappedState: ContextRuntimeState & {
+      consumeClearedSession(): { providerType: "pi"; sessionId: string } | null;
+    } = Object.assign(statePort, {
+      clearRuntimeSession(options?: {
+        readonly recoveryReason?: "session_not_found" | "context_too_long";
+        readonly sessionMaterialized?: boolean;
+      }) {
+        const current = statePort.getRuntimeSession() as {
+          provider?: string;
+          sessionId?: string;
+          lingerMaterialized?: boolean;
+        } | null;
+        const cleared = baseClear();
+        if (
+          cleared &&
+          current?.provider === "pi" &&
+          typeof current.sessionId === "string" &&
+          (current.lingerMaterialized !== false || options?.sessionMaterialized)
+        ) {
+          clearedPrevious = {
+            providerType: "pi",
+            sessionId: current.sessionId,
+          };
+        }
+        return cleared;
+      },
+      consumeClearedSession() {
+        const prev = clearedPrevious;
+        clearedPrevious = null;
+        return prev;
+      },
+    });
+
+    const executor = await createStandaloneExecutor<TestRuntime>({
+      activator,
+      stateFactory: async () => wrappedState,
+      options: {
+        ref: taskRef,
+        actorId: "actor-agent-1",
+        tenantId: "tenant-test",
+        agent: { name: "Task Agent", instructions: "complete the task" },
+        runtime: localRuntime,
+        resources: { skills: [], mcpServers: [] },
+        features: testFeaturePorts(taskRef),
+        onRunTerminal: (event) => terminals.push(event),
+      },
+    });
+    return { executor, state: wrappedState, activations, starts, terminals };
+  };
+
+  it("silently restarts the native session and finishes the same run after yield and context_too_long", async () => {
+    const harness = await createRecoveryHarness(({ startIndex }) => {
+      if (startIndex === 1) {
+        return {
+          events: [
+            {
+              type: "tool.called",
+              callId: "c-1",
+              toolName: "write",
+              input: { path: "a.js" },
+            },
+          ],
+          outcome: "yield",
+        };
+      }
+      if (startIndex === 2) {
+        return {
+          events: [
+            {
+              type: "tool.called",
+              callId: "c-2",
+              toolName: "write",
+              input: { path: "b.js" },
+            },
+          ],
+          outcome: "context_too_long",
+        };
+      }
+      return { outcome: "complete", finalResponse: "all steps finished" };
+    });
+
+    const { runId } = await harness.executor.submitTrustedTurn([
+      {
+        ...message("brief-1", "Build the full game"),
+        sourceInboxIds: ["meta:agent-1:task-long-1"],
+      },
+    ]);
+    await harness.executor.start();
+    await eventually(() => expect(harness.terminals).toHaveLength(1));
+    await harness.executor.stop();
+
+    expect(harness.terminals[0]).toMatchObject({
+      runId,
+      terminal: { type: "succeeded", finalResponse: "all steps finished" },
+    });
+    expect(harness.activations).toEqual([
+      { mode: "start", sessionId: "pi-session-1" },
+      { mode: "start", sessionId: "pi-session-2" },
+    ]);
+    expect(harness.starts).toHaveLength(3);
+    expect(harness.starts[2]!.spec.previousSession).toEqual({
+      providerType: "pi",
+      sessionId: "pi-session-1",
+    });
+    expect(harness.starts[2]!.input.text).toContain("already ran some steps");
+    expect(harness.starts[2]!.input.text).toContain("Build the full game");
+  });
+
+  it("bounds repeated context_too_long session recoveries per run instead of looping forever", async () => {
+    const harness = await createRecoveryHarness(({ startIndex }) => ({
+      events: [
+        {
+          type: "tool.called",
+          callId: `c-${startIndex}`,
+          toolName: "bash",
+          input: { command: "echo step" },
+        },
+      ],
+      outcome: "context_too_long",
+    }));
+
+    const { runId } = await harness.executor.submitTrustedTurn([
+      {
+        ...message("brief-loop", "Endless work"),
+        sourceInboxIds: ["meta:agent-1:task-long-1"],
+      },
+    ]);
+    await harness.executor.start();
+    await eventually(() => expect(harness.terminals).toHaveLength(1));
+    await harness.executor.stop();
+
+    expect(harness.terminals[0]).toMatchObject({
+      runId,
+      terminal: {
+        type: "failed",
+      },
+    });
+    expect(harness.state.getLocalRun(runId)?.status).toBe("failed");
+    // 1 initial session + at most 3 bounded context_too_long recoveries = 4 starts.
+    expect(harness.activations).toHaveLength(4);
+    expect(harness.starts).toHaveLength(4);
+  });
+
+  it("fails immediately without restarting when a fresh task hits context_too_long with zero progress", async () => {
+    const harness = await createRecoveryHarness(() => ({
+      outcome: "context_too_long",
+    }));
+
+    const { runId } = await harness.executor.submitTrustedTurn([
+      {
+        ...message("brief-huge", "Oversized prompt"),
+        sourceInboxIds: ["meta:agent-1:task-long-1"],
+      },
+    ]);
+    await harness.executor.start();
+    await eventually(() => expect(harness.terminals).toHaveLength(1));
+    await harness.executor.stop();
+
+    expect(harness.terminals[0]).toMatchObject({
+      runId,
+      terminal: {
+        type: "failed",
+      },
+    });
+    expect(harness.state.getLocalRun(runId)?.status).toBe("failed");
+    expect(harness.activations).toHaveLength(1);
+    expect(harness.starts).toHaveLength(1);
+  });
+
+  it("preserves confirmed applied user steers across silent session recovery even without transcript export", async () => {
+    let releaseAttempt1!: () => void;
+    const attempt1Gate = new Promise<void>((resolve) => {
+      releaseAttempt1 = resolve;
+    });
+    const harness = await createRecoveryHarness(({ startIndex }) => {
+      if (startIndex === 1) {
+        return {
+          waitBeforeOutcome: attempt1Gate,
+          outcome: "context_too_long",
+        };
+      }
+      if (startIndex === 2) {
+        return {
+          events: [
+            {
+              type: "tool.called",
+              callId: "c-2",
+              toolName: "read",
+              input: { path: "preview.html" },
+            },
+          ],
+          outcome: "context_too_long",
+        };
+      }
+      return { outcome: "complete", finalResponse: "preview only done" };
+    });
+
+    const { runId } = await harness.executor.submitTrustedTurn([
+      {
+        ...message("brief-orig", "Build and deploy the site"),
+        sourceInboxIds: ["meta:agent-1:task-long-1"],
+      },
+    ]);
+    await harness.executor.start();
+    await eventually(() => expect(harness.starts).toHaveLength(1));
+
+    // Apply a narrowing user steer while attempt 1 is active, then fail attempt 1 with context_too_long.
+    await expect(
+      harness.executor.steerActiveTurn({
+        ...message("steer-narrow", "Only preview, do NOT deploy"),
+        sourceInboxIds: ["meta:agent-1:task-long-1"],
+      }),
+    ).resolves.toBe(runId);
+    releaseAttempt1();
+
+    await eventually(() => expect(harness.terminals).toHaveLength(1));
+    await harness.executor.stop();
+
+    expect(harness.terminals[0]).toMatchObject({
+      runId,
+      terminal: { type: "succeeded", finalResponse: "preview only done" },
+    });
+    expect(harness.starts).toHaveLength(3);
+    // Both recovery #1 (start 2) and recovery #2 (start 3) preserve the original brief + applied steer exactly once.
+    for (const recovered of [harness.starts[1]!, harness.starts[2]!]) {
+      expect(recovered.input.text).toContain("Build and deploy the site");
+      expect(recovered.input.text).toContain("Only preview, do NOT deploy");
+      expect(
+        recovered.input.text.split("Only preview, do NOT deploy").length - 1,
+      ).toBe(1);
+    }
   });
 });

@@ -23,9 +23,48 @@ func validSessionRecoveryReason(reason string) bool {
 	return reason == "" || reason == "session_not_found" || reason == "context_too_long"
 }
 
+// runtimeSessionIsReservedUnmaterialized reports whether a persisted Runtime
+// Session JSON holds only a reserved pre-first-run identity (Claude/Pi
+// checkpointed before its first turn with lingerMaterialized: false).
+func runtimeSessionIsReservedUnmaterialized(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var payload struct {
+		LingerMaterialized *bool `json:"lingerMaterialized"`
+		NativeSession      *struct {
+			LingerMaterialized *bool `json:"lingerMaterialized"`
+		} `json:"nativeSession"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return false
+	}
+	if payload.NativeSession != nil && payload.NativeSession.LingerMaterialized != nil {
+		return !*payload.NativeSession.LingerMaterialized
+	}
+	if payload.LingerMaterialized != nil {
+		return !*payload.LingerMaterialized
+	}
+	return false
+}
+
+// runtimeSessionStartsFresh reports whether the Context currently has no
+// materialized native session (either no session row exists or only a reserved
+// pre-first-run Claude/Pi session identity is checkpointed).
+func runtimeSessionStartsFresh(ctx context.Context, queries *store.Queries, contextKey string) (bool, error) {
+	sessionRow, err := queries.GetAgentRuntimeSession(ctx, contextKey)
+	if isNoRows(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return runtimeSessionIsReservedUnmaterialized(sessionRow.Session), nil
+}
+
 // recentMessagesForFreshSession returns up to five recent product messages
 // preceding this Run's first input when the Context currently holds no
-// persisted Runtime Session. On a retried attempt (attemptCount > 1), replies
+// materialized Runtime Session. On a retried attempt (attemptCount > 1), replies
 // authored by this Agent after the Run's first input are also included so a
 // restarted session sees what the failed attempt already posted. Active
 // session resumes pay only one primary-key lookup and skip the history query.
@@ -36,11 +75,8 @@ func recentMessagesForFreshSession(
 	initial []StoredRuntimeInput,
 	attemptCount int32,
 ) (*RecentMessages, error) {
-	_, err := queries.GetAgentRuntimeSession(ctx, owner.ContextKey)
-	if err == nil {
-		return nil, nil
-	}
-	if !isNoRows(err) {
+	fresh, err := runtimeSessionStartsFresh(ctx, queries, owner.ContextKey)
+	if err != nil || !fresh {
 		return nil, err
 	}
 	inboxID := primaryRecentMessagesInbox(owner, initial)

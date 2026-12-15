@@ -176,6 +176,22 @@ func filterAndWarnRunUsage(ctx context.Context, raw json.RawMessage, runtimeType
 	return usages
 }
 
+// runHasRecordedOperation reports whether operationID was already registered on
+// the Run's usage map when the Operation started, allowing a late terminal
+// usage write to land idempotently after a requeue cleared run.Epoch while the
+// caller's Context epoch is still active.
+func runHasRecordedOperation(rawUsage []byte, operationID string) bool {
+	if len(rawUsage) == 0 || operationID == "" {
+		return false
+	}
+	var byOperation map[string]json.RawMessage
+	if json.Unmarshal(rawUsage, &byOperation) != nil {
+		return false
+	}
+	_, ok := byOperation[operationID]
+	return ok
+}
+
 // RecordRunOperation keeps one entry per Runner Operation on its Run, and
 // lands a terminal's usage once. Invalid usage entries are logged and
 // skipped; they never fail the write.
@@ -192,7 +208,11 @@ func (s *Service) RecordRunOperation(ctx context.Context, input RecordRunOperati
 		if err != nil {
 			return false, err
 		}
-		if run.Epoch.String != input.Epoch {
+		lateRequeuedUsage := len(input.Usage) > 0 &&
+			run.Status == "queued" &&
+			!run.Epoch.Valid &&
+			runHasRecordedOperation(run.Usage, input.OperationID)
+		if run.Epoch.String != input.Epoch && !lateRequeuedUsage {
 			return false, ErrFenced
 		}
 		if err := queries.RecordAgentLocalRunOperation(ctx, store.RecordAgentLocalRunOperationParams{

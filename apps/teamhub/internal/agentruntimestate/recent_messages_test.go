@@ -98,3 +98,43 @@ func TestTruncateRunes(t *testing.T) {
 		t.Fatalf("got (%q, %v), want (%q, false)", body, truncated, "short")
 	}
 }
+
+func TestRuntimeSessionIsReservedUnmaterialized(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{
+			name: "wrapped pi reserved session",
+			raw:  `{"nativeSession":{"provider":"pi","sessionId":"pi-1","lingerMaterialized":false}}`,
+			want: true,
+		},
+		{
+			name: "top-level reserved session",
+			raw:  `{"provider":"pi","sessionId":"pi-1","lingerMaterialized":false}`,
+			want: true,
+		},
+		{
+			name: "materialized pi session",
+			raw:  `{"nativeSession":{"provider":"pi","sessionId":"pi-1","lingerMaterialized":true}}`,
+			want: false,
+		},
+		{
+			name: "codex thread session",
+			raw:  `{"threadId":"thread-1"}`,
+			want: false,
+		},
+		{
+			name: "empty",
+			raw:  ``,
+			want: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := runtimeSessionIsReservedUnmaterialized([]byte(tc.raw)); got != tc.want {
+				t.Fatalf("runtimeSessionIsReservedUnmaterialized(%s) = %v, want %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}

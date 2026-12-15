@@ -463,11 +463,19 @@ take precedence.
 - `previous_session` on `operation.start` goes only to Computer 0.63.0 or later
   (`FIRST_PREVIOUS_SESSION_COMPUTER_VERSION`), because older Computers reject
   unknown envelope fields and close the connection. On `session_not_found` or
-  `context_too_long`, `RunLoop` requeues the Run once, clears the persisted
-  Runtime Session with `recovery_reason`, and reactivates in a fresh native
-  session so the Run resumes with inlined recent messages and an exported
-  transcript referenced in `<system-reminder>` (wire field gated on Computer
-  0.63.0+; current Daemon builds write `./playground/.previous-context/<idx>.md`).
+  `context_too_long`, `RunLoop` silently requeues the Run, clears the persisted
+  Runtime Session with `recovery_reason` (asserting `sessionMaterialized: true`
+  when prior progress occurred so first-run Pi/Claude sessions still export
+  their transcript), and reactivates in a fresh native session so the Run
+  resumes with inlined recent messages and an exported transcript referenced in
+  `<system-reminder>` (wire field gated on Computer 0.63.0+; current Daemon
+  builds write `./playground/.previous-context/<idx>.md`). Fresh-session runs
+  with durable in-run progress (tool calls, file changes, or confirmed applied
+  steers, which are preserved into the fresh claim) and previously yielded runs
+  can recover silently from `context_too_long` up to
+  `MAX_CONTEXT_TOO_LONG_SESSION_RECOVERIES_PER_RUN` (3) times per Run, while
+  zero-progress fresh-session `context_too_long` failures fail immediately
+  without looping.
 - Pi idle session compaction (`execute` `session_compact` with
   `runtime_type: "pi"`) goes only to Computer 0.65.0 or later
   (`FIRST_PI_SESSION_COMPACTION_COMPUTER_VERSION`), because older Computers

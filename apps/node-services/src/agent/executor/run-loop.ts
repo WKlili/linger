@@ -293,6 +293,9 @@ interface LocalRunExecution {
   readonly startedAt: number;
   readonly startedAtMonotonic: number;
   readonly provenance: RuntimeInputProvenance;
+  /** Initial-input provenance only, matching TeamHub OpenRuntimeStatus initial_source_ids validation even when cross-inbox steers are replayed on recovery. */
+  readonly statusProvenance: RuntimeInputProvenance;
+  readonly initialMessageIds: ReadonlySet<string>;
   readonly kind: ReturnType<typeof runKind>;
   readonly resumesAttempt: boolean;
   readonly runContext: ProviderRunContext;
@@ -308,6 +311,8 @@ interface LocalRunExecution {
   readonly startedFreshSession: boolean;
   readonly priorAttemptInterrupted: boolean;
   hadPriorProgress: boolean;
+  /** True once this execution accumulated native session progress beyond a single failing initial turn (tool/file activity). */
+  hadSessionProgress: boolean;
   run: AgentRun | null;
   runtimeStatus: RuntimeStatusSession | null;
   runtimeStatusOpening: Promise<RuntimeStatusSession | null> | null;
@@ -357,10 +362,20 @@ export class RunLoop {
     | ((runId: string, messages: NonEmptyReadonlyArray<Message>) => void)
     | undefined;
   readonly #onWorkStateRefreshed: (() => void) | undefined;
-  readonly #canRecoverSession: ((runId: string) => boolean) | undefined;
+  readonly #canRecoverSession:
+    | ((
+        runId: string,
+        reason: SessionRecoveryReason,
+        hadPriorProgress: boolean,
+      ) => boolean)
+    | undefined;
   readonly #consumePartialWorkRecovery:
     | ((runId: string) => boolean)
     | undefined;
+  readonly #peekRecoveredSteerMessages:
+    | ((runId: string) => readonly Message[] | undefined)
+    | undefined;
+  readonly #clearRecoveredSteerMessages: ((runId: string) => void) | undefined;
   readonly #onSessionRecoveryFailed: ((runId: string) => void) | undefined;
   readonly #onBeforeSessionClear: (() => Promise<void>) | undefined;
   readonly #onSessionRecoveryRequested:
@@ -368,6 +383,7 @@ export class RunLoop {
         runId: string,
         reason: SessionRecoveryReason,
         hadPriorProgress: boolean,
+        recoveredSteerMessages?: readonly Message[],
       ) => void)
     | undefined;
   readonly #recoveryAbortErrors = new Map<string, unknown>();
@@ -456,9 +472,19 @@ export class RunLoop {
     /** Runs after each work-state read, for example to take up steers. */
     readonly onWorkStateRefreshed?: () => void;
     /** Reports whether this Run may trigger an automatic session restart. */
-    readonly canRecoverSession?: (runId: string) => boolean;
+    readonly canRecoverSession?: (
+      runId: string,
+      reason: SessionRecoveryReason,
+      hadPriorProgress: boolean,
+    ) => boolean;
     /** Reports and clears whether an earlier recovered attempt of this Run already ran steps. */
     readonly consumePartialWorkRecovery?: (runId: string) => boolean;
+    /** Returns confirmed applied steer messages preserved across a fresh-session recovery without discarding them until the recovered Run actually activates on its provider. */
+    readonly peekRecoveredSteerMessages?: (
+      runId: string,
+    ) => readonly Message[] | undefined;
+    /** Clears preserved recovered steer messages once the recovered Run has been admitted to its provider. */
+    readonly clearRecoveredSteerMessages?: (runId: string) => void;
     /** Marks a Run whose session clear failed so the next claim terminates cleanly. */
     readonly onSessionRecoveryFailed?: (runId: string) => void;
     /** Flushes pending session-scoped writes before clearing the native Runtime Session. */
@@ -468,6 +494,7 @@ export class RunLoop {
       runId: string,
       reason: SessionRecoveryReason,
       hadPriorProgress: boolean,
+      recoveredSteerMessages?: readonly Message[],
     ) => void;
   }) {
     this.#logger = options.logger;
@@ -528,6 +555,8 @@ export class RunLoop {
     this.#onWorkStateRefreshed = options.onWorkStateRefreshed;
     this.#canRecoverSession = options.canRecoverSession;
     this.#consumePartialWorkRecovery = options.consumePartialWorkRecovery;
+    this.#peekRecoveredSteerMessages = options.peekRecoveredSteerMessages;
+    this.#clearRecoveredSteerMessages = options.clearRecoveredSteerMessages;
     this.#onSessionRecoveryFailed = options.onSessionRecoveryFailed;
     this.#onBeforeSessionClear = options.onBeforeSessionClear;
     this.#onSessionRecoveryRequested = options.onSessionRecoveryRequested;
@@ -1006,6 +1035,9 @@ export class RunLoop {
           }
           if (this.#drainRequested) return;
           let intent: ActiveRunIntent | null = null;
+          let claimedInitialMessages:
+            | NonEmptyReadonlyArray<Message>
+            | undefined;
           let claimed: Awaited<
             ReturnType<ContextRuntimeStatePort["claimLocalRun"]>
           >;
@@ -1014,16 +1046,25 @@ export class RunLoop {
             claimed = await this.#commit(async () => {
               const next = await this.#state.claimLocalRun();
               if (next) {
+                claimedInitialMessages = next.messages;
+                const mergedMessages = this.#mergeRecoveredSteerMessages(
+                  next.runId,
+                  next.messages,
+                  next.appliedSteerMessages,
+                );
                 intent = this.#createRunIntent(
                   next.runId,
-                  provenanceOf(next.messages).sourceInboxIds,
+                  provenanceOf(mergedMessages).sourceInboxIds,
                   new RunPriority(
                     runPriorities[
-                      runKind(this.#executionContextRef, next.messages)
+                      runKind(this.#executionContextRef, mergedMessages)
                     ],
                   ),
                 );
                 this.#activeRunIntent = intent;
+                return mergedMessages === next.messages
+                  ? next
+                  : { ...next, messages: mergedMessages };
               }
               return next;
             });
@@ -1072,6 +1113,7 @@ export class RunLoop {
               claimed.continuesContext,
               claimed.recentMessages,
               claimed.profileUpdate,
+              claimedInitialMessages,
             );
           } catch (error) {
             this.#executionFailure = { error };
@@ -1131,6 +1173,7 @@ export class RunLoop {
     continuesContext?: boolean,
     recentMessages?: RecentContextMessages,
     profileUpdate?: ProfileUpdate,
+    initialMessagesForStatus?: NonEmptyReadonlyArray<Message>,
   ): Promise<void> {
     const { controller } = intent;
     if (claimedCancellationRequested) {
@@ -1139,6 +1182,11 @@ export class RunLoop {
     const startedAt = Date.now();
     const startedAtMonotonic = performance.now();
     const provenance = provenanceOf(messages);
+    const initialMessages = initialMessagesForStatus ?? messages;
+    const statusProvenance = provenanceOf(initialMessages);
+    const initialMessageIds = new Set(
+      initialMessages.map(({ messageId }) => messageId),
+    );
     const kind = runKind(this.#executionContextRef, messages);
     // An earlier attempt may have started and done work before it stopped.
     const resumesAttempt =
@@ -1172,6 +1220,8 @@ export class RunLoop {
       startedAt,
       startedAtMonotonic,
       provenance,
+      statusProvenance,
+      initialMessageIds,
       kind,
       resumesAttempt,
       runContext,
@@ -1191,6 +1241,7 @@ export class RunLoop {
         this.#firstSessionRun &&
         Boolean(this.#consumePartialWorkRecovery?.(runId)),
       hadPriorProgress: false,
+      hadSessionProgress: false,
       run: null,
       runtimeStatus: null,
       runtimeStatusOpening: null,
@@ -1230,9 +1281,11 @@ export class RunLoop {
   async #settleRuntimeStatusEvents(
     execution: LocalRunExecution,
   ): Promise<void> {
-    if (!execution.runtimeStatusEvents) return;
+    const events = execution.runtimeStatusEvents;
+    if (!events) return;
+    execution.runtimeStatusEvents = null;
     try {
-      await execution.runtimeStatusEvents;
+      await events;
     } catch (error) {
       // Runtime status is advisory. It must never turn a durable terminal
       // transition into an execution failure.
@@ -1335,7 +1388,7 @@ export class RunLoop {
         ? Promise.resolve(execution.runtimeStatus)
         : (execution.runtimeStatusOpening ??= this.#openRuntimeStatus(
             runId,
-            execution.provenance,
+            execution.statusProvenance,
             execution.runContext.executionEpoch,
             { initialStatus: { type: "status.changed", status: "queued" } },
           ).then((session) => {
@@ -1392,6 +1445,17 @@ export class RunLoop {
       () => {
         execution.hadPriorProgress = true;
       },
+      (event) => {
+        if (
+          event.type === "tool.called" ||
+          event.type === "tool.returned" ||
+          event.type === "file.created" ||
+          event.type === "file.updated" ||
+          event.type === "file.deleted"
+        ) {
+          execution.hadSessionProgress = true;
+        }
+      },
     );
     const result = await run.wait();
     const providerCompletedAt = performance.now();
@@ -1432,7 +1496,7 @@ export class RunLoop {
     if (execution.runtimeStatus === null) {
       execution.runtimeStatus = await this.#openRuntimeStatus(
         runId,
-        execution.provenance,
+        execution.statusProvenance,
         execution.runContext.executionEpoch,
       );
     } else if (execution.runtimeStatus?.markReady) {
@@ -1749,6 +1813,7 @@ export class RunLoop {
       stopHook: execution.stopHook,
     };
     this.#activeExecution = active;
+    this.#clearRecoveredSteerMessages?.(runId);
     execution.intent.preemption = new AbortController();
     execution.intent.resolveProviderReady(active);
     execution.intent.resolveActivation(active);
@@ -1846,7 +1911,7 @@ export class RunLoop {
       intent.resolveProviderReady(null);
     }
     intent.resolveActivation(null);
-    const terminal = failedRunTerminal(
+    let terminal = failedRunTerminal(
       error,
       controller.signal,
       this.#runtimeType,
@@ -1865,6 +1930,9 @@ export class RunLoop {
         : terminal.type,
     );
     if (execution.preStartStatusPublish) await execution.preStartStatusPublish;
+    if (controller.signal.aborted) {
+      terminal = failedRunTerminal(error, controller.signal, this.#runtimeType);
+    }
     if (!providerCleanupFailed && execution.upstreamCanceled) {
       await this.#settleRuntimeStatusEvents(execution);
       this.#finishRevokedExecution(execution);
@@ -1877,50 +1945,107 @@ export class RunLoop {
     }
     if (
       isRecoverableSessionFailure(error) &&
+      !execution.preparationFailure &&
       !providerCleanupFailed &&
       !controller.signal.aborted &&
-      !execution.hasYielded &&
-      !execution.startedFreshSession &&
-      this.#onSessionRecoveryRequested &&
-      (this.#canRecoverSession ? this.#canRecoverSession(runId) : true)
+      this.#onSessionRecoveryRequested
     ) {
-      const reason = error.failure.code;
+      // Drain buffered run events before checking in-run progress so late
+      // tool/file events that arrived right before operation.failed are seen.
       await this.#settleRuntimeStatusEvents(execution);
-      await this.#commitDurably(() => this.#state.requeueLocalRun(runId));
-      try {
-        await this.#onBeforeSessionClear?.();
-        await this.#commitDurably(() =>
-          this.#state.clearRuntimeSession({ recoveryReason: reason }),
-        );
-      } catch (clearError) {
-        // Older TeamHub releases reject recovery_reason (400) and concurrent
-        // state changes may return 409. Keep the RunLoop alive so the next
-        // claim fails visibly with the original error instead of leaving the
-        // Run stuck queued.
-        this.#logger.log("warn", "local_run.session_recovery_clear_failed", {
-          runId,
-          reason,
-          error: clearError,
-        });
-        this.#recoveryAbortErrors.set(runId, error);
-        this.#onSessionRecoveryFailed?.(runId);
-        intent.resolveFinished();
+      if (!providerCleanupFailed && execution.upstreamCanceled) {
+        this.#finishRevokedExecution(execution);
         return;
       }
-      this.requestDrain({ cancelActive: false });
-      intent.resolveFinished();
-      this.#logger.log("warn", "local_run.session_recovery_requested", {
-        runId,
-        attemptCount,
-        reason,
-        hadPriorProgress: execution.hadPriorProgress,
-      });
-      this.#onSessionRecoveryRequested(
-        runId,
-        reason,
-        execution.hadPriorProgress,
-      );
-      return;
+      if (controller.signal.aborted) {
+        terminal = failedRunTerminal(
+          error,
+          controller.signal,
+          this.#runtimeType,
+        );
+      } else {
+        const reason = error.failure.code;
+        const hadSteerProgress =
+          execution.observedMessages.length > execution.messages.length;
+        const hadSessionProgress =
+          execution.hadSessionProgress || hadSteerProgress;
+        const hadPriorProgress =
+          execution.hadPriorProgress ||
+          hadSessionProgress ||
+          execution.hasYielded;
+        const eligibleForSessionRecovery =
+          !execution.startedFreshSession ||
+          execution.hasYielded ||
+          (reason === "context_too_long" && hadSessionProgress);
+        if (
+          eligibleForSessionRecovery &&
+          (this.#canRecoverSession
+            ? this.#canRecoverSession(runId, reason, hadPriorProgress)
+            : true)
+        ) {
+          try {
+            await this.#commitDurably(() => this.#state.requeueLocalRun(runId));
+          } catch (requeueError) {
+            if (
+              !providerCleanupFailed &&
+              (await this.#reconcileRevocation(execution, requeueError))
+            ) {
+              this.#finishRevokedExecution(execution);
+              return;
+            }
+            throw requeueError;
+          }
+          try {
+            await this.#onBeforeSessionClear?.();
+            await this.#commitDurably(() =>
+              this.#state.clearRuntimeSession({
+                recoveryReason: reason,
+                ...(hadPriorProgress ? { sessionMaterialized: true } : {}),
+              }),
+            );
+          } catch (clearError) {
+            // Older TeamHub releases reject recovery_reason (400) and concurrent
+            // state changes may return 409. Keep the RunLoop alive so the next
+            // claim fails visibly with the original error instead of leaving the
+            // Run stuck queued.
+            this.#logger.log(
+              "warn",
+              "local_run.session_recovery_clear_failed",
+              {
+                runId,
+                reason,
+                error: clearError,
+              },
+            );
+            this.#recoveryAbortErrors.set(runId, error);
+            this.#onSessionRecoveryFailed?.(runId);
+            intent.resolveFinished();
+            return;
+          }
+          const recoveredSteerMessages = execution.observedMessages.filter(
+            (message) => !execution.initialMessageIds.has(message.messageId),
+          );
+          this.requestDrain({ cancelActive: false });
+          intent.resolveFinished();
+          this.#logger.log("warn", "local_run.session_recovery_requested", {
+            runId,
+            attemptCount,
+            reason,
+            hadPriorProgress,
+            startedFreshSession: execution.startedFreshSession,
+            hasYielded: execution.hasYielded,
+          });
+          this.#onSessionRecoveryRequested(
+            runId,
+            reason,
+            hadPriorProgress,
+            recoveredSteerMessages.length > 0
+              ? recoveredSteerMessages
+              : undefined,
+          );
+          return;
+        }
+      }
     }
     if (
       error instanceof ProviderRunStartError &&
@@ -1996,12 +2121,13 @@ export class RunLoop {
     if (execution.runtimeStatus === null) {
       await this.#openRuntimeStatus(
         runId,
-        execution.provenance,
+        execution.statusProvenance,
         execution.runContext.executionEpoch,
       );
     }
     try {
       await this.#settleRuntimeStatusEvents(execution);
+      terminal = failedRunTerminal(error, controller.signal, this.#runtimeType);
       this.#logger.log("info", "local_run.finish_started", {
         runId,
         resultCode: terminal.type,
@@ -2203,6 +2329,7 @@ export class RunLoop {
     replyDelivery: ReplyDelivery,
     startupCompactionId: string | undefined,
     onFirstOutput?: () => void,
+    onProgressEvent?: (event: RunEvent) => void,
   ): Promise<void> {
     let canPublish = !!this.#runtimeStatusPublisher;
     let pending: RuntimeStatusUpdate[] = [];
@@ -2323,6 +2450,7 @@ export class RunLoop {
         }
         timeline.observe(event);
         replyDelivery.observe(event);
+        onProgressEvent?.(event);
         // The first native compaction continues the recovery already visible during startup.
         if (
           startupCompactionId &&
@@ -2369,6 +2497,30 @@ export class RunLoop {
         });
       }
     }
+  }
+
+  /** Merges confirmed applied steers preserved from an interrupted session recovery onto a claim without gating on #firstSessionRun (so an intervening chat running first in the replacement session cannot drop them) and without duplicating inputs already returned by TeamHub. */
+  #mergeRecoveredSteerMessages(
+    runId: string,
+    claimedMessages: NonEmptyReadonlyArray<Message>,
+    claimedAppliedSteers?: readonly Message[],
+  ): NonEmptyReadonlyArray<Message> {
+    const recovered = this.#peekRecoveredSteerMessages?.(runId);
+    if (!claimedAppliedSteers?.length && !recovered?.length)
+      return claimedMessages;
+    const seen = new Set(claimedMessages.map((message) => message.messageId));
+    const extras: Message[] = [];
+    for (const source of [claimedAppliedSteers, recovered]) {
+      if (!source?.length) continue;
+      for (const message of source) {
+        if (seen.has(message.messageId)) continue;
+        seen.add(message.messageId);
+        extras.push(message);
+      }
+    }
+    return extras.length > 0
+      ? [claimedMessages[0], ...claimedMessages.slice(1), ...extras]
+      : claimedMessages;
   }
 
   /** Ordered input contributions right before Runtime formatting. */

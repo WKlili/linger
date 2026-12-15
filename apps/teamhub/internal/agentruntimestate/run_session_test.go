@@ -5,6 +5,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
 // This invariant moved from the retired Agent SQLite store to TeamHub authority.
@@ -106,5 +109,52 @@ func TestGetLocalRunReplyStatusValidation(t *testing.T) {
 				t.Fatalf("error=%v, want %v", err, ErrInvalid)
 			}
 		})
+	}
+}
+
+func TestSelectClaimedRunInputsPreservesAppliedSteersOnFreshRecovery(t *testing.T) {
+	makeRow := func(id string, seq int64, rel string, ord int64, outcome string) store.ListAgentLocalRunInputsRow {
+		row := store.ListAgentLocalRunInputsRow{
+			InputID:       id,
+			InputSequence: seq,
+			Payload:       []byte(`{"messageId":"` + id + `"}`),
+			SourceKind:    "trusted_turn",
+			Status:        "consumed",
+			RunRelation:   rel,
+			RunOrdinal:    ord,
+		}
+		if outcome != "" {
+			row.SteerOutcome = pgtype.Text{String: outcome, Valid: true}
+		}
+		return row
+	}
+	rows := []store.ListAgentLocalRunInputsRow{
+		makeRow("init-1", 1, "initial", 0, ""),
+		makeRow("steer-late", 5, "steer", 2, "applied"),
+		makeRow("steer-uncertain", 3, "steer", 0, "uncertain"),
+		makeRow("steer-early", 2, "steer", 1, "applied"),
+		makeRow("steer-queued", 4, "steer", 3, "queued"),
+	}
+
+	initial, claimedNonFresh, err := selectClaimedRunInputs(rows, false)
+	if err != nil {
+		t.Fatalf("non-fresh selectClaimedRunInputs err=%v", err)
+	}
+	if len(initial) != 1 || len(claimedNonFresh) != 1 || claimedNonFresh[0].InputID != "init-1" {
+		t.Fatalf("non-fresh claimed = %+v, want only init-1", claimedNonFresh)
+	}
+
+	_, claimedFresh, err := selectClaimedRunInputs(rows, true)
+	if err != nil {
+		t.Fatalf("fresh selectClaimedRunInputs err=%v", err)
+	}
+	wantIDs := []string{"init-1", "steer-early", "steer-late"}
+	if len(claimedFresh) != len(wantIDs) {
+		t.Fatalf("fresh claimed len=%d (%+v), want %v", len(claimedFresh), claimedFresh, wantIDs)
+	}
+	for i, want := range wantIDs {
+		if claimedFresh[i].InputID != want {
+			t.Fatalf("claimedFresh[%d]=%q, want %q", i, claimedFresh[i].InputID, want)
+		}
 	}
 }

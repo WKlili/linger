@@ -139,6 +139,8 @@ export interface ContextExecutorOptions<TRuntimeSettings> {
 const UNUSED_CONTEXT_PREPARATION_IDLE_MS = 30_000;
 // Native compaction normally takes seconds; this only bounds a stuck Runtime.
 const SESSION_COMPACTION_TIMEOUT_MS = 10 * 60_000;
+const MAX_SESSION_RECOVERY_ATTEMPTS_PER_RUN = 1;
+const MAX_CONTEXT_TOO_LONG_SESSION_RECOVERIES_PER_RUN = 3;
 
 /**
  * One Context instance: its residency and lifecycle transitions, its
@@ -231,8 +233,10 @@ export class ContextExecutor<TRuntimeSettings> {
   #steerRead: Promise<void> | null = null;
   #steerReadAgain = false;
   #inputEpoch = 0;
-  readonly #sessionRecoveredRunIds = new Set<string>();
+  readonly #sessionRecoveryCounts = new Map<string, number>();
+  readonly #sessionRecoveryExhaustedRunIds = new Set<string>();
   readonly #partialWorkRecoveredRunIds = new Set<string>();
+  readonly #recoveredSteerMessages = new Map<string, readonly Message[]>();
 
   constructor(options: ContextExecutorOptions<TRuntimeSettings>) {
     const { record, ghost } = options;
@@ -2017,6 +2021,10 @@ export class ContextExecutor<TRuntimeSettings> {
         onRunTerminal: (runId, terminal) => {
           if (retainedExecutionRunId === runId)
             retainedExecutionRunId = undefined;
+          this.#sessionRecoveryCounts.delete(runId);
+          this.#sessionRecoveryExhaustedRunIds.delete(runId);
+          this.#partialWorkRecoveredRunIds.delete(runId);
+          this.#recoveredSteerMessages.delete(runId);
           this.#emitTurnTerminal(runId, terminal);
         },
         // Feature-aware canonical rebuild plus ordered input contributions run
@@ -2047,23 +2055,39 @@ export class ContextExecutor<TRuntimeSettings> {
             this.#observeInboxInput(message, { kind: "enqueue", runId });
         },
         onWorkStateRefreshed: () => this.#takeUpMessageSteers(),
-        canRecoverSession: (runId) => !this.#sessionRecoveredRunIds.has(runId),
+        canRecoverSession: (runId, reason, hadPriorProgress) => {
+          if (this.#sessionRecoveryExhaustedRunIds.has(runId)) return false;
+          const count = this.#sessionRecoveryCounts.get(runId) ?? 0;
+          const limit =
+            reason === "context_too_long" && hadPriorProgress
+              ? MAX_CONTEXT_TOO_LONG_SESSION_RECOVERIES_PER_RUN
+              : MAX_SESSION_RECOVERY_ATTEMPTS_PER_RUN;
+          return count < limit;
+        },
         consumePartialWorkRecovery: (runId) =>
           this.#partialWorkRecoveredRunIds.delete(runId),
+        peekRecoveredSteerMessages: (runId) =>
+          this.#recoveredSteerMessages.get(runId),
+        clearRecoveredSteerMessages: (runId) => {
+          this.#recoveredSteerMessages.delete(runId);
+        },
         onSessionRecoveryFailed: (runId) => {
-          if (this.#sessionRecoveredRunIds.size >= 256) {
-            this.#sessionRecoveredRunIds.clear();
-          }
-          this.#sessionRecoveredRunIds.add(runId);
+          this.#markSessionRecoveryExhausted(runId);
         },
         onBeforeSessionClear: () =>
           this.#features?.flush() ?? Promise.resolve(),
-        onSessionRecoveryRequested: (runId, reason, hadPriorProgress) =>
+        onSessionRecoveryRequested: (
+          runId,
+          reason,
+          hadPriorProgress,
+          recoveredSteerMessages,
+        ) =>
           this.#restartRuntimeForSessionRecovery(
             activeRuntime,
             runId,
             reason,
             hadPriorProgress,
+            recoveredSteerMessages,
           ),
       });
       this.#activatedRuntime = activated;
@@ -2220,6 +2244,26 @@ export class ContextExecutor<TRuntimeSettings> {
     }
   }
 
+  #recordSessionRecovery(runId: string): void {
+    const nextCount = (this.#sessionRecoveryCounts.get(runId) ?? 0) + 1;
+    this.#sessionRecoveryCounts.delete(runId);
+    if (this.#sessionRecoveryCounts.size >= 256) {
+      const oldest = this.#sessionRecoveryCounts.keys().next().value;
+      if (oldest !== undefined) this.#sessionRecoveryCounts.delete(oldest);
+    }
+    this.#sessionRecoveryCounts.set(runId, nextCount);
+  }
+
+  #markSessionRecoveryExhausted(runId: string): void {
+    this.#sessionRecoveryExhaustedRunIds.delete(runId);
+    if (this.#sessionRecoveryExhaustedRunIds.size >= 256) {
+      const oldest = this.#sessionRecoveryExhaustedRunIds.values().next().value;
+      if (oldest !== undefined)
+        this.#sessionRecoveryExhaustedRunIds.delete(oldest);
+    }
+    this.#sessionRecoveryExhaustedRunIds.add(runId);
+  }
+
   // The current native session is missing or exceeded its context window: drain
   // this Runtime and reactivate in a fresh native session so the requeued Run
   // resumes with recent product messages and an exported previous transcript.
@@ -2228,17 +2272,26 @@ export class ContextExecutor<TRuntimeSettings> {
     runId: string,
     reason: "session_not_found" | "context_too_long",
     hadPriorProgress: boolean,
+    recoveredSteerMessages?: readonly Message[],
   ): void {
     this.#features?.onSessionCleared();
-    if (this.#sessionRecoveredRunIds.size >= 256) {
-      this.#sessionRecoveredRunIds.clear();
-    }
-    this.#sessionRecoveredRunIds.add(runId);
+    this.#recordSessionRecovery(runId);
     if (hadPriorProgress) {
+      this.#partialWorkRecoveredRunIds.delete(runId);
       if (this.#partialWorkRecoveredRunIds.size >= 256) {
-        this.#partialWorkRecoveredRunIds.clear();
+        const oldest = this.#partialWorkRecoveredRunIds.values().next().value;
+        if (oldest !== undefined)
+          this.#partialWorkRecoveredRunIds.delete(oldest);
       }
       this.#partialWorkRecoveredRunIds.add(runId);
+    }
+    if (recoveredSteerMessages?.length) {
+      this.#recoveredSteerMessages.delete(runId);
+      if (this.#recoveredSteerMessages.size >= 256) {
+        const oldest = this.#recoveredSteerMessages.keys().next().value;
+        if (oldest !== undefined) this.#recoveredSteerMessages.delete(oldest);
+      }
+      this.#recoveredSteerMessages.set(runId, recoveredSteerMessages);
     }
     if (this.#activatedRuntime !== runtime || this.#stopped) return;
     this.#providerReady = false;

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -142,40 +143,97 @@ func (s *Service) ClaimLocalRun(ctx context.Context, input ClaimLocalRunInput) (
 	})
 }
 
-// claimedRunResult reads what a claim hands out: the Run's initial inputs and
-// whether the Context had input before them.
+// selectClaimedRunInputs extracts the Run's initial inputs and, when resuming
+// on a fresh native session, appends confirmed applied steer inputs in arrival
+// sequence order without duplicating inputs or including uncertain/queued steers.
+func selectClaimedRunInputs(rows []store.ListAgentLocalRunInputsRow, includeAppliedSteers bool) (initial []StoredRuntimeInput, claimed []StoredRuntimeInput, err error) {
+	initial = make([]StoredRuntimeInput, 0, len(rows))
+	seen := make(map[string]struct{}, len(rows))
+	var appliedSteers []store.ListAgentLocalRunInputsRow
+	for _, row := range rows {
+		switch row.RunRelation {
+		case "initial":
+			converted, convErr := storedInputFromRunRow(row)
+			if convErr != nil {
+				return nil, nil, convErr
+			}
+			initial = append(initial, converted)
+			seen[row.InputID] = struct{}{}
+		case "steer":
+			if includeAppliedSteers && row.SteerOutcome.Valid && row.SteerOutcome.String == "applied" {
+				appliedSteers = append(appliedSteers, row)
+			}
+		}
+	}
+	if len(initial) == 0 {
+		return nil, nil, ErrConflict
+	}
+	claimed = initial
+	if len(appliedSteers) > 0 {
+		slices.SortStableFunc(appliedSteers, func(a, b store.ListAgentLocalRunInputsRow) int {
+			if a.InputSequence != b.InputSequence {
+				if a.InputSequence < b.InputSequence {
+					return -1
+				}
+				return 1
+			}
+			if a.RunOrdinal < b.RunOrdinal {
+				return -1
+			}
+			if a.RunOrdinal > b.RunOrdinal {
+				return 1
+			}
+			return 0
+		})
+		claimed = make([]StoredRuntimeInput, len(initial), len(initial)+len(appliedSteers))
+		copy(claimed, initial)
+		for _, row := range appliedSteers {
+			if _, dup := seen[row.InputID]; dup {
+				continue
+			}
+			converted, convErr := storedInputFromRunRow(row)
+			if convErr != nil {
+				return nil, nil, convErr
+			}
+			seen[row.InputID] = struct{}{}
+			claimed = append(claimed, converted)
+		}
+	}
+	return initial, claimed, nil
+}
+
+// claimedRunResult reads what a claim hands out: the Run's inputs (initial
+// inputs plus confirmed applied steers when reclaiming into a fresh native
+// session) and whether the Context had input before them.
 func claimedRunResult(ctx context.Context, queries *store.Queries, owner contextRecord, run store.AgentLocalRun) (ClaimLocalRunResult, error) {
 	rows, err := queries.ListAgentLocalRunInputs(ctx, run.RunID)
 	if err != nil {
 		return ClaimLocalRunResult{}, err
 	}
-	initial := make([]StoredRuntimeInput, 0, len(rows))
-	for _, row := range rows {
-		if row.RunRelation != "initial" {
-			continue
-		}
-		converted, err := storedInputFromRunRow(row)
+	freshSession := false
+	if run.AttemptCount > 1 {
+		freshSession, err = runtimeSessionStartsFresh(ctx, queries, owner.ContextKey)
 		if err != nil {
 			return ClaimLocalRunResult{}, err
 		}
-		initial = append(initial, converted)
 	}
-	if len(initial) == 0 {
-		return ClaimLocalRunResult{}, ErrConflict
+	initial, claimedInputs, err := selectClaimedRunInputs(rows, freshSession)
+	if err != nil {
+		return ClaimLocalRunResult{}, err
 	}
 	continues, err := continuesContext(ctx, queries, owner.ContextKey, initial)
 	if err != nil {
 		return ClaimLocalRunResult{}, err
 	}
 	var recentMessages *RecentMessages
-	if continues {
-		recentMessages, err = recentMessagesForFreshSession(ctx, queries, owner, initial, run.AttemptCount)
+	if continues || run.AttemptCount > 1 {
+		recentMessages, err = recentMessagesForFreshSession(ctx, queries, owner, claimedInputs, run.AttemptCount)
 		if err != nil {
 			return ClaimLocalRunResult{}, err
 		}
 	}
 	return ClaimLocalRunResult{Run: &ClaimedLocalRun{
-		RunID: run.RunID, AttemptCount: int(run.AttemptCount), Inputs: initial,
+		RunID: run.RunID, AttemptCount: int(run.AttemptCount), Inputs: claimedInputs,
 		CancellationRequested: run.CancellationRequested, ContinuesContext: continues,
 		RecentMessages: recentMessages,
 	}}, nil

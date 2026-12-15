@@ -126,3 +126,19 @@ func TestFilterLocalRunUsageAcceptsPiAndCompactionZeroTokenEntry(t *testing.T) {
 		}
 	})
 }
+
+func TestRunHasRecordedOperation(t *testing.T) {
+	raw := []byte(`{"op-1":[],"op-2":[{"provider":"pi","model":"qwen","input":10,"cache_read":0,"cache_write":0,"output":5}]}`)
+	if !runHasRecordedOperation(raw, "op-1") {
+		t.Fatalf("expected op-1 to be recognized")
+	}
+	if !runHasRecordedOperation(raw, "op-2") {
+		t.Fatalf("expected op-2 to be recognized")
+	}
+	if runHasRecordedOperation(raw, "op-missing") {
+		t.Fatalf("expected op-missing not to be recognized")
+	}
+	if runHasRecordedOperation(nil, "op-1") || runHasRecordedOperation([]byte("not-json"), "op-1") {
+		t.Fatalf("expected empty/malformed usage not to match")
+	}
+}
