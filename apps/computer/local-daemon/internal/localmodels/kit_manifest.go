@@ -469,7 +469,7 @@ func validateManifestStructure(rawObj map[string]json.RawMessage, m *KitManifest
 		return &KitManifestError{Code: ErrCodeInvalidManifest, Message: "manifest npmVersion must be valid semver"}
 	}
 	mapped, ok := ToNpmSemver(m.Version)
-	if !ok || mapped != m.NpmVersion {
+	if !ok || canonicalKitNpmSemver(mapped) != canonicalKitNpmSemver(m.NpmVersion) {
 		return &KitManifestError{Code: ErrCodeInvalidManifest, Message: "manifest version does not match npmVersion"}
 	}
 	if !kitHex40Pattern.MatchString(m.SourceCommit) {
@@ -1122,6 +1122,18 @@ func CompareKitVersion(a, b string) (int, error) {
 		return compareSemverPrerelease(pa.pre[1:], pb.pre[1:]), nil
 	}
 	return CompareSemver(na, nb)
+}
+
+func canonicalKitNpmSemver(npmVer string) string {
+	if core, pre, ok := strings.Cut(npmVer, "-"); ok {
+		if rest, found := strings.CutPrefix(pre, "alpha."); found {
+			return core + "-a." + rest
+		}
+		if rest, found := strings.CutPrefix(pre, "beta."); found {
+			return core + "-b." + rest
+		}
+	}
+	return npmVer
 }
 
 func pep440PrereleaseTagRank(tag string) (int, bool) {

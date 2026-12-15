@@ -557,7 +557,10 @@ function parseManifestStructure(raw: Record<string, unknown>): KitManifestV2 {
     );
   }
   const mappedVersion = toNpmSemver(version);
-  if (!mappedVersion || mappedVersion !== npmVersion) {
+  if (
+    !mappedVersion ||
+    canonicalKitNpmSemver(mappedVersion) !== canonicalKitNpmSemver(npmVersion)
+  ) {
     throw new KitManifestError(
       "invalid_manifest",
       "manifest version does not match npmVersion",
@@ -1507,6 +1510,20 @@ export function compareSemver(a: string, b: string): -1 | 0 | 1 {
   if (pa.pre.length === 0) return 1;
   if (pb.pre.length === 0) return -1;
   return compareSemverPrerelease(pa.pre, pb.pre);
+}
+
+function canonicalKitNpmSemver(npmVersion: string): string {
+  const dash = npmVersion.indexOf("-");
+  if (dash < 0) return npmVersion;
+  const core = npmVersion.slice(0, dash);
+  const pre = npmVersion.slice(dash + 1);
+  if (pre.startsWith("alpha.")) {
+    return `${core}-a.${pre.slice("alpha.".length)}`;
+  }
+  if (pre.startsWith("beta.")) {
+    return `${core}-b.${pre.slice("beta.".length)}`;
+  }
+  return npmVersion;
 }
 
 function pep440PrereleaseTagRank(tag: string): number | undefined {

@@ -1423,6 +1423,53 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     expect(compareKitVersion("0.1.0a1", "0.1.0-beta.1")).toBe(-1);
     expect(compareKitVersion("0.1.0b2.1", "0.1.0-beta.2")).toBe(1);
     expect(compareKitVersion("0.1.0b2.1", "0.1.0rc1")).toBe(-1);
+
+    // Signed manifests pairing PEP 440 a/b with npm alpha/beta prerelease tags verify cleanly.
+    const signer = deriveTestSigner("test-ts-alpha-beta", "88".repeat(32));
+    for (const pair of [
+      { version: "0.1.0a1", npmVersion: "0.1.0-alpha.1" },
+      { version: "0.1.0b2.1", npmVersion: "0.1.0-beta.2.1" },
+    ]) {
+      const { manifestRaw, signature } = buildSignedManifestRaw(signer, {
+        channel: "next",
+        version: pair.version,
+        npmVersion: pair.npmVersion,
+        sha256: "a".repeat(64),
+        sourceCommit: "b".repeat(40),
+        manifestSha256: "c".repeat(64),
+      });
+      const verified = verifyAndValidateLocalmodelsManifest(
+        manifestRaw,
+        signature,
+        {
+          publicKeys: signer.publicKeys,
+          lingerVersion: "0.2.5",
+          daemonVersion: "0.79.0",
+        },
+      );
+      expect(verified.manifest.version).toBe(pair.version);
+      expect(verified.manifest.npmVersion).toBe(pair.npmVersion);
+    }
+
+    const mismatched = buildSignedManifestRaw(signer, {
+      channel: "next",
+      version: "0.1.0a1",
+      npmVersion: "0.1.0-beta.1",
+      sha256: "a".repeat(64),
+      sourceCommit: "b".repeat(40),
+      manifestSha256: "c".repeat(64),
+    });
+    expect(() =>
+      verifyAndValidateLocalmodelsManifest(
+        mismatched.manifestRaw,
+        mismatched.signature,
+        {
+          publicKeys: signer.publicKeys,
+          lingerVersion: "0.2.5",
+          daemonVersion: "0.79.0",
+        },
+      ),
+    ).toThrow(/does not match npmVersion/);
   });
 
   it("retires active.json on equal bundled version via installIfMissing=false and syncs bundled.json when active stays newer", async () => {
