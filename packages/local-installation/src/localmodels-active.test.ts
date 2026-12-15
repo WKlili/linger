@@ -276,6 +276,7 @@ function buildSignedManifestRaw(
     manifestSha256: string;
     minLingerVersion?: string;
     maxLingerVersion?: string | null;
+    minDaemonVersion?: string;
     bytes?: number;
   },
 ): { manifestRaw: string; signature: string } {
@@ -294,7 +295,7 @@ function buildSignedManifestRaw(
       archiveLayout: "npm-package-v1",
       minLingerVersion: opts.minLingerVersion ?? "0.2.2",
       maxLingerVersion: opts.maxLingerVersion ?? null,
-      minDaemonVersion: "0.2.2",
+      minDaemonVersion: opts.minDaemonVersion ?? "0.79.0",
       kitPythonMinor: "3.12",
       maxCatalogModels: 256,
       diskSchemas: {
@@ -362,6 +363,8 @@ describe("localmodels Schema v2 shared manifest vectors", () => {
           target: string;
           lingerVersion?: string;
           daemonVersion?: string;
+          allowMissingLingerVersion?: boolean;
+          allowMissingDaemonVersion?: boolean;
           maxCatalogModelsCap?: number;
           minimumRuntimeBaselines?: Record<string, string>;
         };
@@ -491,6 +494,130 @@ describe("localmodels Schema v2 shared manifest vectors", () => {
       expect(match?.[1], `Go MinimumVersions[${runtimeName}]`).toBe(expected);
     }
   });
+
+  it("rejects minDaemonVersion above @linger/computer version and leaves unknown Daemon to Go Daemon", async () => {
+    const computerPkg = JSON.parse(
+      await readFile(
+        path.join(repoRoot, "apps", "computer", "package.json"),
+        "utf8",
+      ),
+    ) as { version: string };
+    const [daemonMajor, daemonMinor] = computerPkg.version
+      .split(".")
+      .map((part) => Number.parseInt(part, 10));
+    expect(
+      compareKitVersion(computerPkg.version, "0.79.0"),
+    ).toBeGreaterThanOrEqual(0);
+    const higherDaemonVersion = `${daemonMajor}.${(daemonMinor ?? 0) + 1}.0`;
+    const signer = deriveTestSigner("test-daemon-ver", "66".repeat(32));
+    const { manifestRaw, signature } = buildSignedManifestRaw(signer, {
+      channel: "next",
+      version: "0.1.0.dev115",
+      npmVersion: "0.1.0-dev.115",
+      sha256: "b".repeat(64),
+      sourceCommit: "a".repeat(40),
+      manifestSha256: "c".repeat(64),
+      minDaemonVersion: higherDaemonVersion,
+    });
+
+    // A caller that knows the running Daemon rejects the kit itself.
+    let caught: unknown;
+    try {
+      verifyAndValidateLocalmodelsManifest(manifestRaw, signature, {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        daemonVersion: computerPkg.version,
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(KitManifestError);
+    expect((caught as KitManifestError).code).toBe(
+      "incompatible_daemon_version",
+    );
+
+    // Direct manifest verification fails closed when daemonVersion is omitted.
+    expect(() =>
+      verifyAndValidateLocalmodelsManifest(manifestRaw, signature, {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+      }),
+    ).toThrow(/current Daemon version is missing/);
+
+    // Explicit allowMissingDaemonVersion defers minDaemonVersion to Go Daemon.
+    const deferred = verifyAndValidateLocalmodelsManifest(
+      manifestRaw,
+      signature,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        allowMissingDaemonVersion: true,
+      },
+    );
+    expect(deferred.manifest.version).toBe("0.1.0.dev115");
+  });
+
+  it("defers minDaemonVersion in resolveEffectiveToolSource without inventing a running Daemon version", async () => {
+    const home = await makeTempHome("linger-defer-daemon-");
+    const toolsRoot = localmodelsToolsRoot(home);
+    const signer = deriveTestSigner("test-ts-defer-daemon", "67".repeat(32));
+    const bundled = await createInstalledKitDir(
+      toolsRoot,
+      "1".repeat(64),
+      "0.1.0.dev112",
+      "a".repeat(40),
+    );
+    const active = await createInstalledKitDir(
+      toolsRoot,
+      "2".repeat(64),
+      "0.1.0.dev115",
+      "b".repeat(40),
+    );
+    const { manifestRaw, signature } = buildSignedManifestRaw(signer, {
+      channel: "next",
+      version: "0.1.0.dev115",
+      npmVersion: "0.1.0-dev.115",
+      sha256: "2".repeat(64),
+      sourceCommit: "b".repeat(40),
+      manifestSha256: active.manifestSha256,
+      minDaemonVersion: "9.9.0",
+    });
+    await writeActiveKitRecord(toolsRoot, {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestRaw,
+      signature,
+      target: currentKitTarget(),
+      kitDir: active.kitDir,
+      updatedAt: "2026-12-06T01:02:03Z",
+    });
+
+    // Without daemonVersion, TS resolves active.json and lets Go Daemon enforce minDaemonVersion.
+    const deferred = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        retireStale: true,
+      },
+    );
+    expect(deferred.origin).toBe("active");
+
+    // With explicit daemonVersion below minDaemonVersion, TS rejects and retires it.
+    const rejected = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        daemonVersion: "0.79.0",
+        retireStale: true,
+      },
+    );
+    expect(rejected.origin).toBe("bundled");
+    expect(rejected.retiredStale).toBe(true);
+    expect(rejected.reason).toBe("active_incompatible");
+  });
 });
 
 describe("active.json verification, precedence, and lifecycle reconciliation", () => {
@@ -532,7 +659,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     const verified = await readVerifiedActiveKit(toolsRoot, {
       publicKeys: signer.publicKeys,
       lingerVersion: "0.2.5",
-      daemonVersion: "0.2.5",
+      daemonVersion: "0.79.0",
     });
     expect(verified?.python).toBe(installed.python);
     expect(verified?.moduleDir).toBe(installed.moduleDir);
@@ -576,7 +703,11 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
         updatedAt: "2026-12-06T01:02:03Z",
       });
       await expect(
-        readVerifiedActiveKit(toolsRoot, { publicKeys: signer.publicKeys }),
+        readVerifiedActiveKit(toolsRoot, {
+          publicKeys: signer.publicKeys,
+          lingerVersion: "0.2.5",
+          daemonVersion: "0.79.0",
+        }),
       ).rejects.toThrow(/non-symlink/);
     }
 
@@ -588,7 +719,11 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
       { mode: 0o600 },
     );
     await expect(
-      readVerifiedActiveKit(toolsRoot, { publicKeys: signer.publicKeys }),
+      readVerifiedActiveKit(toolsRoot, {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        daemonVersion: "0.79.0",
+      }),
     ).rejects.toThrow(/sha256 mismatch/);
   });
 
@@ -646,9 +781,24 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
 
     // 2. installedPinnedTool & localmodelsComputerTool pick active kit over older bundled baseline.
     const pinned = await installedPinnedTool(home, bundled.toolSource, {
+      lingerVersion: "0.2.5",
       publicKeys: signer.publicKeys,
     });
     expect(pinned?.python).toBe(active.python);
+
+    // 2b. Missing lingerVersion fails closed without retiring active.json unless explicitly allowed.
+    const missingLinger = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        retireStale: true,
+      },
+    );
+    expect(missingLinger.origin).toBe("bundled");
+    expect(missingLinger.retiredStale).toBe(false);
+    expect(missingLinger.reason).toBe("active_incompatible");
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
 
     const compTool = await localmodelsComputerTool(home, bundled.toolSource, {
       lingerVersion: "0.2.5",
@@ -864,7 +1014,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
         archiveLayout: "npm-package-v1",
         minLingerVersion: "0.2.2",
         maxLingerVersion: null,
-        minDaemonVersion: "0.2.2",
+        minDaemonVersion: "0.79.0",
         kitPythonMinor: "3.12",
         maxCatalogModels: 256,
         diskSchemas: {
@@ -900,6 +1050,8 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     });
     const verifiedAlt = await readVerifiedActiveKit(toolsRoot, {
       target: altTarget,
+      lingerVersion: "0.2.5",
+      daemonVersion: "0.79.0",
       publicKeys: signer.publicKeys,
     });
     expect(verifiedAlt?.target).toBe(altTarget);

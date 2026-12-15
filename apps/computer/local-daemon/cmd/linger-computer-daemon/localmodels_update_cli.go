@@ -135,6 +135,8 @@ func runLocalModelsUpdateCLIWithHooks(
 
 	var computerID string
 	var absoluteConfig string
+	var hasConfig bool
+	var desktopMode bool
 	if configPath != "" {
 		absCfg, absErr := filepath.Abs(configPath)
 		if absErr != nil {
@@ -147,6 +149,8 @@ func runLocalModelsUpdateCLIWithHooks(
 			writeLocalModelsUpdateCLIError(stdout, asJSON, fmt.Sprintf("Could not load Computer config: %v", loadErr))
 			return 2
 		}
+		hasConfig = true
+		desktopMode = cfg.Desktop != nil
 		computerID = cfg.ComputerID
 		if daemonStateDir == "" {
 			daemonStateDir = cfg.StateDirectory
@@ -230,7 +234,13 @@ func runLocalModelsUpdateCLIWithHooks(
 			BaseDirectory:   baseDir,
 		}
 	}
-	handle, res := resolveStartupLocalModelsToolWithKeys(configuredTool, environment, false, hooks.publicKeys)
+	lingerVersion, allowMissingLinger := resolveCLILocalModelsCompat(environment, hasConfig, desktopMode, daemonStateDir)
+	handle, res := resolveStartupLocalModelsTool(configuredTool, environment, startupLocalModelsOptions{
+		retireStale:               false,
+		allowMissingLingerVersion: allowMissingLinger,
+		lingerVersionOverride:     lingerVersion,
+		publicKeys:                hooks.publicKeys,
+	})
 	bundledCopy := res.BundledTool
 	if bundledCopy == nil && configuredTool != nil {
 		copied := *configuredTool
@@ -243,11 +253,7 @@ func runLocalModelsUpdateCLIWithHooks(
 		toolsRoot = localmodels.KitToolsRoot(configuredTool)
 	}
 
-	daemonVersion := ""
-	if localmodels.IsValidSemver(transport.ReleaseVersion) {
-		daemonVersion = transport.ReleaseVersion
-	}
-	lingerVersion := resolveLingerAppVersion(environment)
+	daemonVersion := strings.TrimSpace(transport.ReleaseVersion)
 	var updateConfig func(string, string) error
 	if absoluteConfig != "" {
 		updateConfig = func(py, mod string) error {
@@ -256,21 +262,22 @@ func runLocalModelsUpdateCLIWithHooks(
 	}
 
 	updater := localmodels.NewKitUpdater(localmodels.KitUpdaterOptions{
-		ToolHandle:           handle,
-		BundledTool:          bundledCopy,
-		ToolsRoot:            toolsRoot,
-		StateDirectory:       stateDir,
-		BaseDirectory:        baseDir,
-		ComputerID:           computerID,
-		LingerVersion:        lingerVersion,
-		DaemonVersion:        daemonVersion,
-		Environment:          environment,
-		UpdateComputerConfig: updateConfig,
-		PublicKeys:           hooks.publicKeys,
-		HTTPClient:           hooks.httpClient,
-		FeedBaseURL:          feedURL,
-		DisableNpmFallback:   hooks.disableNpmFallback,
-		DisableAutoCheck:     true,
+		ToolHandle:                handle,
+		BundledTool:               bundledCopy,
+		ToolsRoot:                 toolsRoot,
+		StateDirectory:            stateDir,
+		BaseDirectory:             baseDir,
+		ComputerID:                computerID,
+		LingerVersion:             lingerVersion,
+		DaemonVersion:             daemonVersion,
+		AllowMissingLingerVersion: allowMissingLinger,
+		Environment:               environment,
+		UpdateComputerConfig:      updateConfig,
+		PublicKeys:                hooks.publicKeys,
+		HTTPClient:                hooks.httpClient,
+		FeedBaseURL:               feedURL,
+		DisableNpmFallback:        hooks.disableNpmFallback,
+		DisableAutoCheck:          true,
 	})
 	defer updater.Close()
 

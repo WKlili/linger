@@ -233,7 +233,12 @@ func resolveRuntimeSetupCLIToolHandle(parsed runtimeSetupCLIArgs, environment ma
 		StateDirectory:  parsed.stateDir,
 		BaseDirectory:   parsed.baseDir,
 	}
-	handle, _ := resolveStartupLocalModelsTool(configured, environment, false)
+	lingerVersion, allowMissingLinger := resolveHeadlessLocalModelsCompat(environment, false, false, "")
+	handle, _ := resolveStartupLocalModelsTool(configured, environment, startupLocalModelsOptions{
+		retireStale:               false,
+		allowMissingLingerVersion: allowMissingLinger,
+		lingerVersionOverride:     lingerVersion,
+	})
 	return handle
 }
 

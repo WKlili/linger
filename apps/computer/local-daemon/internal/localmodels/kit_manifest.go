@@ -206,11 +206,25 @@ type VerifyKitManifestOptions struct {
 	// Target selects the platform target key in Kits (defaults to CurrentKitTarget()).
 	Target string
 	// LingerVersion is the effective Linger app version checked against
-	// minLingerVersion and maxLingerVersion when non-empty.
+	// minLingerVersion and maxLingerVersion. Empty or invalid values fail closed
+	// with ErrCodeIncompatibleLingerVersion unless AllowMissingLingerVersion is
+	// explicitly set for standalone headless Daemons.
 	LingerVersion string
-	// DaemonVersion is the Local Computer Daemon version checked against
-	// minDaemonVersion when non-empty.
+	// AllowMissingLingerVersion permits skipping minLingerVersion and
+	// maxLingerVersion checks only when LingerVersion is empty in a standalone
+	// headless Daemon (no Desktop shell). DaemonVersion is still strictly
+	// required and validated.
+	AllowMissingLingerVersion bool
+	// DaemonVersion is the Local Computer Daemon version (the @linger/computer
+	// release namespace, e.g. 0.79.0) checked against minDaemonVersion. Empty or
+	// non-semver values (such as "dev") fail closed with
+	// ErrCodeIncompatibleDaemonVersion unless AllowMissingDaemonVersion is
+	// explicitly set by a caller that never observes the running Daemon.
 	DaemonVersion string
+	// AllowMissingDaemonVersion permits skipping the minDaemonVersion check only
+	// when DaemonVersion is empty. The Daemon enforces it on activation, so a
+	// resolver that never sees the running version must not fail closed.
+	AllowMissingDaemonVersion bool
 	// MaxCatalogModelsCap overrides the upper bound for compatibility.maxCatalogModels.
 	// Zero or negative uses DefaultMaxKitCatalogModels (1024).
 	MaxCatalogModelsCap int
@@ -746,26 +760,34 @@ func ValidateKitManifestCompatibility(m KitManifestV2, opts VerifyKitManifestOpt
 			}
 		}
 	}
-	if opts.LingerVersion != "" {
-		if !IsValidSemver(opts.LingerVersion) {
+	lingerVersion := strings.TrimSpace(opts.LingerVersion)
+	if lingerVersion == "" {
+		if !opts.AllowMissingLingerVersion {
 			return KitManifestTarget{}, &KitManifestError{
 				Code:    ErrCodeIncompatibleLingerVersion,
-				Message: fmt.Sprintf("current Linger version %q is not valid semver", opts.LingerVersion),
+				Message: "current Linger version is missing",
 			}
 		}
-		minCmp, err := CompareSemver(opts.LingerVersion, compat.MinLingerVersion)
+	} else {
+		if !IsValidSemver(lingerVersion) {
+			return KitManifestTarget{}, &KitManifestError{
+				Code:    ErrCodeIncompatibleLingerVersion,
+				Message: fmt.Sprintf("current Linger version %q is not valid semver", lingerVersion),
+			}
+		}
+		minCmp, err := CompareSemver(lingerVersion, compat.MinLingerVersion)
 		if err != nil || minCmp < 0 {
 			return KitManifestTarget{}, &KitManifestError{
 				Code:    ErrCodeIncompatibleLingerVersion,
-				Message: fmt.Sprintf("Linger %s is below minLingerVersion %s", opts.LingerVersion, compat.MinLingerVersion),
+				Message: fmt.Sprintf("Linger %s is below minLingerVersion %s", lingerVersion, compat.MinLingerVersion),
 			}
 		}
 		if compat.MaxLingerVersion != nil {
-			maxCmp, err := CompareSemver(opts.LingerVersion, *compat.MaxLingerVersion)
+			maxCmp, err := CompareSemver(lingerVersion, *compat.MaxLingerVersion)
 			if err != nil || maxCmp > 0 {
 				return KitManifestTarget{}, &KitManifestError{
 					Code:    ErrCodeIncompatibleLingerVersion,
-					Message: fmt.Sprintf("Linger %s exceeds maxLingerVersion %s", opts.LingerVersion, *compat.MaxLingerVersion),
+					Message: fmt.Sprintf("Linger %s exceeds maxLingerVersion %s", lingerVersion, *compat.MaxLingerVersion),
 				}
 			}
 		}
@@ -776,18 +798,26 @@ func ValidateKitManifestCompatibility(m KitManifestV2, opts VerifyKitManifestOpt
 			Message: "minDaemonVersion must be valid semver",
 		}
 	}
-	if opts.DaemonVersion != "" {
-		if !IsValidSemver(opts.DaemonVersion) {
+	daemonVersion := strings.TrimSpace(opts.DaemonVersion)
+	if daemonVersion == "" {
+		if !opts.AllowMissingDaemonVersion {
 			return KitManifestTarget{}, &KitManifestError{
 				Code:    ErrCodeIncompatibleDaemonVersion,
-				Message: fmt.Sprintf("current Daemon version %q is not valid semver", opts.DaemonVersion),
+				Message: "current Daemon version is missing",
 			}
 		}
-		cmp, err := CompareSemver(opts.DaemonVersion, compat.MinDaemonVersion)
+	} else {
+		if !IsValidSemver(daemonVersion) {
+			return KitManifestTarget{}, &KitManifestError{
+				Code:    ErrCodeIncompatibleDaemonVersion,
+				Message: fmt.Sprintf("current Daemon version %q is not valid semver", daemonVersion),
+			}
+		}
+		cmp, err := CompareSemver(daemonVersion, compat.MinDaemonVersion)
 		if err != nil || cmp < 0 {
 			return KitManifestTarget{}, &KitManifestError{
 				Code:    ErrCodeIncompatibleDaemonVersion,
-				Message: fmt.Sprintf("Daemon %s is below minDaemonVersion %s", opts.DaemonVersion, compat.MinDaemonVersion),
+				Message: fmt.Sprintf("Daemon %s is below minDaemonVersion %s", daemonVersion, compat.MinDaemonVersion),
 			}
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,11 +20,13 @@ type manifestVectorsFixture struct {
 		ManifestRaw string `json:"manifestRaw"`
 		Signature   string `json:"signature"`
 		Options     struct {
-			Target                  string            `json:"target"`
-			LingerVersion           string            `json:"lingerVersion"`
-			DaemonVersion           string            `json:"daemonVersion"`
-			MaxCatalogModelsCap     int               `json:"maxCatalogModelsCap"`
-			MinimumRuntimeBaselines map[string]string `json:"minimumRuntimeBaselines"`
+			Target                    string            `json:"target"`
+			LingerVersion             string            `json:"lingerVersion"`
+			DaemonVersion             string            `json:"daemonVersion"`
+			AllowMissingLingerVersion bool              `json:"allowMissingLingerVersion"`
+			AllowMissingDaemonVersion bool              `json:"allowMissingDaemonVersion"`
+			MaxCatalogModelsCap       int               `json:"maxCatalogModelsCap"`
+			MinimumRuntimeBaselines   map[string]string `json:"minimumRuntimeBaselines"`
 		} `json:"options"`
 		ExpectOk                 bool   `json:"expectOk"`
 		ExpectErrorCode          string `json:"expectErrorCode"`
@@ -90,12 +93,14 @@ func TestSharedManifestVectors(t *testing.T) {
 	for _, tc := range fixture.ManifestCases {
 		t.Run("manifest/"+tc.Name, func(t *testing.T) {
 			manifest, kit, err := VerifyAndValidateKitManifest([]byte(tc.ManifestRaw), tc.Signature, VerifyKitManifestOptions{
-				PublicKeys:              testKeys,
-				Target:                  tc.Options.Target,
-				LingerVersion:           tc.Options.LingerVersion,
-				DaemonVersion:           tc.Options.DaemonVersion,
-				MaxCatalogModelsCap:     tc.Options.MaxCatalogModelsCap,
-				MinimumRuntimeBaselines: tc.Options.MinimumRuntimeBaselines,
+				PublicKeys:                testKeys,
+				Target:                    tc.Options.Target,
+				LingerVersion:             tc.Options.LingerVersion,
+				DaemonVersion:             tc.Options.DaemonVersion,
+				AllowMissingLingerVersion: tc.Options.AllowMissingLingerVersion,
+				AllowMissingDaemonVersion: tc.Options.AllowMissingDaemonVersion,
+				MaxCatalogModelsCap:       tc.Options.MaxCatalogModelsCap,
+				MinimumRuntimeBaselines:   tc.Options.MinimumRuntimeBaselines,
 			})
 			if tc.ExpectOk {
 				if err != nil {
@@ -199,5 +204,53 @@ func TestKitManifestEdgeCases(t *testing.T) {
 	}
 	if got := AllowedChannelsForBaseline("0.1.0.dev112"); len(got) != 2 || got[0] != KitChannelNext || got[1] != KitChannelStable {
 		t.Fatalf("AllowedChannelsForBaseline(0.1.0.dev112) = %v, want [next stable]", got)
+	}
+
+	// Verify @linger/computer package.json version uses the real daemon semver
+	// namespace and that manifests requiring a higher minDaemonVersion are rejected.
+	pkgPath := filepath.Join("..", "..", "..", "package.json")
+	pkgRaw, readErr := os.ReadFile(pkgPath)
+	if readErr != nil {
+		t.Fatalf("read %s: %v", pkgPath, readErr)
+	}
+	var computerPkg struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(pkgRaw, &computerPkg); err != nil {
+		t.Fatalf("parse %s: %v", pkgPath, err)
+	}
+	if !IsValidSemver(computerPkg.Version) {
+		t.Fatalf("@linger/computer package.json version %q is not valid semver", computerPkg.Version)
+	}
+	if cmp, err := CompareKitVersion(computerPkg.Version, "0.79.0"); err != nil || cmp < 0 {
+		t.Fatalf("@linger/computer version %q is unexpectedly below 0.79.0 (cmp=%d err=%v)", computerPkg.Version, cmp, err)
+	}
+	parsedPkg, parseErr := parseSemver(computerPkg.Version)
+	if parseErr != nil {
+		t.Fatalf("parseSemver(%q): %v", computerPkg.Version, parseErr)
+	}
+	higherDaemon := fmt.Sprintf("%d.%d.0", parsedPkg.core[0], parsedPkg.core[1]+1)
+	var firstDoc map[string]any
+	if err := json.Unmarshal([]byte(first.ManifestRaw), &firstDoc); err != nil {
+		t.Fatalf("unmarshal first vector: %v", err)
+	}
+	compatDoc := firstDoc["compatibility"].(map[string]any)
+	compatDoc["minDaemonVersion"] = higherDaemon
+	updatedRaw, err := json.Marshal(firstDoc)
+	if err != nil {
+		t.Fatalf("marshal updated manifest: %v", err)
+	}
+	var parsedManifest KitManifestV2
+	if err := json.Unmarshal(updatedRaw, &parsedManifest); err != nil {
+		t.Fatalf("unmarshal updated manifest: %v", err)
+	}
+	_, compatErr := ValidateKitManifestCompatibility(parsedManifest, VerifyKitManifestOptions{
+		Target:        "linux-x64",
+		LingerVersion: "0.2.5",
+		DaemonVersion: computerPkg.Version,
+	})
+	var daemonErr *KitManifestError
+	if !errors.As(compatErr, &daemonErr) || daemonErr.Code != ErrCodeIncompatibleDaemonVersion {
+		t.Fatalf("expected incompatible_daemon_version for daemon=%s min=%s, got %v", computerPkg.Version, higherDaemon, compatErr)
 	}
 }

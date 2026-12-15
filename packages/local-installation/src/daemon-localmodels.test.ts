@@ -3,6 +3,26 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+// The stop path's default tool lookup is what an unknown Shell version must not
+// downgrade, so capture the options it passes without a real kit on disk.
+const stopLookup = vi.hoisted(() => ({ options: [] as unknown[] }));
+vi.mock("./localmodels-tool.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./localmodels-tool.js")>();
+  return {
+    ...actual,
+    installedPinnedTool: vi.fn(
+      async (_home: string, _source: unknown, options: unknown) => {
+        stopLookup.options.push(options);
+        return {
+          python: "/kit/python",
+          moduleDir: "/kit/mod",
+          sourceCommit: "a".repeat(40),
+        };
+      },
+    ),
+  };
+});
+
 import { stopLocalmodelsWithDaemon } from "./daemon-localmodels.js";
 import {
   LOCALMODELS_KIT_VERIFICATION_FAILED,
@@ -106,6 +126,43 @@ describe("stopLocalmodelsWithDaemon", () => {
       errors: [],
     });
     expect(logs.some((line) => line.includes("delegated=true"))).toBe(true);
+  });
+
+  it("resolves the active kit with an unknown Shell version so --stop never downgrades it", async () => {
+    const home = await makeHome();
+    const run = vi.fn(async () => ({
+      code: 0,
+      stdout: JSON.stringify({
+        schema: "localmodels.daemon-stop/v1",
+        ok: true,
+        delegated: false,
+        used_full_shutdown: true,
+        resumable_models: [],
+        unloaded_models: [],
+        stopped_sidecars: [],
+        errors: [],
+      }),
+      stderr: "",
+    }));
+    stopLookup.options.length = 0;
+
+    await stopLocalmodelsWithDaemon(
+      home,
+      {
+        signal: new AbortController().signal,
+        daemonExecutable: "/bin/linger-computer-daemon",
+        env: { PATH: "/usr/bin" },
+        log: () => {},
+      },
+      { run },
+    );
+
+    expect(stopLookup.options[0]).toMatchObject({
+      allowMissingLingerVersion: true,
+    });
+    const [, args] = run.mock.calls[0] as unknown as [string, string[]];
+    expect(args).toContain("--python");
+    expect(args).toContain("/kit/python");
   });
 
   it("rethrows kit verification failures with LOCALMODELS_KIT_VERIFICATION_FAILED without spawning daemon", async () => {

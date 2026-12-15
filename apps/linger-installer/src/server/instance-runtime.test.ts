@@ -349,6 +349,7 @@ test("skips synchronous localmodels tool download for BYOK and subscription inst
   expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
   expect(localmodelsComputerTool).toHaveBeenCalledWith("/home", undefined, {
     installIfMissing: false,
+    allowMissingLingerVersion: true,
   });
 
   // Switching an older local-models setupChoice to BYOK honours model-source.json.
@@ -366,6 +367,7 @@ test("skips synchronous localmodels tool download for BYOK and subscription inst
   expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
   expect(localmodelsComputerTool).toHaveBeenCalledWith("/home", undefined, {
     installIfMissing: false,
+    allowMissingLingerVersion: true,
   });
 
   // Subscription mode also skips downloading when the kit is absent.
@@ -383,6 +385,7 @@ test("skips synchronous localmodels tool download for BYOK and subscription inst
   expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
   expect(localmodelsComputerTool).toHaveBeenCalledWith("/home", undefined, {
     installIfMissing: false,
+    allowMissingLingerVersion: true,
   });
 
   // When the kit is already installed, BYOK returns its paths without downloading.
@@ -443,12 +446,14 @@ test("downloads missing localmodels tool synchronously only for local-models ins
     undefined,
     {
       installIfMissing: false,
+      allowMissingLingerVersion: true,
     },
   );
   expect(localmodelsComputerTool).toHaveBeenNthCalledWith(
     2,
     "/home",
     undefined,
+    { allowMissingLingerVersion: true },
   );
 
   // Legacy local-models setupChoice (no model-source.json) also downloads when missing.
@@ -464,5 +469,6 @@ test("downloads missing localmodels tool synchronously only for local-models ins
     2,
     "/home",
     undefined,
+    { allowMissingLingerVersion: true },
   );
 });

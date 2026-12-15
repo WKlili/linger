@@ -104,13 +104,26 @@
     `keyId` registry, Schema v2 compatibility gates (`cliContract` major `3` or
     `4`, `archiveLayout` `npm-package-v1` or dual-layer `npm-package-v2` with
     content-addressed shared Python runtime under `<toolsRoot>/python/<sha256>`,
-    `LINGER_APP_VERSION` vs `min/maxLingerVersion`,
-    `minDaemonVersion`, `maxCatalogModels`, required disk/HTTP contracts,
-    managed runtime baselines), and non-symlink `<toolsRoot>/<sha256>/tool.json`
-    (plus `<toolsRoot>/python/<runtimeSha256>/runtime.json` for v2)
-    integrity, activating it when newer than the bundled baseline and retiring
-    stale or incompatible records on startup while leaving
-    `LINGER_LOCALMODELS_DEV_*` untouched. `Library`, `ModelSource`,
+    `LINGER_APP_VERSION` vs `min/maxLingerVersion`, `transport.ReleaseVersion`
+    vs `minDaemonVersion` in the `@linger/computer` semver namespace,
+    `maxCatalogModels`, required disk/HTTP contracts, managed runtime
+    baselines), and non-symlink `<toolsRoot>/<sha256>/tool.json` (plus
+    `<toolsRoot>/python/<runtimeSha256>/runtime.json` for v2) integrity,
+    activating it when newer than the bundled baseline and retiring stale or
+    incompatible records on startup (without deleting `active.json` when host
+    versions are missing or non-semver) while leaving `LINGER_LOCALMODELS_DEV_*`
+    untouched. This is the authoritative compatibility boundary for
+    `minDaemonVersion`: TypeScript resolvers never observe the running Daemon
+    version and defer `minDaemonVersion` instead of guessing one. A missing
+    `LINGER_APP_VERSION` skips `min/maxLingerVersion` only for standalone
+    headless callers (no Desktop config and no Desktop shell), so
+    `localmodels stop`, `model-source`, and `setup-*` keep resolving the active
+    kit instead of downgrading it, while `DaemonVersion` remains strictly
+    required. Desktop Daemons persist their confirmed `LINGER_APP_VERSION` in
+    `<daemonStateDir>/localmodels-host-compat.json`
+    (`linger.localmodels-host-compat/v1`) so offline CLI invocations against
+    the same Desktop config enforce `min/maxLingerVersion` without adding
+    fields to `computer.json`. `Library`, `ModelSource`,
     `SpeechLibrary`, and `TtsLibrary` share one lock-free atomic `ToolHandle` so
     in-process kit swaps bump the tool generation, automatically invalidate
     cached Speech/TTS support probes and TTS voice lists, and asynchronously

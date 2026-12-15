@@ -129,6 +129,9 @@ export async function stopLocalmodelsWithDaemon(
       ((targetHome) =>
         installedPinnedTool(targetHome, options.toolSource, {
           ...(lingerVersion ? { lingerVersion } : {}),
+          // Stopping never installs a kit, so an unknown Shell version must not
+          // downgrade the active kit to the bundled one.
+          allowMissingLingerVersion: true,
           platform,
           ...(options.arch ? { arch: options.arch } : {}),
         }))

@@ -170,12 +170,16 @@ func resolveSetupTool(stdout io.Writer, paths *setupCLIPaths, environment map[st
 	moduleDir := strings.TrimSpace(paths.moduleDir)
 	configPath := strings.TrimSpace(paths.configPath)
 	paths.daemonStateDir = strings.TrimSpace(paths.daemonStateDir)
+	hasConfig := false
+	desktopMode := false
 	if configPath != "" {
 		cfg, err := computerconfig.Load(configPath, environment)
 		if err != nil {
 			writeSetupCLIError(stdout, true, schema, fmt.Sprintf("Could not load Computer config: %v", err))
 			return 2, localmodels.Tool{}
 		}
+		hasConfig = true
+		desktopMode = cfg.Desktop != nil
 		if paths.daemonStateDir == "" {
 			paths.daemonStateDir = cfg.StateDirectory
 		}
@@ -218,7 +222,14 @@ func resolveSetupTool(stdout io.Writer, paths *setupCLIPaths, environment map[st
 	}
 	paths.stateDir = stateDir
 	configured := &localmodels.Tool{Python: pythonPath, ModuleDirectory: moduleDir, StateDirectory: stateDir, BaseDirectory: baseDir}
-	handle, _ := resolveStartupLocalModelsTool(configured, environment, false)
+	// Setup prepares a kit, never activates one, so a headless caller without a
+	// Desktop shell must not be downgraded to bundled.
+	lingerVersion, allowMissingLinger := resolveHeadlessLocalModelsCompat(environment, hasConfig, desktopMode, paths.daemonStateDir)
+	handle, _ := resolveStartupLocalModelsTool(configured, environment, startupLocalModelsOptions{
+		retireStale:               false,
+		allowMissingLingerVersion: allowMissingLinger,
+		lingerVersionOverride:     lingerVersion,
+	})
 	resolved := handle.Current()
 	if resolved == nil {
 		return 0, *configured

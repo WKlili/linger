@@ -31,6 +31,11 @@ const (
 	RejectedKitsRecordSchema = "linger.localmodels-rejected/v1"
 	// RejectedKitsFileName is the filename tracking rolled-back kit versions.
 	RejectedKitsFileName = "rejected.json"
+	// HostCompatRecordSchema identifies <daemonStateDir>/localmodels-host-compat.json.
+	HostCompatRecordSchema = "linger.localmodels-host-compat/v1"
+	// HostCompatFileName persists the last confirmed Desktop LingerVersion for
+	// standalone offline CLI compatibility checks without altering computer.json.
+	HostCompatFileName = "localmodels-host-compat.json"
 
 	// MaxActiveKitFileBytes bounds active.json reads (current + previous signed manifests).
 	MaxActiveKitFileBytes = 640 * 1024
@@ -38,6 +43,8 @@ const (
 	MaxBundledKitFileBytes = 64 * 1024
 	// MaxRejectedKitsFileBytes bounds rejected.json reads.
 	MaxRejectedKitsFileBytes = 128 * 1024
+	// MaxHostCompatFileBytes bounds localmodels-host-compat.json reads.
+	MaxHostCompatFileBytes = 16 * 1024
 	// MaxRejectedKitEntries caps persisted rollback rejection records.
 	MaxRejectedKitEntries = 64
 	// DefaultMinRetainedKitDirs keeps at least two newest kit directories during GC.
@@ -103,6 +110,16 @@ type BundledKitRecord struct {
 	ModuleDirectory string `json:"moduleDirectory"`
 	Version         string `json:"version,omitempty"`
 	UpdatedAt       string `json:"updatedAt,omitempty"`
+}
+
+// HostCompatRecord persists the last confirmed Desktop Linger version inside
+// the Daemon state directory so offline CLI invocations against the same
+// Desktop config enforce minLingerVersion and maxLingerVersion without adding
+// unknown fields to computer.json.
+type HostCompatRecord struct {
+	Schema        string `json:"schema"`
+	LingerVersion string `json:"lingerVersion"`
+	UpdatedAt     string `json:"updatedAt,omitempty"`
 }
 
 // EffectiveKitResolution describes which kit should be used and why.
@@ -221,6 +238,67 @@ func RejectedKitsFilePath(toolsRoot string) string {
 		return ""
 	}
 	return filepath.Join(filepath.Clean(trimmed), RejectedKitsFileName)
+}
+
+// HostCompatFilePath returns <daemonStateDir>/localmodels-host-compat.json,
+// or "" when daemonStateDir is empty.
+func HostCompatFilePath(daemonStateDir string) string {
+	trimmed := strings.TrimSpace(daemonStateDir)
+	if trimmed == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(trimmed), HostCompatFileName)
+}
+
+// WriteHostCompatRecord atomically persists the confirmed Desktop LingerVersion
+// with owner-only private permissions.
+func WriteHostCompatRecord(daemonStateDir, lingerVersion string) error {
+	trimmedDir := strings.TrimSpace(daemonStateDir)
+	trimmedVer := strings.TrimSpace(lingerVersion)
+	if trimmedDir == "" {
+		return errors.New("daemon state directory is required")
+	}
+	if !IsValidSemver(trimmedVer) {
+		return fmt.Errorf("lingerVersion %q is not valid semver", trimmedVer)
+	}
+	if err := privatefs.EnsureDir(trimmedDir); err != nil {
+		return err
+	}
+	encoded, err := json.MarshalIndent(HostCompatRecord{
+		Schema:        HostCompatRecordSchema,
+		LingerVersion: trimmedVer,
+		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	return privatefs.WriteFile(HostCompatFilePath(trimmedDir), encoded, false)
+}
+
+// ReadHostCompatRecord loads and validates the persisted Desktop LingerVersion
+// from <daemonStateDir>/localmodels-host-compat.json.
+func ReadHostCompatRecord(daemonStateDir string) (HostCompatRecord, error) {
+	path := HostCompatFilePath(daemonStateDir)
+	if path == "" {
+		return HostCompatRecord{}, os.ErrNotExist
+	}
+	raw, err := privatefs.ReadFile(path, MaxHostCompatFileBytes)
+	if err != nil {
+		return HostCompatRecord{}, err
+	}
+	var record HostCompatRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return HostCompatRecord{}, fmt.Errorf("parse %s: %w", HostCompatFileName, err)
+	}
+	if record.Schema != HostCompatRecordSchema {
+		return HostCompatRecord{}, fmt.Errorf("unsupported %s schema %q", HostCompatFileName, record.Schema)
+	}
+	record.LingerVersion = strings.TrimSpace(record.LingerVersion)
+	if !IsValidSemver(record.LingerVersion) {
+		return HostCompatRecord{}, fmt.Errorf("invalid lingerVersion %q in %s", record.LingerVersion, HostCompatFileName)
+	}
+	return record, nil
 }
 
 // KitDirFromTool extracts the <toolsRoot> and <toolsRoot>/<sha256> kit directory
@@ -786,6 +864,21 @@ func resolveBundledBaseline(cleanRoot string, configured *Tool) *Tool {
 	return recorded
 }
 
+func shouldRetireActiveOnCompatError(err error, opts VerifyKitManifestOptions) bool {
+	var manifestErr *KitManifestError
+	if !errors.As(err, &manifestErr) {
+		return false
+	}
+	switch manifestErr.Code {
+	case ErrCodeIncompatibleLingerVersion:
+		return IsValidSemver(opts.LingerVersion)
+	case ErrCodeIncompatibleDaemonVersion:
+		return IsValidSemver(opts.DaemonVersion)
+	default:
+		return IsCompatibilityError(err)
+	}
+}
+
 // ResolveEffectiveKit decides between a verified <toolsRoot>/active.json kit
 // and the bundled/configured baseline kit. It activates active.json iff it
 // verifies cleanly, passes compatibility gates, and is strictly newer than the
@@ -809,7 +902,7 @@ func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveK
 		}
 		if IsCompatibilityError(err) {
 			retired := false
-			if opts.RetireStale && ClearActiveKitRecord(toolsRoot) == nil {
+			if opts.RetireStale && shouldRetireActiveOnCompatError(err, opts.VerifyKitManifestOptions) && ClearActiveKitRecord(toolsRoot) == nil {
 				retired = true
 			}
 			return EffectiveKitResolution{

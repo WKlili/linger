@@ -876,6 +876,7 @@ export async function installNativeRuntime(
     const computerTool = pinned
       ? await localmodelsComputerTool(options.home, pinned, {
           signal: options.signal,
+          allowMissingLingerVersion: true,
         }).catch((error: unknown) => {
           options.signal.throwIfAborted();
           void error;
@@ -1257,7 +1258,7 @@ export async function prepareRuntime(
               await resolveEffectiveToolSource(
                 options.home,
                 pinnedToolSource(),
-                { retireStale: false },
+                { retireStale: false, allowMissingLingerVersion: true },
               )
             ).source?.runtimeBaselines?.[runtime]);
       const compatibleVersion =

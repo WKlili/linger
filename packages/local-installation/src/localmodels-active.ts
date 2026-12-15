@@ -188,10 +188,26 @@ export interface VerifyLocalmodelsManifestOptions {
   publicKeys?: Readonly<Record<string, KeyObject | string>>;
   /** Platform target key in kits (defaults to `${process.platform}-${process.arch}`). */
   target?: string;
-  /** Effective Linger app version checked against min/maxLingerVersion when set. */
+  /** Effective Linger app version checked against min/maxLingerVersion (required unless allowMissingLingerVersion is true). */
   lingerVersion?: string;
-  /** Local Computer Daemon version checked against minDaemonVersion when set. */
+  /**
+   * Running Local Computer Daemon version checked against minDaemonVersion.
+   * Callers that do not know the running Daemon must omit it instead of
+   * guessing and set allowMissingDaemonVersion; the Go Daemon is the
+   * authoritative enforcement boundary for minDaemonVersion.
+   */
   daemonVersion?: string;
+  /**
+   * Explicitly permits an empty daemonVersion. Kit resolution in TypeScript
+   * never observes the running Daemon, so it defers minDaemonVersion to the Go
+   * Daemon instead of inventing a version.
+   */
+  allowMissingDaemonVersion?: boolean;
+  /**
+   * Explicitly permits an empty lingerVersion for standalone headless
+   * environments with no Desktop shell.
+   */
+  allowMissingLingerVersion?: boolean;
   /** Override maxCatalogModels upper bound (defaults to 1024). */
   maxCatalogModelsCap?: number;
   /** Override minimum managed runtime baselines for tests. */
@@ -1246,7 +1262,14 @@ export function validateLocalmodelsManifestCompatibility(
     }
   }
   const lingerVersion = options.lingerVersion?.trim() ?? "";
-  if (lingerVersion) {
+  if (!lingerVersion) {
+    if (!options.allowMissingLingerVersion) {
+      throw new KitManifestError(
+        "incompatible_linger_version",
+        "current Linger version is missing",
+      );
+    }
+  } else {
     if (!isValidSemver(lingerVersion)) {
       throw new KitManifestError(
         "incompatible_linger_version",
@@ -1277,19 +1300,26 @@ export function validateLocalmodelsManifestCompatibility(
     );
   }
   const daemonVersion = options.daemonVersion?.trim() ?? "";
-  if (daemonVersion) {
-    if (!isValidSemver(daemonVersion)) {
-      throw new KitManifestError(
-        "incompatible_daemon_version",
-        `current Daemon version "${daemonVersion}" is not valid semver`,
-      );
-    }
-    if (compareSemver(daemonVersion, compat.minDaemonVersion) < 0) {
-      throw new KitManifestError(
-        "incompatible_daemon_version",
-        `Daemon ${daemonVersion} is below minDaemonVersion ${compat.minDaemonVersion}`,
-      );
-    }
+  if (!daemonVersion && !options.allowMissingDaemonVersion) {
+    throw new KitManifestError(
+      "incompatible_daemon_version",
+      "current Daemon version is missing",
+    );
+  }
+  if (daemonVersion && !isValidSemver(daemonVersion)) {
+    throw new KitManifestError(
+      "incompatible_daemon_version",
+      `current Daemon version "${daemonVersion}" is not valid semver`,
+    );
+  }
+  if (
+    daemonVersion &&
+    compareSemver(daemonVersion, compat.minDaemonVersion) < 0
+  ) {
+    throw new KitManifestError(
+      "incompatible_daemon_version",
+      `Daemon ${daemonVersion} is below minDaemonVersion ${compat.minDaemonVersion}`,
+    );
   }
 
   const capLimit =
@@ -2029,7 +2059,22 @@ export function effectiveLingerAppVersion(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string | undefined {
   const value = env.LINGER_APP_VERSION?.trim();
-  return value && isValidSemver(value) ? value : undefined;
+  return value || undefined;
+}
+
+function shouldRetireActiveOnCompatError(
+  error: unknown,
+  lingerVersion: string,
+  daemonVersion: string,
+): boolean {
+  if (!(error instanceof KitManifestError)) return false;
+  if (error.code === "incompatible_linger_version") {
+    return Boolean(lingerVersion && isValidSemver(lingerVersion));
+  }
+  if (error.code === "incompatible_daemon_version") {
+    return Boolean(daemonVersion && isValidSemver(daemonVersion));
+  }
+  return isKitCompatibilityError(error);
 }
 
 export async function resolveEffectiveToolSource(
@@ -2040,19 +2085,27 @@ export async function resolveEffectiveToolSource(
   const toolsRoot = localmodelsToolsRoot(home);
   const lingerVersion =
     options.lingerVersion !== undefined
-      ? options.lingerVersion
-      : effectiveLingerAppVersion();
+      ? options.lingerVersion.trim()
+      : (effectiveLingerAppVersion() ?? "");
+  // TypeScript never observes the running Daemon, so it must not invent a
+  // version: minDaemonVersion is enforced by the Daemon itself on activation.
+  const daemonVersion = options.daemonVersion?.trim() ?? "";
 
   let active: VerifiedActiveKit | undefined;
   try {
     active = await readVerifiedActiveKit(toolsRoot, {
       ...options,
-      ...(lingerVersion ? { lingerVersion } : {}),
+      lingerVersion,
+      daemonVersion,
+      allowMissingDaemonVersion: true,
     });
   } catch (error) {
     if (isKitCompatibilityError(error)) {
       let retiredStale = false;
-      if (options.retireStale) {
+      if (
+        options.retireStale &&
+        shouldRetireActiveOnCompatError(error, lingerVersion, daemonVersion)
+      ) {
         try {
           await clearActiveKitRecord(toolsRoot);
           retiredStale = true;

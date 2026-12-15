@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 )
 
@@ -65,6 +66,10 @@ func createStartupKitFixture(t *testing.T, toolsRoot, shaHex, version, commit st
 }
 
 func TestResolveStartupLocalModelsToolUsesVerifiedActiveKit(t *testing.T) {
+	prevRelease := transport.ReleaseVersion
+	transport.ReleaseVersion = "0.79.0"
+	t.Cleanup(func() { transport.ReleaseVersion = prevRelease })
+
 	seed := make([]byte, ed25519.SeedSize)
 	for i := range seed {
 		seed[i] = 0x77
@@ -102,7 +107,7 @@ func TestResolveStartupLocalModelsToolUsesVerifiedActiveKit(t *testing.T) {
 			"archiveLayout":    "npm-package-v1",
 			"minLingerVersion": "0.2.2",
 			"maxLingerVersion": nil,
-			"minDaemonVersion": "0.2.2",
+			"minDaemonVersion": "0.79.0",
 			"kitPythonMinor":   "3.12",
 			"maxCatalogModels": 256,
 			"diskSchemas": map[string]string{
@@ -162,9 +167,9 @@ func TestResolveStartupLocalModelsToolUsesVerifiedActiveKit(t *testing.T) {
 	}
 
 	// 1. Compatible Linger app version boots on verified active.json kit.
-	handle, res := resolveStartupLocalModelsToolWithKeys(bundledTool, map[string]string{
+	handle, res := resolveStartupLocalModelsTool(bundledTool, map[string]string{
 		"LINGER_APP_VERSION": "0.2.5",
-	}, true, keys)
+	}, startupLocalModelsOptions{retireStale: true, publicKeys: keys})
 	if res.Origin != localmodels.KitOriginActive || handle.ActiveOrigin() != localmodels.KitOriginActive {
 		t.Fatalf("expected active origin, got res=%+v origin=%q", res, handle.ActiveOrigin())
 	}
@@ -172,11 +177,42 @@ func TestResolveStartupLocalModelsToolUsesVerifiedActiveKit(t *testing.T) {
 		t.Fatalf("expected active python/moduleDir, got %+v", cur)
 	}
 
+	// 1b. Dev daemon build ("dev") fails closed to bundled without retiring active.json.
+	transport.ReleaseVersion = "dev"
+	devDaemonHandle, devDaemonRes := resolveStartupLocalModelsTool(bundledTool, map[string]string{
+		"LINGER_APP_VERSION": "0.2.5",
+	}, startupLocalModelsOptions{retireStale: true, publicKeys: keys})
+	if devDaemonRes.Origin != localmodels.KitOriginBundled || devDaemonRes.RetiredStale || devDaemonHandle.Current().Python != bundledPy {
+		t.Fatalf("expected dev daemon version to fail closed non-destructively, got %+v", devDaemonRes)
+	}
+	if _, err := os.Stat(localmodels.ActiveKitFilePath(toolsRoot)); err != nil {
+		t.Fatalf("dev daemon build deleted active.json: %v", err)
+	}
+	transport.ReleaseVersion = "0.79.0"
+
+	// 1c. Missing LINGER_APP_VERSION fails closed in Desktop mode (non-destructively),
+	// while headless mode (allowMissingLingerVersion=true) accepts valid daemon 0.79.0.
+	missingLingerHandle, missingLingerRes := resolveStartupLocalModelsTool(bundledTool, map[string]string{}, startupLocalModelsOptions{
+		retireStale: true,
+		publicKeys:  keys,
+	})
+	if missingLingerRes.Origin != localmodels.KitOriginBundled || missingLingerRes.RetiredStale || missingLingerHandle.Current().Python != bundledPy {
+		t.Fatalf("expected missing LINGER_APP_VERSION to fail closed non-destructively, got %+v", missingLingerRes)
+	}
+	headlessHandle, headlessRes := resolveStartupLocalModelsTool(bundledTool, map[string]string{}, startupLocalModelsOptions{
+		retireStale:               true,
+		allowMissingLingerVersion: true,
+		publicKeys:                keys,
+	})
+	if headlessRes.Origin != localmodels.KitOriginActive || headlessHandle.Current().Python != activePy {
+		t.Fatalf("expected headless mode with valid daemon 0.79.0 to accept active kit, got %+v", headlessRes)
+	}
+
 	// 2. Dev override bypasses active.json without retiring it.
-	devHandle, devRes := resolveStartupLocalModelsToolWithKeys(bundledTool, map[string]string{
+	devHandle, devRes := resolveStartupLocalModelsTool(bundledTool, map[string]string{
 		"LINGER_LOCALMODELS_DEV_PYTHON":     bundledPy,
 		"LINGER_LOCALMODELS_DEV_MODULE_DIR": bundledMod,
-	}, true, keys)
+	}, startupLocalModelsOptions{retireStale: true, publicKeys: keys})
 	if devRes.Origin != localmodels.KitOriginDev || devHandle.Current().Python != bundledPy {
 		t.Fatalf("expected dev override, got res=%+v tool=%+v", devRes, devHandle.Current())
 	}
@@ -187,15 +223,15 @@ func TestResolveStartupLocalModelsToolUsesVerifiedActiveKit(t *testing.T) {
 	// 3. Untrusted production verification fails closed to bundledTool.
 	prodHandle, prodRes := resolveStartupLocalModelsTool(bundledTool, map[string]string{
 		"LINGER_APP_VERSION": "0.2.5",
-	}, true)
+	}, startupLocalModelsOptions{retireStale: true})
 	if prodRes.Origin != localmodels.KitOriginBundled || prodHandle.Current().Python != bundledPy {
 		t.Fatalf("expected untrusted active.json to fail closed to bundled, got %+v", prodRes)
 	}
 
 	// 4. Incompatible LINGER_APP_VERSION retires active.json cleanly on startup.
-	incompatHandle, incompatRes := resolveStartupLocalModelsToolWithKeys(bundledTool, map[string]string{
+	incompatHandle, incompatRes := resolveStartupLocalModelsTool(bundledTool, map[string]string{
 		"LINGER_APP_VERSION": "0.2.0",
-	}, true, keys)
+	}, startupLocalModelsOptions{retireStale: true, publicKeys: keys})
 	if incompatRes.Origin != localmodels.KitOriginBundled || !incompatRes.RetiredStale || incompatHandle.Current().Python != bundledPy {
 		t.Fatalf("expected incompatible LINGER_APP_VERSION retirement, got %+v", incompatRes)
 	}
@@ -224,7 +260,7 @@ func TestResolveStartupLocalModelsToolLogsKitSelectedOnBundledStartup(t *testing
 
 	_, res := resolveStartupLocalModelsTool(bundledTool, map[string]string{
 		"LINGER_APP_VERSION": "0.2.5",
-	}, true)
+	}, startupLocalModelsOptions{retireStale: true})
 	if res.Origin != localmodels.KitOriginBundled || res.Reason != "no_active_record" {
 		t.Fatalf("unexpected bundled resolution: %+v", res)
 	}

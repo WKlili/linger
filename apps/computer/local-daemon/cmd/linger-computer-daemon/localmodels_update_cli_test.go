@@ -27,6 +27,7 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	lingercontrol "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/control"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 )
 
@@ -176,6 +177,10 @@ func TestRunLocalModelsUpdateCLIDelegatesToLiveDaemon(t *testing.T) {
 }
 
 func TestRunLocalModelsUpdateCLIStandaloneEndToEnd(t *testing.T) {
+	prevRelease := transport.ReleaseVersion
+	transport.ReleaseVersion = "0.79.0"
+	t.Cleanup(func() { transport.ReleaseVersion = prevRelease })
+
 	home := t.TempDir()
 	toolsRoot := filepath.Join(home, "tools", "localmodels")
 	lmState := filepath.Join(home, "runtime", "localmodels", "state")
@@ -221,7 +226,7 @@ func TestRunLocalModelsUpdateCLIStandaloneEndToEnd(t *testing.T) {
 			"archiveLayout":    "npm-package-v1",
 			"minLingerVersion": "0.2.2",
 			"maxLingerVersion": nil,
-			"minDaemonVersion": "0.2.2",
+			"minDaemonVersion": "0.79.0",
 			"kitPythonMinor":   "3.12",
 			"maxCatalogModels": 256,
 			"diskSchemas": map[string]string{
@@ -338,6 +343,7 @@ func TestRunLocalModelsUpdateCLIStandaloneEndToEnd(t *testing.T) {
 	if _, err := localmodels.ReadVerifiedActiveKit(toolsRoot, localmodels.VerifyKitManifestOptions{
 		PublicKeys:    keys,
 		LingerVersion: "0.2.5",
+		DaemonVersion: "0.79.0",
 	}); err != nil {
 		t.Fatalf("active.json failed verification: %v", err)
 	}
@@ -371,6 +377,10 @@ func TestRunLocalModelsUpdateCLIStandaloneEndToEnd(t *testing.T) {
 }
 
 func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
+	prevRelease := transport.ReleaseVersion
+	transport.ReleaseVersion = "0.79.0"
+	t.Cleanup(func() { transport.ReleaseVersion = prevRelease })
+
 	home := t.TempDir()
 	toolsRoot := filepath.Join(home, "tools", "localmodels")
 	lmState := filepath.Join(home, "runtime", "localmodels", "state")
@@ -403,7 +413,7 @@ func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
 		t.Fatalf("expected RuntimeEnvironment to strip LINGER_LOCALMODELS_KIT_FEED_URL, got %q", providerEnv["LINGER_LOCALMODELS_KIT_FEED_URL"])
 	}
 
-	handle, _ := resolveStartupLocalModelsTool(bundledTool, rawEnv, false)
+	handle, _ := resolveStartupLocalModelsTool(bundledTool, rawEnv, startupLocalModelsOptions{})
 	opts := buildDaemonKitUpdaterOptions(
 		computerconfig.Config{ComputerID: "comp-test"},
 		"",
@@ -447,7 +457,7 @@ func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
 			"archiveLayout":    "npm-package-v1",
 			"minLingerVersion": "0.3.0",
 			"maxLingerVersion": nil,
-			"minDaemonVersion": "0.2.2",
+			"minDaemonVersion": "0.79.0",
 			"kitPythonMinor":   "3.12",
 			"maxCatalogModels": 256,
 			"diskSchemas": map[string]string{
@@ -525,6 +535,10 @@ func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
 }
 
 func TestReconcileStartupLocalModelsConfigRevertsComputerJSONOnRetirement(t *testing.T) {
+	prevRelease := transport.ReleaseVersion
+	transport.ReleaseVersion = "0.79.0"
+	t.Cleanup(func() { transport.ReleaseVersion = prevRelease })
+
 	home := t.TempDir()
 	toolsRoot := filepath.Join(home, "tools", "localmodels")
 	daemonState := filepath.Join(home, "daemon-state")
@@ -573,7 +587,7 @@ func TestReconcileStartupLocalModelsConfigRevertsComputerJSONOnRetirement(t *tes
 			"archiveLayout":    "npm-package-v1",
 			"minLingerVersion": "0.9.0",
 			"maxLingerVersion": nil,
-			"minDaemonVersion": "0.2.2",
+			"minDaemonVersion": "0.79.0",
 			"kitPythonMinor":   "3.12",
 			"maxCatalogModels": 256,
 			"diskSchemas": map[string]string{
@@ -626,7 +640,10 @@ func TestReconcileStartupLocalModelsConfigRevertsComputerJSONOnRetirement(t *tes
 		"LINGER_APP_VERSION": "0.2.5",
 		"TEST_GATEWAY_TOKEN": makeTestGatewayToken("runner-cli-1"),
 	}
-	handle, res := resolveStartupLocalModelsToolWithKeys(v2Tool, env, true, keys)
+	handle, res := resolveStartupLocalModelsTool(v2Tool, env, startupLocalModelsOptions{
+		retireStale: true,
+		publicKeys:  keys,
+	})
 	if !res.RetiredStale || res.Origin != localmodels.KitOriginBundled || handle.Current().Python != v1Py {
 		t.Fatalf("expected incompatible active kit retired and fallen back to v1 %q, got handle=%q res=%+v", v1Py, handle.Current().Python, res)
 	}
@@ -638,6 +655,231 @@ func TestReconcileStartupLocalModelsConfigRevertsComputerJSONOnRetirement(t *tes
 	}
 	if reloaded.LocalModels.Python != v1Py || reloaded.LocalModels.ModuleDirectory != v1Mod {
 		t.Fatalf("expected computer.json reverted to v1 (%q, %q), got (%q, %q)", v1Py, v1Mod, reloaded.LocalModels.Python, reloaded.LocalModels.ModuleDirectory)
+	}
+}
+
+func TestRunLocalModelsUpdateCLIOfflineHostCompatAndHeadlessFailClosed(t *testing.T) {
+	prevRelease := transport.ReleaseVersion
+	transport.ReleaseVersion = "0.79.0"
+	t.Cleanup(func() { transport.ReleaseVersion = prevRelease })
+
+	home := t.TempDir()
+	toolsRoot := filepath.Join(home, "tools", "localmodels")
+	lmState := filepath.Join(home, "runtime", "localmodels", "state")
+	lmBase := filepath.Join(home, "runtime", "localmodels", "models")
+	desktopDaemonState := filepath.Join(home, "desktop-daemon-state")
+	headlessDaemonState := filepath.Join(home, "headless-daemon-state")
+	for _, dir := range []string{toolsRoot, lmState, lmBase, desktopDaemonState, headlessDaemonState} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	v111Sha := strings.Repeat("1", 64)
+	_, bundledPy, bundledMod := createRunnableCLIKitDir(t, toolsRoot, v111Sha, "0.1.0-dev.111", strings.Repeat("1", 40))
+
+	writeCfg := func(stateDir string, desktop bool) string {
+		cfgDir := t.TempDir()
+		if err := os.Chmod(cfgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := filepath.Join(cfgDir, "computer.json")
+		doc := map[string]any{
+			"runner_id":        "runner-cli-compat",
+			"display_name":     "CLI Compat Test Computer",
+			"gateway":          map[string]any{"url": "wss://gateway.example.com/ws", "token_env": "TEST_GATEWAY_TOKEN"},
+			"state_directory":  stateDir,
+			"workspace_grants": []any{},
+			"local_models": map[string]any{
+				"python":           bundledPy,
+				"module_directory": bundledMod,
+				"state_directory":  lmState,
+				"base_directory":   lmBase,
+			},
+		}
+		if desktop {
+			doc["desktop"] = map[string]any{}
+		}
+		raw, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return cfgPath
+	}
+
+	desktopCfg := writeCfg(desktopDaemonState, true)
+	headlessCfg := writeCfg(headlessDaemonState, false)
+
+	seed := bytes.Repeat([]byte{0x65}, ed25519.SeedSize)
+	priv := ed25519.NewKeyFromSeed(seed)
+	pub := priv.Public().(ed25519.PublicKey)
+	keyID := "cli-compat-key"
+	keys := map[string]ed25519.PublicKey{keyID: pub}
+
+	v120Commit := strings.Repeat("2", 40)
+	v120Bytes, v120SHA, v120ManifestSHA := buildRunnableCLIKitTarball(t, "0.1.0.dev120", "0.1.0-dev.120", v120Commit)
+	target := localmodels.CurrentKitTarget()
+	manifestDoc := map[string]any{
+		"schema":       2,
+		"keyId":        keyID,
+		"channel":      localmodels.KitChannelNext,
+		"sequence":     120,
+		"publishedAt":  "2026-12-06T00:00:00Z",
+		"version":      "0.1.0.dev120",
+		"npmVersion":   "0.1.0-dev.120",
+		"sourceCommit": v120Commit,
+		"compatibility": map[string]any{
+			"cliContract":      "3.1",
+			"archiveLayout":    "npm-package-v1",
+			"minLingerVersion": "0.2.2",
+			"maxLingerVersion": nil,
+			"minDaemonVersion": "0.79.0",
+			"kitPythonMinor":   "3.12",
+			"maxCatalogModels": 256,
+			"diskSchemas": map[string]string{
+				"runtimeIndex":  "localmodels.runtime-index/v1",
+				"libraryStatus": "localmodels.library-status/v1",
+				"libraryJob":    "localmodels.library-job/v1",
+				"speechStatus":  "localmodels.speech-status/v1",
+				"ttsStatus":     "localmodels.tts-status/v1",
+			},
+			"httpContracts": map[string]int{
+				"speechSidecar": 1,
+				"ttsSidecar":    1,
+			},
+		},
+		"rollout": map[string]any{"percent": 100, "salt": "0.1.0.dev120"},
+		"runtimeVersions": map[string]string{
+			"claude": "2.1.290",
+			"codex":  "0.170.0",
+			"pi":     "1.3.0",
+		},
+		"runtimeBaselines": map[string]string{
+			"claude": "2.1.282",
+			"codex":  "0.166.0",
+			"pi":     "1.2.0",
+		},
+		"kits": map[string]any{
+			target: map[string]any{
+				"url":            "https://releases.heylinger.com/cli/localmodels/0.1.0.dev120/" + target + ".tgz",
+				"sha256":         v120SHA,
+				"bytes":          len(v120Bytes),
+				"sourceCommit":   v120Commit,
+				"manifestSha256": v120ManifestSHA,
+			},
+		},
+	}
+	rawManifest, err := json.Marshal(manifestDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, rawManifest))
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cli/localmodels/channels/next/manifest.json":
+			_, _ = w.Write(rawManifest)
+		case "/cli/localmodels/channels/next/manifest.json.sig":
+			_, _ = w.Write([]byte(sig))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	hooks := localModelsUpdateCLIHooks{
+		publicKeys:         keys,
+		disableNpmFallback: true,
+		httpClient: &http.Client{
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					var d net.Dialer
+					return d.DialContext(ctx, network, ts.Listener.Addr().String())
+				},
+			},
+		},
+	}
+	noLingerEnv := map[string]string{
+		"TEST_GATEWAY_TOKEN": makeTestGatewayToken("runner-cli-compat"),
+	}
+
+	// 1. Desktop config without LINGER_APP_VERSION and without host-compat file fails closed.
+	var out bytes.Buffer
+	code := runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
+		"--check", "--offline", "--config", desktopCfg, "--json",
+	}, noLingerEnv, &out, hooks)
+	var resp localModelsUpdateCLIResponse
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal desktop missing compat: %v (%s)", err, out.String())
+	}
+	if code != 0 || resp.Status.State != localmodels.KitUpdateStateIncompatible || resp.Status.IncompatibleReason != string(localmodels.ErrCodeIncompatibleLingerVersion) {
+		t.Fatalf("expected desktop offline check without LINGER_APP_VERSION to report incompatible_linger_version, got code=%d resp=%+v", code, resp)
+	}
+
+	// 2. Once Desktop persists HostCompatRecord, offline CLI resolves it automatically.
+	if err := localmodels.WriteHostCompatRecord(desktopDaemonState, "0.2.5"); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	code = runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
+		"--check", "--offline", "--config", desktopCfg, "--json",
+	}, noLingerEnv, &out, hooks)
+	resp = localModelsUpdateCLIResponse{}
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || resp.Status.State != localmodels.KitUpdateStateAvailable || resp.Status.AvailableVersion != "0.1.0.dev120" {
+		t.Fatalf("expected desktop offline check with HostCompatRecord to discover dev120, got code=%d resp=%+v", code, resp)
+	}
+
+	// 3. Headless config (Desktop == nil) without LINGER_APP_VERSION succeeds when DaemonVersion >= 0.79.0,
+	//    and fails closed with incompatible_daemon_version when DaemonVersion is "dev".
+	out.Reset()
+	code = runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
+		"--check", "--offline", "--config", headlessCfg, "--json",
+	}, noLingerEnv, &out, hooks)
+	resp = localModelsUpdateCLIResponse{}
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || resp.Status.State != localmodels.KitUpdateStateAvailable || resp.Status.AvailableVersion != "0.1.0.dev120" {
+		t.Fatalf("expected headless offline check with daemon 0.79.0 to discover dev120, got code=%d resp=%+v", code, resp)
+	}
+
+	transport.ReleaseVersion = "dev"
+	out.Reset()
+	code = runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
+		"--check", "--offline", "--config", headlessCfg, "--json",
+	}, noLingerEnv, &out, hooks)
+	resp = localModelsUpdateCLIResponse{}
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || resp.Status.State != localmodels.KitUpdateStateIncompatible || resp.Status.IncompatibleReason != string(localmodels.ErrCodeIncompatibleDaemonVersion) {
+		t.Fatalf("expected headless offline check with dev daemon to report incompatible_daemon_version, got code=%d resp=%+v", code, resp)
+	}
+	transport.ReleaseVersion = "0.79.0"
+
+	// 4. Bare --tools-root without --config and without LINGER_APP_VERSION fails closed.
+	out.Reset()
+	code = runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
+		"--check", "--offline",
+		"--tools-root", toolsRoot,
+		"--python", bundledPy,
+		"--module-dir", bundledMod,
+		"--state-dir", lmState,
+		"--base-dir", lmBase,
+		"--json",
+	}, map[string]string{}, &out, hooks)
+	resp = localModelsUpdateCLIResponse{}
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || resp.Status.State != localmodels.KitUpdateStateIncompatible || resp.Status.IncompatibleReason != string(localmodels.ErrCodeIncompatibleLingerVersion) {
+		t.Fatalf("expected bare --tools-root without LINGER_APP_VERSION to fail closed, got code=%d resp=%+v", code, resp)
 	}
 }
 
