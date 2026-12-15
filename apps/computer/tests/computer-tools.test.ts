@@ -6134,7 +6134,7 @@ it("captures real SSE overflow, plain-text HTTP 503/400, and socket resets throu
   }
 });
 
-it("stops and omits length-truncated Pi responses without executing tool calls", async () => {
+it("recovers or stops and omits length-truncated Pi responses without executing truncated tool calls", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "linger-pi-incomplete-"));
   try {
     const result = await run(
@@ -6153,8 +6153,11 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
         SettingsManager,
       } from "@earendil-works/pi-coding-agent";
       import managedExtension, {
+        DEFAULT_INCOMPLETE_RESPONSE_MAX_RETRIES,
         INCOMPLETE_OVERFLOW_RESPONSE_ERROR,
         INCOMPLETE_RESPONSE_ERROR,
+        INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE,
+        INCOMPLETE_RESPONSE_RETRY_STATUS_KEY,
       } from ${JSON.stringify(new URL("../tools/pi-mcp.mjs", import.meta.url).href)};
 
       const cwd = ${JSON.stringify(root)};
@@ -6226,37 +6229,44 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
         settingsManager,
       });
 
-      const scripted = [
-        // 1. Output-cap length stop with truncated tool call + leaked text and a
-        //    mid-stream CacheWarmer (max_tokens: 1) request.
-        {
-          payload: { max_tokens: 16384 },
-          midStreamPayload: { max_tokens: 1 },
-          message: {
-            role: "assistant",
-            api: model.api,
-            provider: model.provider,
-            model: model.id,
-            stopReason: "length",
-            usage: {
-              input: 18,
-              output: 16384,
-              cacheRead: 22481,
-              cacheWrite: 0,
-              totalTokens: 38883,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-            },
-            content: [
-              { type: "text", text: "leaked truncated tool payload" },
-              { type: "toolCall", id: "call_truncated", name: "powershell", arguments: {} },
-            ],
-            timestamp: Date.now(),
+      const makeTruncatedToolStep = (label) => ({
+        payload: { max_tokens: 16384 },
+        midStreamPayload: { max_tokens: 1 },
+        message: {
+          role: "assistant",
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          stopReason: "length",
+          usage: {
+            input: 18,
+            output: 16384,
+            cacheRead: 22481,
+            cacheWrite: 0,
+            totalTokens: 38883,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
           },
+          content: [
+            { type: "text", text: "leaked truncated tool payload " + label },
+            { type: "toolCall", id: "call_truncated_" + label, name: "powershell", arguments: {} },
+          ],
+          timestamp: Date.now(),
         },
-        // 2. Output-cap length stop with plain text below modelMaxTokens plus a
+      });
+
+      const scripted = [
+        // 1a-1c. Output-cap length stops with truncated tool call + leaked text and
+        //    mid-stream CacheWarmer (max_tokens: 1): exhausts the 2 internal
+        //    self-healing retries (3 total requests) and fails cleanly without
+        //    running any tool or leaving dirty messages in projected context.
+        makeTruncatedToolStep("attempt1"),
+        makeTruncatedToolStep("retry1"),
+        makeTruncatedToolStep("retry2"),
+        // 2a-2b. Output-cap length stop with plain text below modelMaxTokens plus a
         //    mid-stream CacheWarmer (max_tokens: 1) request. Ignoring mid-stream
         //    before_provider_request keeps requestMaxTokens=16384 so this stays
-        //    an output-cap failure instead of being misclassified as overflow.
+        //    an output-cap truncation and self-heals on retry 1 instead of
+        //    failing or being misclassified as overflow.
         {
           payload: { max_tokens: 16384 },
           midStreamPayload: { max_tokens: 1 },
@@ -6278,9 +6288,30 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
             timestamp: Date.now(),
           },
         },
+        {
+          payload: { max_tokens: 16384 },
+          message: {
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            stopReason: "stop",
+            usage: {
+              input: 160,
+              output: 24,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 184,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: [{ type: "text", text: "concise recovered answer" }],
+            timestamp: Date.now(),
+          },
+        },
         // 3. Context-clamped requestMaxTokens < modelMaxTokens (totalTokens still
         //    below contextWindow) with truncated tool call -> classified via
-        //    before_provider_request as overflow and omitted without running tools.
+        //    before_provider_request as overflow and omitted without running tools
+        //    or entering the max_output_tokens self-healing retry loop.
         {
           payload: { max_tokens: 4096 },
           message: {
@@ -6370,6 +6401,16 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
         };
       };
 
+      const statusUpdates = [];
+      await session.bindExtensions({
+        mode: "rpc",
+        uiContext: {
+          setStatus(key, text) {
+            statusUpdates.push({ key, text });
+          },
+        },
+      });
+
       const assistantEnds = [];
       const toolEvents = [];
       session.subscribe((event) => {
@@ -6381,16 +6422,50 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
         }
       });
 
-      // Turn 1: output-cap truncated tool call with mid-stream CacheWarmer.
+      // Turn 1: output-cap truncated tool call with mid-stream CacheWarmer retries
+      // up to DEFAULT_INCOMPLETE_RESPONSE_MAX_RETRIES (2) times and then fails cleanly.
       await session.prompt("check lines");
-      assert.equal(observedContexts.length, 1);
-      assert.equal(observedBeforeProviderPayloads.length, 2);
+      assert.equal(DEFAULT_INCOMPLETE_RESPONSE_MAX_RETRIES, 2);
+      assert.equal(observedContexts.length, 3);
+      assert.equal(observedBeforeProviderPayloads.length, 6);
       assert.equal(toolEvents.length, 0);
-      assert.equal(assistantEnds[0].stopReason, "error");
-      assert.equal(assistantEnds[0].errorMessage, INCOMPLETE_RESPONSE_ERROR);
-      assert.equal(assistantEnds[0].usage.output, 16384);
+      assert.equal(assistantEnds.length, 3);
+      for (const endMsg of assistantEnds) {
+        assert.equal(endMsg.stopReason, "error");
+        assert.equal(endMsg.errorMessage, INCOMPLETE_RESPONSE_ERROR);
+        assert.equal(endMsg.usage.output, 16384);
+      }
+      // Retry 1 and retry 2 saw clean feedback (no leaked truncated assistant messages,
+      // and retry 2 replaced retry 1's guidance instead of stacking duplicate prompts).
+      const retry1UserTexts = observedContexts[1]
+        .filter((m) => m.role === "user" || m.role === "custom")
+        .map((m) => (typeof m.content === "string" ? m.content : m.content.map((b) => b.text ?? "").join("")));
+      assert.equal(observedContexts[1].some((m) => m.role === "assistant"), false);
+      assert.ok(retry1UserTexts.some((t) => t.includes("max_output_tokens") && t.includes("powershell")));
+      const retry2UserTexts = observedContexts[2]
+        .filter((m) => m.role === "user" || m.role === "custom")
+        .map((m) => (typeof m.content === "string" ? m.content : m.content.map((b) => b.text ?? "").join("")));
+      assert.equal(observedContexts[2].some((m) => m.role === "assistant"), false);
+      assert.equal(retry2UserTexts.filter((t) => t.includes("max_output_tokens")).length, 1);
+      assert.ok(retry2UserTexts.some((t) => t.includes("final automatic retry")));
+      const retryStatusesAfterFirst = statusUpdates.filter(
+        (u) => u.key === INCOMPLETE_RESPONSE_RETRY_STATUS_KEY,
+      );
+      assert.equal(retryStatusesAfterFirst.length, 2);
+      assert.deepEqual(
+        retryStatusesAfterFirst.map((u) => JSON.parse(u.text).attempt),
+        [1, 2],
+      );
+      // On exhaustion, both truncated assistant messages and trailing retry prompts
+      // are omitted from projected context while raw assistant entries remain as trace.
       assert.equal(
         sessionManager.buildSessionContext().messages.some((m) => m.role === "assistant"),
+        false,
+      );
+      assert.equal(
+        sessionManager
+          .buildSessionContext()
+          .messages.some((m) => m.role === "custom" && m.customType === INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE),
         false,
       );
       assert.equal(
@@ -6412,41 +6487,54 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
         "context_edit omits truncated message from future context",
       );
 
-      // Turn 2: output-cap truncated plain text with mid-stream CacheWarmer.
+      // Turn 2: output-cap truncated plain text with mid-stream CacheWarmer
+      // self-heals on retry 1 and completes cleanly without leaking truncated text.
       await session.prompt("try again");
-      assert.equal(observedContexts.length, 2);
-      assert.equal(observedBeforeProviderPayloads.length, 4);
-      assert.equal(observedContexts[1].some((m) => m.role === "assistant"), false);
-      assert.equal(assistantEnds[1].stopReason, "error");
-      assert.equal(assistantEnds[1].errorMessage, INCOMPLETE_RESPONSE_ERROR);
+      assert.equal(observedContexts.length, 5);
+      assert.equal(observedBeforeProviderPayloads.length, 9);
+      assert.equal(observedContexts[3].some((m) => m.role === "assistant"), false);
+      assert.equal(observedContexts[4].some((m) => m.role === "assistant"), false);
+      assert.equal(assistantEnds[3].stopReason, "error");
+      assert.equal(assistantEnds[3].errorMessage, INCOMPLETE_RESPONSE_ERROR);
+      assert.equal(assistantEnds[4].stopReason, "stop");
       assert.equal(
-        sessionManager.buildSessionContext().messages.some((m) => m.role === "assistant"),
-        false,
+        sessionManager
+          .buildSessionContext()
+          .messages.some(
+            (m) =>
+              m.role === "assistant" &&
+              m.content.some((b) => b.type === "text" && b.text === "concise recovered answer"),
+          ),
+        true,
       );
 
       // Turn 3: context-clamped truncated tool call emits structured overflow error
-      // and is omitted without dispatching the tool call.
+      // immediately in 1 request (zero max_output_tokens retries, zero tool calls).
       await session.prompt("check lines again");
-      assert.equal(observedContexts.length, 3);
+      assert.equal(observedContexts.length, 6);
       assert.equal(toolEvents.length, 0);
-      assert.equal(observedContexts[2].some((m) => m.role === "assistant"), false);
-      assert.equal(assistantEnds[2].stopReason, "error");
-      assert.equal(assistantEnds[2].errorMessage, INCOMPLETE_OVERFLOW_RESPONSE_ERROR);
+      assert.equal(assistantEnds[5].stopReason, "error");
+      assert.equal(assistantEnds[5].errorMessage, INCOMPLETE_OVERFLOW_RESPONSE_ERROR);
       assert.equal(
-        sessionManager.buildSessionContext().messages.some((m) => m.role === "assistant"),
+        sessionManager
+          .buildSessionContext()
+          .messages.some(
+            (m) =>
+              m.role === "assistant" &&
+              m.content.some((b) => b.type === "text" && b.text.includes("overflow truncated")),
+          ),
         false,
       );
 
       // Turn 4: context-clamped non-tool-call length stop stays stopReason="length".
       await session.prompt("near window");
-      assert.equal(observedContexts.length, 4);
-      assert.equal(observedContexts[3].some((m) => m.role === "assistant"), false);
-      assert.equal(assistantEnds[3].stopReason, "length");
+      assert.equal(observedContexts.length, 7);
+      assert.equal(assistantEnds[6].stopReason, "length");
 
-      // Turn 5: normal completion sees none of the three omitted truncated payloads.
+      // Turn 5: normal completion sees none of the omitted truncated payloads.
       await session.prompt("short reply");
-      assert.equal(observedContexts.length, 5);
-      const leakedInFifth = observedContexts[4].some(
+      assert.equal(observedContexts.length, 8);
+      const leakedInFifth = observedContexts[7].some(
         (m) =>
           m.role === "assistant" &&
           m.content.some(
@@ -6454,7 +6542,7 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
           ),
       );
       assert.equal(leakedInFifth, false);
-      assert.equal(assistantEnds[4].stopReason, "stop");
+      assert.equal(assistantEnds[7].stopReason, "stop");
 
       session.dispose();
 
@@ -6706,6 +6794,595 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
       },
     );
     expect(result.stdout).toContain("incomplete response guard passed");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("self-heals max_output_tokens truncated write calls, resets consecutive retries on progress, and enforces per-run cap", async () => {
+  const root = await mkdtemp(
+    path.join(tmpdir(), "linger-pi-incomplete-retry-"),
+  );
+  try {
+    const result = await run(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        `
+      import assert from "node:assert/strict";
+      import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+      import path from "node:path";
+      import {
+        createAgentSession,
+        DefaultResourceLoader,
+        SessionManager,
+        SettingsManager,
+      } from "@earendil-works/pi-coding-agent";
+      import {
+        INCOMPLETE_OVERFLOW_RESPONSE_ERROR,
+        INCOMPLETE_RESPONSE_ERROR,
+        INCOMPLETE_RESPONSE_RETRY_BUDGET_DIALOG,
+        INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE,
+        lengthIndicatesContextOverflow,
+        registerIncompleteResponseGuard,
+      } from ${JSON.stringify(new URL("../tools/pi-mcp.mjs", import.meta.url).href)};
+
+      // Verify overflow vs output-cap boundary parity (shared H3 matrix).
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            usage: { input: 5000, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 13192 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 8192 },
+        ),
+        false,
+      );
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            usage: { input: 27224, output: 4978, cacheRead: 0, cacheWrite: 0, totalTokens: 32202 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 4978 },
+        ),
+        true,
+      );
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            diagnostics: [{ type: "provider_error", error: { code: "context_length_exceeded" } }],
+            usage: { input: 5000, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 13192 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 8192 },
+        ),
+        true,
+      );
+      // H3 matrix: request_too_large, details.type, earlier overflow diagnostic before
+      // a generic trailing diagnostic, usage.totalTokens exceeding window, and HTTP 413.
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            diagnostics: [{ type: "provider_error", error: { code: "request_too_large" } }],
+            usage: { input: 5000, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 13192 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 8192 },
+        ),
+        true,
+      );
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            diagnostics: [{ type: "provider_error", details: { type: "context_length_exceeded" } }],
+            usage: { input: 5000, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 13192 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 8192 },
+        ),
+        true,
+      );
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            diagnostics: [
+              { type: "provider_error", error: { code: "context_length_exceeded" } },
+              { type: "provider_error", details: { statusCode: 500, code: "server_error" } },
+            ],
+            usage: { input: 5000, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 13192 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 8192 },
+        ),
+        true,
+      );
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            usage: { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, totalTokens: 32768 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 8192 },
+        ),
+        true,
+      );
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            diagnostics: [{ type: "provider_error", details: { statusCode: 413 } }],
+            usage: { input: 5000, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 13192 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 8192 },
+        ),
+        true,
+      );
+      // Both [500, 413] and [413, 500] diagnostic orders + embedded JSON {"error":{"status":413}}
+      // must classify as overflow in both JS and Go.
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            diagnostics: [
+              { type: "provider_error", details: { statusCode: 500 } },
+              { type: "provider_error", details: { statusCode: 413 } },
+            ],
+            usage: { input: 5000, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 13192 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 8192 },
+        ),
+        true,
+      );
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            diagnostics: [
+              { type: "provider_error", details: { statusCode: 413 } },
+              { type: "provider_error", details: { statusCode: 500 } },
+            ],
+            usage: { input: 5000, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 13192 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 8192 },
+        ),
+        true,
+      );
+      assert.equal(
+        lengthIndicatesContextOverflow(
+          {
+            stopReason: "length",
+            errorMessage: JSON.stringify({ error: { status: 413 } }),
+            usage: { input: 5000, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 13192 },
+          },
+          { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 8192 },
+        ),
+        true,
+      );
+      for (const mixed413 of [
+        JSON.stringify({ status: 413, error: { type: "invalid_request_error" } }),
+        "500: " + JSON.stringify({ status: 413 }),
+        JSON.stringify({ error: { status: 413, code: "server_error" } }),
+        JSON.stringify({ status: 500, statusCode: 413 }),
+      ]) {
+        assert.equal(
+          lengthIndicatesContextOverflow(
+            {
+              stopReason: "length",
+              errorMessage: mixed413,
+              usage: { input: 5000, output: 8192, cacheRead: 0, cacheWrite: 0, totalTokens: 13192 },
+            },
+            { contextWindow: 32768, modelMaxTokens: 8192, requestMaxTokens: 8192 },
+          ),
+          true,
+        );
+      }
+
+      const cwd = ${JSON.stringify(root)};
+      const agentDir = path.join(cwd, "agent");
+      const sessionDir = path.join(cwd, "sessions");
+      mkdirSync(agentDir, { recursive: true });
+      mkdirSync(sessionDir, { recursive: true });
+      writeFileSync(
+        path.join(agentDir, "models.json"),
+        JSON.stringify({
+          providers: {
+            localmodels: {
+              baseUrl: "http://127.0.0.1:1/v1",
+              api: "openai-completions",
+              apiKey: "fixture",
+              models: [{ id: "local-qwen", contextWindow: 32768, maxTokens: 8192 }],
+            },
+          },
+        }),
+      );
+
+      const model = {
+        id: "local-qwen",
+        name: "local-qwen",
+        api: "openai-completions",
+        provider: "localmodels",
+        baseUrl: "http://127.0.0.1:1/v1",
+        reasoning: true,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 32768,
+        maxTokens: 8192,
+      };
+
+      const guardExtension = (pi) => {
+        registerIncompleteResponseGuard(pi, {
+          maxConsecutiveRetries: 1,
+          maxRetriesPerRun: 2,
+        });
+      };
+
+      const resourceLoader = new DefaultResourceLoader({
+        cwd,
+        agentDir,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        extensionFactories: [guardExtension],
+      });
+      await resourceLoader.reload();
+
+      const sessionManager = SessionManager.create(cwd, sessionDir);
+      const settingsManager = SettingsManager.inMemory({
+        retry: { enabled: false, maxRetries: 0, baseDelayMs: 1 },
+        compaction: { enabled: false },
+      });
+
+      const { session } = await createAgentSession({
+        cwd,
+        agentDir,
+        model,
+        thinkingLevel: "medium",
+        resourceLoader,
+        sessionManager,
+        settingsManager,
+      });
+
+      const makeMsg = (stopReason, content, output = 8192, input = 4000) => ({
+        role: "assistant",
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        stopReason,
+        usage: {
+          input,
+          output,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: input + output,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        content,
+        timestamp: Date.now(),
+      });
+
+      const outFile = path.join(cwd, "plot.py");
+      // Run 1:
+      // 1. Truncated write call -> omitted, NOT executed, self-healing retry #1 (runRetries=1)
+      // 2. Clean chunked write call -> executes tool, resets consecutiveRetries=0
+      // 3. Truncated second write call -> omitted, NOT executed, self-healing retry #2 (runRetries=2)
+      // 4. Clean final answer -> succeeds in one prompt!
+      const run1Steps = [
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("length", [
+            { type: "thinking", thinking: "long thinking..." },
+            { type: "toolCall", id: "call_bad_1", name: "write", arguments: { path: outFile, content: "BAD_TRUNCATED" } },
+          ]),
+        },
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("toolUse", [
+            { type: "toolCall", id: "call_good_1", name: "write", arguments: { path: outFile, content: "print('part1')\\n" } },
+          ], 120),
+        },
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("length", [
+            { type: "toolCall", id: "call_bad_2", name: "write", arguments: { path: outFile, content: "BAD_TRUNCATED_2" } },
+          ]),
+        },
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("stop", [{ type: "text", text: "finished plot.py" }], 40),
+        },
+        // Run 2 (maxRetriesPerRun=2 ceiling test):
+        // 1. Truncated -> retry 1 (runRetries=1)
+        // 2. Clean toolUse -> resets consecutiveRetries=0
+        // 3. Truncated -> retry 2 (runRetries=2)
+        // 4. Clean toolUse -> resets consecutiveRetries=0
+        // 5. Truncated -> runRetries === 2 reached -> MUST stop without a 3rd retry!
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("length", [
+            { type: "toolCall", id: "call_cap_bad_1", name: "write", arguments: { path: outFile, content: "BAD" } },
+          ]),
+        },
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("toolUse", [
+            { type: "toolCall", id: "call_cap_good_1", name: "write", arguments: { path: outFile, content: "step1" } },
+          ], 50),
+        },
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("length", [
+            { type: "toolCall", id: "call_cap_bad_2", name: "write", arguments: { path: outFile, content: "BAD" } },
+          ]),
+        },
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("toolUse", [
+            { type: "toolCall", id: "call_cap_good_2", name: "write", arguments: { path: outFile, content: "step2" } },
+          ], 50),
+        },
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("length", [
+            { type: "toolCall", id: "call_cap_bad_3", name: "write", arguments: { path: outFile, content: "BAD" } },
+          ]),
+        },
+        // Run 3: attempt 1 hits max_output_tokens -> retry 1 hits true context overflow ->
+        // MUST immediately stop with INCOMPLETE_OVERFLOW_RESPONSE_ERROR without retrying overflow.
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("length", [
+            { type: "toolCall", id: "call_ov_1", name: "write", arguments: { path: outFile, content: "BAD" } },
+          ]),
+        },
+        {
+          payload: { max_tokens: 4978 },
+          message: makeMsg("length", [
+            { type: "toolCall", id: "call_ov_2", name: "write", arguments: { path: outFile, content: "BAD" } },
+          ], 4978, 27224),
+        },
+        // Run 4: attempt 1 hits max_output_tokens -> retry 1 hits unrelated stopReason="error"
+        // (not omitted by turn_end) -> trailing unrecovered retry custom_message is still omitted.
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("length", [
+            { type: "toolCall", id: "call_err_1", name: "write", arguments: { path: outFile, content: "BAD" } },
+          ]),
+        },
+        {
+          payload: { max_tokens: 8192 },
+          message: {
+            ...makeMsg("error", [], 0, 2000),
+            errorMessage: "Provider disconnected",
+          },
+        },
+        // Run 5 (M3): attempt 1 hits max_output_tokens -> retry 1 is aborted via session.abort()
+        // -> subsequent unrelated Run 6 must NOT see the aborted retry reminder in LLM context.
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("length", [
+            { type: "toolCall", id: "call_abort_1", name: "write", arguments: { path: outFile, content: "BAD" } },
+          ]),
+        },
+        {
+          payload: { max_tokens: 8192 },
+          abortSession: true,
+          message: {
+            ...makeMsg("aborted", [], 0, 2000),
+            errorMessage: "Request was aborted",
+          },
+        },
+        // Run 6 (follow-up after abort): completes cleanly; verify no leaked retry reminder.
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("stop", [{ type: "text", text: "fresh prompt clean" }], 20),
+        },
+        // Run 7 (H3): HTTP 413 without error code with length + toolCall -> immediate overflow, no retry.
+        {
+          payload: { max_tokens: 8192 },
+          message: {
+            ...makeMsg("length", [
+              { type: "toolCall", id: "call_413", name: "write", arguments: { path: outFile, content: "BAD" } },
+            ]),
+            diagnostics: [{ type: "provider_error", details: { statusCode: 413 } }],
+          },
+        },
+        // Run 8 (M4): Daemon budget dialog denies retry (e.g. exhausted across stop-hook continuation),
+        // and once daemon support latches, a subsequent timeout/undefined verdict fails closed.
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("length", [
+            { type: "toolCall", id: "call_denied_1", name: "write", arguments: { path: outFile, content: "BAD" } },
+          ]),
+        },
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("length", [
+            { type: "toolCall", id: "call_timeout_1", name: "write", arguments: { path: outFile, content: "BAD" } },
+          ]),
+        },
+        // Run 9 (M3): output-limit retry followed by non-tool text-only length overflow ->
+        // unrecovered retry reminder is omitted so Run 10 does not see stale retry guidance.
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("length", [
+            { type: "text", text: "partial text..." },
+          ]),
+        },
+        {
+          payload: { max_tokens: 4978 },
+          message: makeMsg("length", [
+            { type: "text", text: "overflow text..." },
+          ], 4978, 27224),
+        },
+        {
+          payload: { max_tokens: 8192 },
+          message: makeMsg("stop", [{ type: "text", text: "clean after text overflow" }], 20),
+        },
+      ];
+
+      let requestCount = 0;
+      const seenContextRetryCounts = [];
+      session.agent.streamFunction = (reqModel, context, options) => {
+        requestCount += 1;
+        seenContextRetryCounts.push(
+          (context?.messages ?? []).filter(
+            (m) =>
+              m?.role === "user" &&
+              typeof m.content === "string" &&
+              m.content.includes("max_output_tokens limit") ||
+              (Array.isArray(m?.content) &&
+                m.content.some((b) => typeof b?.text === "string" && b.text.includes("max_output_tokens limit"))),
+          ).length,
+        );
+        const step = run1Steps.shift();
+        assert.ok(step, "unexpected extra request #" + requestCount);
+        const finalMessage = step.message;
+        return {
+          async *[Symbol.asyncIterator]() {
+            await options?.onPayload?.(step.payload, reqModel);
+            yield { type: "start", partial: { ...finalMessage, content: [] } };
+            if (step.abortSession) {
+              void session.abort();
+            }
+            yield { type: "done", reason: finalMessage.stopReason, message: finalMessage };
+          },
+          result: async () => finalMessage,
+        };
+      };
+
+      const executedToolCallIds = [];
+      const assistantEnds = [];
+      session.subscribe((event) => {
+        if (event.type === "tool_execution_start") {
+          executedToolCallIds.push(event.toolCallId);
+        }
+        if (event.type === "message_end" && event.message.role === "assistant") {
+          assistantEnds.push(event.message);
+        }
+      });
+
+      await session.prompt("generate plot.py");
+      assert.equal(requestCount, 4);
+      assert.deepEqual(executedToolCallIds, ["call_good_1"]);
+      assert.equal(readFileSync(outFile, "utf8"), "print('part1')\\n");
+      assert.equal(assistantEnds.at(-1).stopReason, "stop");
+
+      // Run 2 hits per-run cap after 2 retries even though clean tool calls reset consecutiveRetries.
+      await session.prompt("keep writing");
+      assert.equal(requestCount, 9);
+      assert.deepEqual(executedToolCallIds, ["call_good_1", "call_cap_good_1", "call_cap_good_2"]);
+      assert.equal(assistantEnds.at(-1).stopReason, "error");
+      assert.equal(assistantEnds.at(-1).errorMessage, INCOMPLETE_RESPONSE_ERROR);
+
+      // Run 3 transitions from max_output_tokens retry into true context overflow -> fails immediately.
+      await session.prompt("overflow on retry");
+      assert.equal(requestCount, 11);
+      assert.equal(assistantEnds.at(-1).stopReason, "error");
+      assert.equal(assistantEnds.at(-1).errorMessage, INCOMPLETE_OVERFLOW_RESPONSE_ERROR);
+
+      // Run 4 fails on retry 1 with an unrelated non-length error -> unrecovered retry reminder is omitted.
+      const retryCountBeforeRun4 = session.sessionManager
+        .buildSessionContext()
+        .messages.filter(
+          (m) => m.role === "custom" && m.customType === INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE,
+        ).length;
+      await session.prompt("unrelated error on retry");
+      assert.equal(requestCount, 13);
+      assert.equal(assistantEnds.at(-1).stopReason, "error");
+      assert.equal(assistantEnds.at(-1).errorMessage, "Provider disconnected");
+      const retryCountAfterRun4 = session.sessionManager
+        .buildSessionContext()
+        .messages.filter(
+          (m) => m.role === "custom" && m.customType === INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE,
+        ).length;
+      assert.equal(retryCountAfterRun4, retryCountBeforeRun4);
+
+      // Run 5 (M3): retry 1 is aborted -> turn_end omits the retry reminder so Run 6
+      // sees the exact same count of historical (succeeded) retry reminders as before Run 5.
+      const retryCountBeforeRun5 = session.sessionManager
+        .buildSessionContext()
+        .messages.filter(
+          (m) => m.role === "custom" && m.customType === INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE,
+        ).length;
+      await session.prompt("abort during retry");
+      assert.equal(requestCount, 15);
+      await session.prompt("unrelated next prompt");
+      assert.equal(requestCount, 16);
+      assert.equal(assistantEnds.at(-1).stopReason, "stop");
+      assert.equal(seenContextRetryCounts.at(-1), retryCountBeforeRun5);
+      const retryCountAfterRun6 = session.sessionManager
+        .buildSessionContext()
+        .messages.filter(
+          (m) => m.role === "custom" && m.customType === INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE,
+        ).length;
+      assert.equal(retryCountAfterRun6, retryCountBeforeRun5);
+
+      // Run 7 (H3): HTTP 413 length truncation terminates immediately as overflow without retrying.
+      await session.prompt("http 413 overflow");
+      assert.equal(requestCount, 17);
+      assert.equal(assistantEnds.at(-1).stopReason, "error");
+      assert.equal(assistantEnds.at(-1).errorMessage, INCOMPLETE_OVERFLOW_RESPONSE_ERROR);
+
+      // Run 8 (M4): Daemon budget dialog denial prevents retry across continuation prompts,
+      // and once daemon budget support has latched, a timeout/undefined verdict fails closed.
+      const budgetCalls = [];
+      let budgetResponse = JSON.stringify({ allow: false, runAttempt: 6 });
+      await session.bindExtensions({
+        uiContext: {
+          setStatus() {},
+          async input(title, placeholder) {
+            if (title === INCOMPLETE_RESPONSE_RETRY_BUDGET_DIALOG) {
+              budgetCalls.push(JSON.parse(placeholder));
+              return budgetResponse;
+            }
+            return undefined;
+          },
+        },
+      });
+      await session.prompt("continuation budget exhausted");
+      assert.equal(requestCount, 18);
+      assert.equal(budgetCalls.length, 1);
+      assert.equal(assistantEnds.at(-1).stopReason, "error");
+      assert.equal(assistantEnds.at(-1).errorMessage, INCOMPLETE_RESPONSE_ERROR);
+
+      budgetResponse = undefined;
+      await session.prompt("continuation budget timeout fails closed");
+      assert.equal(requestCount, 19);
+      assert.equal(budgetCalls.length, 2);
+      assert.equal(assistantEnds.at(-1).stopReason, "error");
+      assert.equal(assistantEnds.at(-1).errorMessage, INCOMPLETE_RESPONSE_ERROR);
+
+      // Run 9 (M3): retry 1 hits non-tool text-only length overflow -> unrecovered retry reminder
+      // is omitted so subsequent Run 10 does not receive the stale hidden retry prompt.
+      budgetResponse = JSON.stringify({ allow: true, runAttempt: 1 });
+      const retryCountBeforeRun9 = session.sessionManager
+        .buildSessionContext()
+        .messages.filter(
+          (m) => m.role === "custom" && m.customType === INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE,
+        ).length;
+      await session.prompt("retry into text-only length overflow");
+      assert.equal(requestCount, 21);
+      assert.equal(assistantEnds.at(-1).stopReason, "length");
+      await session.prompt("follow-up after text-only overflow");
+      assert.equal(requestCount, 22);
+      assert.equal(assistantEnds.at(-1).stopReason, "stop");
+      assert.equal(seenContextRetryCounts.at(-1), retryCountBeforeRun9);
+      assert.equal(run1Steps.length, 0);
+
+      session.dispose();
+      console.log("incomplete response self-heal passed");
+    `,
+      ],
+      {
+        cwd: path.resolve(import.meta.dirname, ".."),
+        env: { ...process.env, LINGER_PI_MANAGED_MCP_CONFIG: "" },
+        timeout: 30_000,
+      },
+    );
+    expect(result.stdout).toContain("incomplete response self-heal passed");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -40,6 +40,7 @@ type piProviderEndpointMeta struct {
 type piTurnKVCacheObservation struct {
 	operationID         string
 	turnIndex           int
+	requestIndex        int
 	provider            string
 	model               string
 	engine              string
@@ -304,10 +305,13 @@ func (t *piTurn) buildTurnKVCacheObservationLocked(message piWireMessage, fallba
 	if endpoints != nil {
 		endpoint = endpoints[strings.ToLower(provider)]
 	}
+	requestIndex := t.kvRequestIndex
+	t.kvRequestIndex++
 	engine := piClassifyEngine(provider, t.localEngine, endpoint.BaseURL, endpoint.API, strataPinActive)
 	return piTurnKVCacheObservation{
 		operationID:         t.operationID,
 		turnIndex:           turnIndex,
+		requestIndex:        requestIndex,
 		provider:            provider,
 		model:               model,
 		engine:              engine,
@@ -329,6 +333,7 @@ func (t *piTurn) logTurnKVCache(obs piTurnKVCacheObservation) {
 	logger.Info(piTurnKVCacheEvent,
 		"operation_id", obs.operationID,
 		"turn_index", obs.turnIndex,
+		"request_index", obs.requestIndex,
 		"provider", obs.provider,
 		"model", obs.model,
 		"engine", obs.engine,

@@ -657,3 +657,72 @@ func TestWritePreviousContextFileConcurrentNoOverwrite(t *testing.T) {
 		seenPayloads[body] = true
 	}
 }
+
+func TestExportPreviousContextPiHonorsContextEditsAndSkipsDiscardedToolCalls(t *testing.T) {
+	runtimeHomeRoot := t.TempDir()
+	workspace := t.TempDir()
+	spec := OperationSpec{
+		OperationKind:    "run.start",
+		Provider:         "pi",
+		WorkingDirectory: workspace,
+		TenantID:         "tenant-1",
+		OwnerActorID:     "owner-1",
+		AgentID:          "agent-1",
+		ScopeID:          "scope-1",
+		PreviousSession: &PreviousSession{
+			ProviderType: "pi",
+			SessionID:    "pi-prev-1",
+		},
+	}
+	home, err := localworkspace.RuntimeHomePath(runtimeHomeRoot, localworkspace.RuntimeHomeIdentity{
+		TenantID: spec.TenantID, OwnerActorID: spec.OwnerActorID,
+		AgentID: spec.AgentID, ScopeID: spec.ScopeID, ProviderType: "pi",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionsDir := filepath.Join(home, "sessions", "pi-prev-1")
+	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := strings.Join([]string{
+		`{"type":"session","id":"pi-prev-1","cwd":"/workspace","timestamp":"2026-05-01T10:00:00Z"}`,
+		`{"type":"message","id":"u1","parentId":null,"timestamp":"2026-05-01T10:00:01Z","message":{"role":"user","content":"Build app.js in small steps"}}`,
+		// Truncated write rewritten to error and omitted via context_edit(replacement: null).
+		`{"type":"message","id":"a-trunc","parentId":"u1","timestamp":"2026-05-01T10:00:02Z","message":{"role":"assistant","stopReason":"error","errorMessage":"Incomplete response returned, reason: max_output_tokens","content":[{"type":"toolCall","id":"c-bad-1","name":"write","arguments":{"path":"bad-omitted.js","content":"TRUNCATED_BAD"}}]}}`,
+		`{"type":"context_edit","id":"ce-1","parentId":"a-trunc","timestamp":"2026-05-01T10:00:02Z","targetId":"a-trunc","replacement":null}`,
+		// Hidden retry custom_message must not leak into previous-context markdown.
+		`{"type":"custom_message","id":"cm-1","parentId":"ce-1","timestamp":"2026-05-01T10:00:03Z","customType":"linger.incomplete_response_retry","content":"<system-reminder>retry</system-reminder>","display":false}`,
+		// Unomitted aborted/length assistant toolCall must also never appear as executed work.
+		`{"type":"message","id":"a-aborted","parentId":"cm-1","timestamp":"2026-05-01T10:00:04Z","message":{"role":"assistant","stopReason":"aborted","content":[{"type":"toolCall","id":"c-bad-2","name":"write","arguments":{"path":"bad-aborted.js","content":"ABORTED_BAD"}}]}}`,
+		// Valid executed write + masked toolResult + clean assistant reply.
+		`{"type":"message","id":"a-good","parentId":"a-aborted","timestamp":"2026-05-01T10:00:05Z","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"c-good-1","name":"write","arguments":{"path":"app.js","content":"console.log(1);"}}]}}`,
+		`{"type":"message","id":"tr-1","parentId":"a-good","timestamp":"2026-05-01T10:00:06Z","message":{"role":"toolResult","toolName":"write","content":[{"type":"text","text":"RAW_UNMASKED_HUGE_OUTPUT"}]}}`,
+		`{"type":"context_edit","id":"ce-2","parentId":"tr-1","timestamp":"2026-05-01T10:00:06Z","targetId":"tr-1","replacement":{"content":[{"type":"text","text":"MASKED_SUMMARY_OK"}]}}`,
+		`{"type":"message","id":"a-final","parentId":"ce-2","timestamp":"2026-05-01T10:00:07Z","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"Wrote app.js successfully."}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(sessionsDir, "2026-05-01_pi-prev-1.jsonl"), []byte(transcript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	relPath, ok := exportPreviousContext(context.Background(), runtimeHomeRoot, spec)
+	wantRel := "./playground/.previous-context/1.md"
+	if !ok || relPath != wantRel {
+		t.Fatalf("exportPreviousContext() = (%q, %v), want (%q, true)", relPath, ok, wantRel)
+	}
+	raw, err := os.ReadFile(filepath.Join(workspace, "playground", ".previous-context", "1.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(raw)
+	for _, forbidden := range []string{"bad-omitted.js", "TRUNCATED_BAD", "bad-aborted.js", "ABORTED_BAD", "RAW_UNMASKED_HUGE_OUTPUT", "linger.incomplete_response_retry"} {
+		if strings.Contains(content, forbidden) {
+			t.Fatalf("exported markdown must not contain discarded/masked token %q:\n%s", forbidden, content)
+		}
+	}
+	for _, required := range []string{"Build app.js in small steps", "Tool Call: write", "app.js", "MASKED_SUMMARY_OK", "Wrote app.js successfully."} {
+		if !strings.Contains(content, required) {
+			t.Fatalf("exported markdown missing expected token %q:\n%s", required, content)
+		}
+	}
+}

@@ -939,14 +939,25 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   per-turn `before_provider_request` token limits (ignoring mid-stream
   background requests such as `CacheWarmer` while an assistant message is
   streaming) and converts `stopReason: "length"` output-cap truncations—and any
-  `length`-truncated response containing tool calls—into a terminal
-  non-retryable `stopReason: "error"` in `message_end` before Pi's tool loop
-  can run or emit synthetic failed tool results, preserves `usage` and the raw
-  transcript entry for diagnostics, and appends a `context_edit`
-  (`replacement: null`) on `turn_end` so the truncated response is omitted from
-  future model context and post-run overflow compaction/retry; non-tool-call
-  context overflows remain `stopReason: "length"` for Pi's overflow compaction
-  recovery. Daemon preserves abort-grace handling on `stopReason: "aborted"`,
+  `length`-truncated response containing tool calls—into `stopReason: "error"`
+  in `message_end` before Pi's tool loop can run or emit synthetic failed tool
+  results, preserves `usage` and the raw transcript entry for diagnostics, and
+  appends a `context_edit` (`replacement: null`) on `turn_end` so the truncated
+  response is omitted from future model context and post-run overflow
+  compaction/retry. For non-overflow `max_output_tokens` truncations, the guard
+  schedules bounded internal self-healing retries on `agent_before_settle`
+  (default 2 consecutive retries, 6 per Run), emitting
+  `ctx.ui.setStatus("linger.incomplete_response_retry", ...)` and appending a
+  hidden `linger.incomplete_response_retry` `custom_message` guiding the model
+  to keep reasoning brief or split large writes/edits into smaller calls before
+  continuing in-place; unrecovered retry reminders are omitted via
+  `context_edit` on subsequent retries or failure, and only exhausted retries
+  surface `Incomplete response returned, reason: max_output_tokens`. True
+  context overflows never enter this retry loop: non-tool-call overflows remain
+  `stopReason: "length"` for Pi's overflow compaction recovery, while
+  tool-call overflows terminate immediately with structured
+  `context_length_exceeded` for `RunLoop` session recovery. Daemon preserves
+  abort-grace handling on `stopReason: "aborted"`,
   clears buffered assistant output and trailing text on failed or aborted
   messages while keeping `usage`, failure codes, and diagnostics, and only maps
   an aborted turn to `context_too_long` / `contextWindowExceeded` when

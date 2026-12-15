@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1830,4 +1831,354 @@ func TestPiPrefillProgressStatusLifecycle(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPiIncompleteResponseSelfHealingRetryAndOverflowParity(t *testing.T) {
+	now := time.Now()
+
+	t.Run("diagnostics_overflow_and_output_cap_precedence_match_extension", func(t *testing.T) {
+		// Structured context_length_exceeded inside diagnostics classifies stopReason=length
+		// as context_too_long even when output reached maxTokens.
+		turnDiag := newTestPiTurn(t)
+		turnDiag.contextWindow = 32768
+		turnDiag.maxTokens = 8192
+		turnDiag.observeProviderRequest(`{"requestMaxTokens":8192,"modelMaxTokens":8192,"contextWindow":32768}`)
+		rawDiag, err := json.Marshal(map[string]any{
+			"role":       "assistant",
+			"stopReason": "length",
+			"diagnostics": []map[string]any{
+				{"type": "provider_error", "error": map[string]any{"code": "context_length_exceeded"}},
+			},
+			"usage": map[string]any{"input": 5000, "output": 8192},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turnDiag.apply(piEventFrame{Type: "message_end", Message: rawDiag}, now)
+		if turnDiag.failureCode != "context_too_long" || turnDiag.diagnostics.Code != "contextWindowExceeded" {
+			t.Fatalf("diagnostics overflow = code=%q diag=%+v, want context_too_long/contextWindowExceeded", turnDiag.failureCode, turnDiag.diagnostics)
+		}
+
+		// When output already reached modelMaxTokens, output-cap takes precedence over a
+		// smaller requestMaxTokens (matching lengthIndicatesContextOverflow in pi-mcp.mjs).
+		turnOutputCap := newTestPiTurn(t)
+		turnOutputCap.contextWindow = 32768
+		turnOutputCap.maxTokens = 8192
+		turnOutputCap.observeProviderRequest(`{"requestMaxTokens":4096,"modelMaxTokens":8192,"contextWindow":32768}`)
+		turnOutputCap.apply(piAssistantEndFrameWithUsage(t, "length", "", nil, 5000, 8192, 0, 0), now)
+		if !turnOutputCap.lengthTruncated || turnOutputCap.failureCode != "" || !turnOutputCap.diagnostics.empty() {
+			t.Fatalf("output reached maxTokens = truncated=%v code=%q diag=%+v, want non-overflow", turnOutputCap.lengthTruncated, turnOutputCap.failureCode, turnOutputCap.diagnostics)
+		}
+
+		// Shared H3 overflow parity matrix between JS lengthIndicatesContextOverflow and Go piLengthIndicatesContextOverflow.
+		h3Cases := []struct {
+			name string
+			msg  map[string]any
+		}{
+			{
+				name: "request_too_large_error_code",
+				msg: map[string]any{
+					"role":       "assistant",
+					"stopReason": "length",
+					"diagnostics": []map[string]any{
+						{"type": "provider_error", "error": map[string]any{"code": "request_too_large"}},
+					},
+					"usage": map[string]any{"input": 5000, "output": 8192},
+				},
+			},
+			{
+				name: "details_type_context_length_exceeded",
+				msg: map[string]any{
+					"role":       "assistant",
+					"stopReason": "length",
+					"diagnostics": []map[string]any{
+						{"type": "provider_error", "details": map[string]any{"type": "context_length_exceeded"}},
+					},
+					"usage": map[string]any{"input": 5000, "output": 8192},
+				},
+			},
+			{
+				name: "earlier_overflow_diagnostic_followed_by_generic_diagnostic",
+				msg: map[string]any{
+					"role":       "assistant",
+					"stopReason": "length",
+					"diagnostics": []map[string]any{
+						{"type": "provider_error", "error": map[string]any{"code": "context_length_exceeded"}},
+						{"type": "provider_error", "details": map[string]any{"statusCode": 500, "code": "server_error"}},
+					},
+					"usage": map[string]any{"input": 5000, "output": 8192},
+				},
+			},
+			{
+				name: "usage_total_tokens_exceeds_window_while_components_do_not",
+				msg: map[string]any{
+					"role":       "assistant",
+					"stopReason": "length",
+					"usage":      map[string]any{"input": 1000, "output": 200, "totalTokens": 32768},
+				},
+			},
+			{
+				name: "http_413_without_error_code",
+				msg: map[string]any{
+					"role":       "assistant",
+					"stopReason": "length",
+					"diagnostics": []map[string]any{
+						{"type": "provider_error", "details": map[string]any{"statusCode": 413}},
+					},
+					"usage": map[string]any{"input": 5000, "output": 8192},
+				},
+			},
+			{
+				name: "http_500_then_413_diagnostics",
+				msg: map[string]any{
+					"role":       "assistant",
+					"stopReason": "length",
+					"diagnostics": []map[string]any{
+						{"type": "provider_error", "details": map[string]any{"statusCode": 500}},
+						{"type": "provider_error", "details": map[string]any{"statusCode": 413}},
+					},
+					"usage": map[string]any{"input": 5000, "output": 8192},
+				},
+			},
+			{
+				name: "http_413_then_500_diagnostics",
+				msg: map[string]any{
+					"role":       "assistant",
+					"stopReason": "length",
+					"diagnostics": []map[string]any{
+						{"type": "provider_error", "details": map[string]any{"statusCode": 413}},
+						{"type": "provider_error", "details": map[string]any{"statusCode": 500}},
+					},
+					"usage": map[string]any{"input": 5000, "output": 8192},
+				},
+			},
+			{
+				name: "embedded_json_error_status_413",
+				msg: map[string]any{
+					"role":         "assistant",
+					"stopReason":   "length",
+					"errorMessage": `{"error":{"status":413}}`,
+					"usage":        map[string]any{"input": 5000, "output": 8192},
+				},
+			},
+			{
+				name: "outer_status_413_with_nested_invalid_request_error",
+				msg: map[string]any{
+					"role":         "assistant",
+					"stopReason":   "length",
+					"errorMessage": `{"status":413,"error":{"type":"invalid_request_error"}}`,
+					"usage":        map[string]any{"input": 5000, "output": 8192},
+				},
+			},
+			{
+				name: "http_500_prefix_with_json_status_413",
+				msg: map[string]any{
+					"role":         "assistant",
+					"stopReason":   "length",
+					"errorMessage": `500: {"status":413}`,
+					"usage":        map[string]any{"input": 5000, "output": 8192},
+				},
+			},
+			{
+				name: "nested_status_413_with_server_error_code",
+				msg: map[string]any{
+					"role":         "assistant",
+					"stopReason":   "length",
+					"errorMessage": `{"error":{"status":413,"code":"server_error"}}`,
+					"usage":        map[string]any{"input": 5000, "output": 8192},
+				},
+			},
+			{
+				name: "competing_status_500_and_statusCode_413_same_object",
+				msg: map[string]any{
+					"role":         "assistant",
+					"stopReason":   "length",
+					"errorMessage": `{"status":500,"statusCode":413}`,
+					"usage":        map[string]any{"input": 5000, "output": 8192},
+				},
+			},
+			{
+				name: "diagnostic_details_status_500_and_statusCode_413",
+				msg: map[string]any{
+					"role":       "assistant",
+					"stopReason": "length",
+					"diagnostics": []map[string]any{
+						{"type": "provider_error", "details": map[string]any{"status": 500, "statusCode": 413}},
+					},
+					"usage": map[string]any{"input": 5000, "output": 8192},
+				},
+			},
+		}
+		for _, tc := range h3Cases {
+			t.Run(tc.name, func(t *testing.T) {
+				turn := newTestPiTurn(t)
+				turn.contextWindow = 32768
+				turn.maxTokens = 8192
+				turn.observeProviderRequest(`{"requestMaxTokens":8192,"modelMaxTokens":8192,"contextWindow":32768}`)
+				raw, err := json.Marshal(tc.msg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				turn.apply(piEventFrame{Type: "message_end", Message: raw}, now)
+				if turn.failureCode != "context_too_long" || turn.diagnostics.Code != "contextWindowExceeded" {
+					t.Fatalf("%s: failureCode=%q diagnostics=%+v, want context_too_long/contextWindowExceeded", tc.name, turn.failureCode, turn.diagnostics)
+				}
+			})
+		}
+	})
+
+	t.Run("self_healing_retry_clears_failure_and_accumulates_usage", func(t *testing.T) {
+		turn := newTestPiTurn(t)
+		turn.proc.turn = turn
+		sessionDir := t.TempDir()
+		contextDir := t.TempDir()
+		turn.proc.sessionDir = sessionDir
+		turn.proc.contextDir = contextDir
+		header, err := json.Marshal(map[string]any{
+			"type": "session",
+			"id":   turn.proc.sessionID,
+			"cwd":  contextDir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sessionDir, "2026-12-16_"+turn.proc.sessionID+".jsonl"), append(header, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		turn.apply(piEventFrame{Type: "agent_start"}, now)
+		turn.observeProviderRequest(`{"requestMaxTokens":8192,"modelMaxTokens":8192,"contextWindow":32768}`)
+
+		// Attempt 1 hits max_output_tokens (rewritten by pi-mcp.mjs to stopReason=error).
+		turn.apply(piAssistantEndFrameWithUsage(t, "error", "Incomplete response returned, reason: max_output_tokens", nil, 4000, 8192, 1000, 0), now.Add(time.Second))
+		turn.apply(piEventFrame{Type: "agent_end"}, now.Add(2*time.Second))
+		if turn.failure != "Incomplete response returned, reason: max_output_tokens" || turn.failureCode != "" {
+			t.Fatalf("after attempt 1: failure=%q code=%q", turn.failure, turn.failureCode)
+		}
+
+		// Extension emits linger.incomplete_response_retry status on agent_before_settle
+		// before agent.continue() starts attempt 2.
+		retryFrame, err := json.Marshal(map[string]any{
+			"id":         "retry-status-1",
+			"type":       "extension_ui_request",
+			"method":     "setStatus",
+			"statusKey":  piIncompleteResponseRetryStatusKey,
+			"statusText": `{"attempt":1,"maxRetries":2,"runAttempt":1,"maxRunRetries":6,"hadToolCalls":true}`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn.proc.answerDialog(retryFrame)
+
+		// Attempt 2 starts via agent.continue(), responds cleanly, and settles.
+		turn.apply(piEventFrame{Type: "agent_start"}, now.Add(3*time.Second))
+		turn.observeProviderRequest(`{"requestMaxTokens":8192,"modelMaxTokens":8192,"contextWindow":32768}`)
+		turn.apply(piAssistantEndFrameWithUsage(t, "stop", "", []any{map[string]any{"type": "text", "text": "chunked write complete"}}, 4200, 300, 3800, 0), now.Add(4*time.Second))
+		turn.apply(piEventFrame{Type: "agent_end"}, now.Add(5*time.Second))
+		turn.apply(piEventFrame{Type: "agent_settled"}, now.Add(5*time.Second))
+
+		status, failure := turn.settledStatus(false)
+		if status != statusCompleted || failure != "" {
+			t.Fatalf("settledStatus = (%q, %q), want completed", status, failure)
+		}
+		outcome := turn.outcomeFor(now, status, failure)
+		if outcome.Output != "chunked write complete" {
+			t.Fatalf("outcome.Output = %q, want chunked write complete", outcome.Output)
+		}
+		if outcome.FailureCode != "" {
+			t.Fatalf("outcome.FailureCode = %q, want empty", outcome.FailureCode)
+		}
+		var totalOutput int64
+		for _, count := range outcome.Usage {
+			totalOutput += count.Output
+		}
+		if totalOutput != 8192+300 {
+			t.Fatalf("total output tokens = %d, want %d", totalOutput, 8192+300)
+		}
+	})
+
+	t.Run("exhausted_self_healing_retries_preserve_terminal_error", func(t *testing.T) {
+		turn := newTestPiTurn(t)
+		turn.proc.turn = turn
+		turn.apply(piEventFrame{Type: "agent_start"}, now)
+		for attempt := 1; attempt <= 3; attempt++ {
+			if attempt > 1 {
+				turn.observeIncompleteResponseRetry(`{"attempt":1,"maxRetries":2,"runAttempt":1,"maxRunRetries":6,"hadToolCalls":true}`)
+				turn.apply(piEventFrame{Type: "agent_start"}, now.Add(time.Duration(attempt)*time.Second))
+			}
+			turn.apply(piAssistantEndFrameWithUsage(t, "error", "Incomplete response returned, reason: max_output_tokens", nil, 3000, 8192, 0, 0), now.Add(time.Duration(attempt)*time.Second))
+			turn.apply(piEventFrame{Type: "agent_end"}, now.Add(time.Duration(attempt)*time.Second))
+		}
+		turn.apply(piEventFrame{Type: "agent_settled"}, now.Add(4*time.Second))
+
+		status, failure := turn.settledStatus(false)
+		if status != statusFailed || failure != "Incomplete response returned, reason: max_output_tokens" {
+			t.Fatalf("settledStatus = (%q, %q), want failed with INCOMPLETE_RESPONSE_ERROR", status, failure)
+		}
+		outcome := turn.outcomeFor(now, status, failure)
+		if outcome.FailureCode != "" {
+			t.Fatalf("outcome.FailureCode = %q, want empty (not context_too_long)", outcome.FailureCode)
+		}
+	})
+
+	t.Run("abort_during_self_healing_retry_is_not_masked_by_prior_failure", func(t *testing.T) {
+		turn := newTestPiTurn(t)
+		turn.proc.turn = turn
+		turn.apply(piEventFrame{Type: "agent_start"}, now)
+		turn.apply(piAssistantEndFrameWithUsage(t, "error", "Incomplete response returned, reason: max_output_tokens", nil, 3000, 8192, 0, 0), now.Add(time.Second))
+		turn.apply(piEventFrame{Type: "agent_end"}, now.Add(time.Second))
+		turn.observeIncompleteResponseRetry(`{"attempt":1,"maxRetries":2,"runAttempt":1,"maxRunRetries":6,"hadToolCalls":true}`)
+		turn.apply(piEventFrame{Type: "agent_start"}, now.Add(2*time.Second))
+		turn.apply(piEventFrame{Type: "agent_settled", Aborted: true}, now.Add(3*time.Second))
+
+		status, _ := turn.settledStatus(false)
+		if status != statusAborted {
+			t.Fatalf("settledStatus = %q, want %q when retry pass aborts before message_end", status, statusAborted)
+		}
+	})
+
+	t.Run("retry_budget_persists_across_stop_hook_continuation_and_kv_request_index_increments", func(t *testing.T) {
+		var logs piSyncBuffer
+		turn := newTestPiTurn(t)
+		turn.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		turn.proc.turn = turn
+		turn.apply(piEventFrame{Type: "agent_start"}, now)
+
+		// Consume 2 of 2 retries across prompt 1 and stop-hook continuation on the same piTurn.
+		v1 := turn.admitIncompleteResponseRetry(`{"attempt":1,"maxRetries":2,"maxRunRetries":2,"hadToolCalls":true}`)
+		if !v1.Allow || v1.RunAttempt != 1 {
+			t.Fatalf("v1 = %+v, want Allow=true RunAttempt=1", v1)
+		}
+		turn.apply(piAssistantEndFrameWithUsage(t, "error", "Incomplete response returned, reason: max_output_tokens", nil, 1000, 8192, 500, 0), now.Add(time.Second))
+		turn.apply(piEventFrame{Type: "agent_start"}, now.Add(2*time.Second))
+		turn.apply(piAssistantEndFrameWithUsage(t, "stop", "", []any{map[string]any{"type": "text", "text": "ok"}}, 1100, 50, 900, 0), now.Add(3*time.Second))
+
+		// Stop-hook continuation resets turn fields but MUST keep the operation's retry budget and monotonic kvRequestIndex.
+		turn.resetForContinuation()
+		turn.apply(piEventFrame{Type: "agent_start"}, now.Add(4*time.Second))
+		v2 := turn.admitIncompleteResponseRetry(`{"attempt":1,"maxRetries":2,"maxRunRetries":2,"hadToolCalls":true}`)
+		if !v2.Allow || v2.RunAttempt != 2 {
+			t.Fatalf("v2 = %+v, want Allow=true RunAttempt=2", v2)
+		}
+		v3 := turn.admitIncompleteResponseRetry(`{"attempt":2,"maxRetries":2,"maxRunRetries":2,"hadToolCalls":true}`)
+		if v3.Allow || v3.RunAttempt != 2 {
+			t.Fatalf("v3 = %+v, want Allow=false RunAttempt=2 after budget exhausted across continuation", v3)
+		}
+		turn.apply(piAssistantEndFrameWithUsage(t, "stop", "", []any{map[string]any{"type": "text", "text": "done"}}, 1200, 40, 1000, 0), now.Add(5*time.Second))
+
+		var reqIndices []int
+		for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var entry map[string]any
+			if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == piTurnKVCacheEvent {
+				if idx, ok := entry["request_index"].(float64); ok {
+					reqIndices = append(reqIndices, int(idx))
+				}
+			}
+		}
+		if len(reqIndices) != 3 || reqIndices[0] != 0 || reqIndices[1] != 1 || reqIndices[2] != 2 {
+			t.Fatalf("kv request_index sequence = %v, want [0 1 2]", reqIndices)
+		}
+	})
 }

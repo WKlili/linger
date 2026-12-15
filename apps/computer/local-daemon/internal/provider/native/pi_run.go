@@ -72,42 +72,44 @@ type piExecution struct {
 
 // piTurnState is what the event stream has taught the turn so far.
 type piTurnState struct {
-	loopEnded                bool
-	active                   bool
-	stopping                 bool
-	running                  bool
-	sawAssistant             bool
-	aborted                  bool
-	compactionAbortRequested bool
-	settleAborted            bool
-	modelPending             bool
-	prefillPending           bool
-	prefillActive            bool
-	lengthTruncated          bool
-	requestMaxTokens         int
-	failure                  string
-	failureCode              string
-	diagnostics              RuntimeFailureDiagnostics
-	output                   string
-	textID                   string
-	filter                   piMarkupFilter
-	anonymousComposition     int
-	messageGen               int
-	compositions             []piComposition
-	openExecutions           map[string]piExecution
-	thinkingOpen             bool
-	sawThinkingDelta         bool
-	thinkingClosed           bool
-	usage                    map[string]TokenCount
-	lastUsage                map[string]TokenCount
-	compactions              int64
-	turnIndex                int
-	sawTurnStart             bool
-	deferredToolsLoaded      bool
-	pendingKVCache           *piKVCacheMeta
-	transcriptOffset         int64
-	turnLinked               bool
-	deniedCallIDs            map[string]bool
+	loopEnded                 bool
+	active                    bool
+	stopping                  bool
+	running                   bool
+	sawAssistant              bool
+	aborted                   bool
+	compactionAbortRequested  bool
+	settleAborted             bool
+	modelPending              bool
+	prefillPending            bool
+	prefillActive             bool
+	lengthTruncated           bool
+	requestMaxTokens          int
+	failure                   string
+	failureCode               string
+	diagnostics               RuntimeFailureDiagnostics
+	output                    string
+	textID                    string
+	filter                    piMarkupFilter
+	anonymousComposition      int
+	messageGen                int
+	compositions              []piComposition
+	openExecutions            map[string]piExecution
+	thinkingOpen              bool
+	sawThinkingDelta          bool
+	thinkingClosed            bool
+	usage                     map[string]TokenCount
+	lastUsage                 map[string]TokenCount
+	compactions               int64
+	turnIndex                 int
+	sawTurnStart              bool
+	deferredToolsLoaded       bool
+	pendingKVCache            *piKVCacheMeta
+	kvRequestIndex            int
+	incompleteResponseRetries int
+	transcriptOffset          int64
+	turnLinked                bool
+	deniedCallIDs             map[string]bool
 }
 
 func newPiTurn(runCtx context.Context, cancel context.CancelFunc, p *piProcess, reused bool, fence releaseFence, logger *slog.Logger) *piTurn {
@@ -476,6 +478,59 @@ func (t *piTurn) observeCompactionFailure(payload string) {
 	if t.failure == "" || !t.sawAssistant {
 		t.failure = detail
 	}
+}
+
+func (t *piTurn) admitIncompleteResponseRetry(payload string) piIncompleteResponseRetryVerdict {
+	var meta piIncompleteResponseRetryMeta
+	if json.Unmarshal([]byte(payload), &meta) != nil {
+		return piIncompleteResponseRetryVerdict{Allow: false}
+	}
+	maxRun := meta.MaxRunRetries
+	if maxRun <= 0 {
+		return piIncompleteResponseRetryVerdict{Allow: false}
+	}
+	t.mu.Lock()
+	active := t.active && !t.stopping
+	if !active || t.incompleteResponseRetries >= maxRun {
+		count := t.incompleteResponseRetries
+		t.mu.Unlock()
+		return piIncompleteResponseRetryVerdict{Allow: false, RunAttempt: count}
+	}
+	t.incompleteResponseRetries++
+	runAttempt := t.incompleteResponseRetries
+	t.mu.Unlock()
+	t.requests.ready("", time.Now())
+	t.timing(
+		"pi.incomplete_response_retry",
+		"attempt", meta.Attempt,
+		"max_retries", meta.MaxRetries,
+		"run_attempt", runAttempt,
+		"max_run_retries", maxRun,
+		"had_tool_calls", meta.HadToolCalls,
+	)
+	return piIncompleteResponseRetryVerdict{Allow: true, RunAttempt: runAttempt}
+}
+
+func (t *piTurn) observeIncompleteResponseRetry(payload string) {
+	var meta piIncompleteResponseRetryMeta
+	if json.Unmarshal([]byte(payload), &meta) != nil {
+		return
+	}
+	t.mu.Lock()
+	active := t.active && !t.stopping
+	t.mu.Unlock()
+	if !active {
+		return
+	}
+	t.requests.ready("", time.Now())
+	t.timing(
+		"pi.incomplete_response_retry",
+		"attempt", meta.Attempt,
+		"max_retries", meta.MaxRetries,
+		"run_attempt", meta.RunAttempt,
+		"max_run_retries", meta.MaxRunRetries,
+		"had_tool_calls", meta.HadToolCalls,
+	)
 }
 
 // steerRefusal names the turn now bound to the process, if any.

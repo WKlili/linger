@@ -56,16 +56,18 @@ type piWireDiagnostic struct {
 	Type  string `json:"type"`
 	Error *struct {
 		Code json.RawMessage `json:"code"`
+		Type string          `json:"type"`
 	} `json:"error"`
 	Details map[string]json.RawMessage `json:"details"`
 }
 
 type piWireUsage struct {
-	Input      float64 `json:"input"`
-	Output     float64 `json:"output"`
-	CacheRead  float64 `json:"cacheRead"`
-	CacheWrite float64 `json:"cacheWrite"`
-	Reasoning  float64 `json:"reasoning"`
+	Input       float64 `json:"input"`
+	Output      float64 `json:"output"`
+	CacheRead   float64 `json:"cacheRead"`
+	CacheWrite  float64 `json:"cacheWrite"`
+	Reasoning   float64 `json:"reasoning"`
+	TotalTokens float64 `json:"totalTokens"`
 }
 
 func piBoundedTokenCount(v float64) int64 {
@@ -100,7 +102,16 @@ type piWireMessage struct {
 	Content      json.RawMessage    `json:"content"`
 }
 
-var piDiagnosticCodeKeys = []string{"errorCode", "error_code", "code"}
+var piDiagnosticCodeKeys = []string{"errorCode", "error_code", "code", "type"}
+
+func piDiagnosticIsRecoveredFallback(entry piWireDiagnostic) bool {
+	if entry.Type != "provider_transport_failure" {
+		return false
+	}
+	var fallback string
+	raw, ok := entry.Details["fallbackTransport"]
+	return ok && json.Unmarshal(raw, &fallback) == nil && strings.TrimSpace(fallback) != ""
+}
 
 // piStructuredErrorFromDiagnostics extracts only structured HTTP error status
 // and error codes from Pi's assistant message diagnostics. It skips recovered
@@ -110,11 +121,8 @@ func piStructuredErrorFromDiagnostics(entries []piWireDiagnostic) (StructuredAPI
 	var out StructuredAPIError
 	found := false
 	for _, entry := range entries {
-		if entry.Type == "provider_transport_failure" {
-			var fallback string
-			if raw, ok := entry.Details["fallbackTransport"]; ok && json.Unmarshal(raw, &fallback) == nil && strings.TrimSpace(fallback) != "" {
-				continue
-			}
+		if piDiagnosticIsRecoveredFallback(entry) {
+			continue
 		}
 		var candidate StructuredAPIError
 		candidate.StatusCode = structuredHTTPErrorStatus(entry.Details)
@@ -125,6 +133,7 @@ func piStructuredErrorFromDiagnostics(entries []piWireDiagnostic) (StructuredAPI
 		}
 		if entry.Error != nil {
 			candidate.Code = structuredDiagnosticCode(entry.Error.Code)
+			candidate.Type = strings.TrimSpace(entry.Error.Type)
 		}
 		if candidate.Code == "" {
 			for _, key := range piDiagnosticCodeKeys {
@@ -141,12 +150,49 @@ func piStructuredErrorFromDiagnostics(entries []piWireDiagnostic) (StructuredAPI
 		if candidate.Code == "" && entry.Type == "provider_transport_failure" {
 			candidate.Code = entry.Type
 		}
-		if candidate.Code != "" || candidate.StatusCode != nil {
+		if candidate.Code != "" || candidate.Type != "" || candidate.StatusCode != nil {
 			out = candidate
 			found = true
 		}
 	}
 	return out, found
+}
+
+// piDiagnosticsIndicateContextOverflow scans all non-recovered diagnostic
+// entries for any structured context-overflow token or HTTP 413 status,
+// matching pi-mcp.mjs collectDiagnosticsStructuredFields parity.
+func piDiagnosticsIndicateContextOverflow(entries []piWireDiagnostic) bool {
+	for _, entry := range entries {
+		if piDiagnosticIsRecoveredFallback(entry) {
+			continue
+		}
+		if structuredFieldsHasHTTPStatus(entry.Details, 413) {
+			return true
+		}
+		if entry.Error != nil {
+			if n, ok := integralNumber(entry.Error.Code); ok && n == 413 {
+				return true
+			}
+			if code, _ := ClassifyStructuredAPIError(StructuredAPIError{
+				Code: structuredDiagnosticCode(entry.Error.Code),
+				Type: strings.TrimSpace(entry.Error.Type),
+			}); code == "context_too_long" {
+				return true
+			}
+		}
+		for _, key := range piDiagnosticCodeKeys {
+			raw, ok := entry.Details[key]
+			if !ok {
+				continue
+			}
+			if token := structuredDiagnosticCode(raw); token != "" {
+				if code, _ := ClassifyStructuredAPIError(StructuredAPIError{Code: token}); code == "context_too_long" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (t *piTurn) apply(event piEventFrame, observed time.Time) {
@@ -162,6 +208,18 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 		t.pendingKVCache = nil
 		if first {
 			t.deferredToolsLoaded = false
+		} else {
+			// A subsequent agent_start inside the same run begins a fresh
+			// continuation pass (auto-retry, overflow compaction retry, steer
+			// continuation, or incomplete-response self-healing retry); clear
+			// prior failed-attempt state so an abort or compaction error before
+			// the next message_end is not masked by the superseded failure.
+			t.failure = ""
+			t.failureCode = ""
+			t.diagnostics = RuntimeFailureDiagnostics{}
+			t.lengthTruncated = false
+			t.aborted = false
+			t.compactionAbortRequested = false
 		}
 		t.mu.Unlock()
 		if first {
@@ -578,10 +636,19 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 }
 
 func piLengthIndicatesContextOverflow(message piWireMessage, contextWindow, maxTokens, requestMaxTokens int) bool {
+	if structuredErrorMessageIndicatesHTTP413(message.ErrorMessage) {
+		return true
+	}
 	if apiErr, ok := ParseStructuredAPIError(message.ErrorMessage); ok {
 		if code, _ := ClassifyStructuredAPIError(apiErr); code == "context_too_long" {
 			return true
 		}
+	}
+	if piDiagnosticsIndicateContextOverflow(message.Diagnostics) {
+		return true
+	}
+	if message.Usage != nil && maxTokens > 0 && piBoundedTokenCount(message.Usage.Output) >= int64(maxTokens) {
+		return false
 	}
 	if requestMaxTokens > 0 && maxTokens > 0 && requestMaxTokens < maxTokens {
 		return true
@@ -589,14 +656,15 @@ func piLengthIndicatesContextOverflow(message piWireMessage, contextWindow, maxT
 	if contextWindow <= 0 || message.Usage == nil {
 		return false
 	}
-	if maxTokens > 0 && int64(message.Usage.Output) >= int64(maxTokens) {
-		return false
+	total := piBoundedTokenCount(message.Usage.TotalTokens)
+	if total == 0 {
+		total = piBoundedTokenCount(message.Usage.Input) + piBoundedTokenCount(message.Usage.Output) + piBoundedTokenCount(message.Usage.CacheRead) + piBoundedTokenCount(message.Usage.CacheWrite)
 	}
-	total := int64(message.Usage.Input) + int64(message.Usage.Output) + int64(message.Usage.CacheRead) + int64(message.Usage.CacheWrite)
 	if total >= int64(contextWindow) {
 		return true
 	}
-	return message.Usage.Output == 0 && (int64(message.Usage.Input)+int64(message.Usage.CacheRead)) >= int64(contextWindow)*99/100
+	return piBoundedTokenCount(message.Usage.Output) == 0 &&
+		(piBoundedTokenCount(message.Usage.Input)+piBoundedTokenCount(message.Usage.CacheRead)) >= int64(contextWindow)*99/100
 }
 
 func piMessageOf(event piEventFrame) piWireMessage {

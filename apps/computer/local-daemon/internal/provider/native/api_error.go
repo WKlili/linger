@@ -47,6 +47,19 @@ func structuredHTTPErrorStatus(fields map[string]json.RawMessage) *int {
 	return nil
 }
 
+func structuredFieldsHasHTTPStatus(fields map[string]json.RawMessage, target int64) bool {
+	for _, key := range structuredHTTPStatusKeys {
+		raw, ok := fields[key]
+		if !ok {
+			continue
+		}
+		if status, ok := integralNumber(raw); ok && status == target {
+			return true
+		}
+	}
+	return false
+}
+
 func structuredDiagnosticCode(raw json.RawMessage) string {
 	var code string
 	if json.Unmarshal(raw, &code) == nil && diagnosticCodePattern.MatchString(code) {
@@ -89,6 +102,57 @@ func parseStructuredHTTPStatus(text string) *int {
 	return nil
 }
 
+func apiErrorPayloadHasHTTPStatus(payload apiErrorPayload, target int64) bool {
+	for _, raw := range []json.RawMessage{
+		payload.Status,
+		payload.StatusCode,
+		payload.HTTPStatusCode,
+		payload.HTTPStatus,
+		payload.Code,
+	} {
+		if status, ok := integralNumber(raw); ok && status == target {
+			return true
+		}
+	}
+	return false
+}
+
+// structuredErrorMessageIndicatesHTTP413 reports whether a provider error
+// string carries a structured HTTP 413 status in its anchored prefix or in any
+// embedded outer or nested JSON error object, even alongside other error codes
+// or competing HTTP statuses (matching JS lengthIndicatesContextOverflow parity).
+func structuredErrorMessageIndicatesHTTP413(text string) bool {
+	rest := strings.TrimSpace(text)
+	if status := parseStructuredHTTPStatus(rest); status != nil && *status == 413 {
+		return true
+	}
+	for len(rest) > 0 {
+		idx := strings.IndexByte(rest, '{')
+		if idx < 0 {
+			break
+		}
+		rest = rest[idx:]
+		var body struct {
+			apiErrorPayload
+			Error json.RawMessage `json:"error"`
+		}
+		dec := json.NewDecoder(strings.NewReader(rest))
+		if err := dec.Decode(&body); err == nil {
+			if apiErrorPayloadHasHTTPStatus(body.apiErrorPayload, 413) {
+				return true
+			}
+			if nestedRaw := bytes.TrimSpace(body.Error); len(nestedRaw) > 0 && nestedRaw[0] == '{' {
+				var nestedPayload apiErrorPayload
+				if json.Unmarshal(nestedRaw, &nestedPayload) == nil && apiErrorPayloadHasHTTPStatus(nestedPayload, 413) {
+					return true
+				}
+			}
+		}
+		rest = rest[1:]
+	}
+	return false
+}
+
 // ParseStructuredAPIError extracts a structured provider API error object
 // (`{"error":{"code":...,"type":...}}` or top-level `{"code":...,"type":...}`)
 // or an anchored HTTP error status prefix from a provider error string.
@@ -108,12 +172,25 @@ func ParseStructuredAPIError(text string) (StructuredAPIError, bool) {
 		dec := json.NewDecoder(strings.NewReader(rest))
 		if err := dec.Decode(&body); err == nil {
 			if nested, ok := decodeAPIErrorObject(body.Error); ok {
-				nested.StatusCode = statusCode
+				if nested.StatusCode == nil {
+					nested.StatusCode = statusCode
+				}
 				return nested, true
 			}
 			if top, ok := structuredAPIErrorFromPayload(body.apiErrorPayload); ok {
 				top.StatusCode = statusCode
+				if top.StatusCode == nil {
+					if bodyStatus := apiErrorPayloadHTTPStatus(body.apiErrorPayload); bodyStatus != nil && *bodyStatus == 413 {
+						top.StatusCode = bodyStatus
+					}
+				}
 				return top, true
+			}
+			if bodyStatus := apiErrorPayloadHTTPStatus(body.apiErrorPayload); bodyStatus != nil {
+				if statusCode != nil {
+					return StructuredAPIError{StatusCode: statusCode}, true
+				}
+				return StructuredAPIError{StatusCode: bodyStatus}, true
 			}
 		}
 		rest = rest[1:]
@@ -174,7 +251,12 @@ func decodeAPIErrorObject(raw json.RawMessage) (StructuredAPIError, bool) {
 	if json.Unmarshal(trimmed, &payload) != nil {
 		return StructuredAPIError{}, false
 	}
-	return structuredAPIErrorFromPayload(payload)
+	out, ok := structuredAPIErrorFromPayload(payload)
+	if status := apiErrorPayloadHTTPStatus(payload); status != nil && (!ok || *status == 413) {
+		out.StatusCode = status
+		ok = true
+	}
+	return out, ok
 }
 
 func structuredAPIErrorFromPayload(payload apiErrorPayload) (StructuredAPIError, bool) {
@@ -247,6 +329,9 @@ func ClassifyStructuredAPIError(apiErr StructuredAPIError) (string, RuntimeFailu
 			return code, diag
 		}
 	}
+	if statusCode != nil && *statusCode == 413 {
+		return "context_too_long", RuntimeFailureDiagnostics{Code: "contextWindowExceeded", StatusCode: statusCode}
+	}
 	return "", RuntimeFailureDiagnostics{StatusCode: statusCode}
 }
 
@@ -269,7 +354,7 @@ func retryDiagnostics(apiErr StructuredAPIError) *RuntimeFailureDiagnostics {
 
 func classifyStructuredErrorToken(token string) (string, RuntimeFailureDiagnostics) {
 	switch token {
-	case "exceed_context_size_error", "context_length_exceeded", "context_window_exceeded", "contextWindowExceeded", "prompt_too_long":
+	case "exceed_context_size_error", "context_length_exceeded", "context_window_exceeded", "contextWindowExceeded", "prompt_too_long", "request_too_large":
 		return "context_too_long", RuntimeFailureDiagnostics{Code: "contextWindowExceeded"}
 	case "invalid_api_key", "authentication_error", "authentication_failed", "unauthorized", "UNAUTHENTICATED", "PERMISSION_DENIED":
 		return "authentication_required", RuntimeFailureDiagnostics{}

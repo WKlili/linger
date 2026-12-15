@@ -2625,12 +2625,18 @@ function collectStructuredFieldsFromObject(obj, state) {
     return;
   }
   for (const key of STRUCTURED_HTTP_STATUS_KEYS) {
-    if (isHttpErrorStatus(obj[key]) && state.statusCode === undefined) {
-      state.statusCode = obj[key];
+    if (isHttpErrorStatus(obj[key])) {
+      state.statusCodes?.add(obj[key]);
+      if (state.statusCode === undefined) {
+        state.statusCode = obj[key];
+      }
     }
   }
-  if (isHttpErrorStatus(obj.code) && state.statusCode === undefined) {
-    state.statusCode = obj.code;
+  if (isHttpErrorStatus(obj.code)) {
+    state.statusCodes?.add(obj.code);
+    if (state.statusCode === undefined) {
+      state.statusCode = obj.code;
+    }
   }
   for (const key of ["code", "errorCode", "error_code", "type", "reason"]) {
     const value = obj[key];
@@ -2651,15 +2657,16 @@ function extractStructuredFieldsFromText(text, state) {
     return;
   }
   const trimmed = text.trim();
-  if (state.statusCode === undefined) {
-    for (const pattern of STRUCTURED_HTTP_PREFIX_PATTERNS) {
-      const match = trimmed.match(pattern);
-      if (match) {
-        const parsed = Number.parseInt(match[1], 10);
-        if (isHttpErrorStatus(parsed)) {
+  for (const pattern of STRUCTURED_HTTP_PREFIX_PATTERNS) {
+    const match = trimmed.match(pattern);
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (isHttpErrorStatus(parsed)) {
+        state.statusCodes?.add(parsed);
+        if (state.statusCode === undefined) {
           state.statusCode = parsed;
-          break;
         }
+        break;
       }
     }
   }
@@ -2780,14 +2787,19 @@ function collectErrorChainStructuredFields(
   }
 }
 
-function lengthIndicatesContextOverflow(response, lengthContext = {}) {
+export function lengthIndicatesContextOverflow(response, lengthContext = {}) {
   const state = {
     statusCode: undefined,
+    statusCodes: new Set(),
     tokens: new Set(),
   };
   collectDiagnosticsStructuredFields(response?.diagnostics, state);
   extractStructuredFieldsFromText(response?.errorMessage, state);
-  if ([...state.tokens].some((token) => TOO_LONG_ERROR_CODES.has(token))) {
+  if (
+    state.statusCode === 413 ||
+    state.statusCodes.has(413) ||
+    [...state.tokens].some((token) => TOO_LONG_ERROR_CODES.has(token))
+  ) {
     return true;
   }
   const modelMaxTokens = positiveInt(lengthContext.modelMaxTokens);
@@ -3649,32 +3661,267 @@ export const INCOMPLETE_OVERFLOW_RESPONSE_ERROR = JSON.stringify({
   },
 });
 
+export const INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE =
+  "linger.incomplete_response_retry";
+
+export const INCOMPLETE_RESPONSE_RETRY_STATUS_KEY =
+  "linger.incomplete_response_retry";
+
+export const INCOMPLETE_RESPONSE_RETRY_BUDGET_DIALOG =
+  "linger.incomplete_response_retry_budget";
+
+export const DEFAULT_INCOMPLETE_RESPONSE_MAX_RETRIES = 2;
+export const DEFAULT_INCOMPLETE_RESPONSE_MAX_RUN_RETRIES = 6;
+
+function nonNegativeInt(value) {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function extractTruncatedToolNames(content) {
+  if (!Array.isArray(content)) {
+    return [];
+  }
+  const names = [];
+  const seen = new Set();
+  for (const block of content) {
+    if (block?.type !== "toolCall" || typeof block.name !== "string") {
+      continue;
+    }
+    const trimmed = block.name.trim().slice(0, 64);
+    if (!trimmed || seen.has(trimmed)) {
+      continue;
+    }
+    seen.add(trimmed);
+    names.push(trimmed);
+    if (names.length >= 5) {
+      break;
+    }
+  }
+  return names;
+}
+
+export function buildIncompleteResponseRetryPrompt({
+  attempt,
+  maxRetries,
+  hadToolCalls = false,
+  toolNames = [],
+  maxTokens,
+} = {}) {
+  const limitNote =
+    positiveInt(maxTokens) !== undefined
+      ? ` (${positiveInt(maxTokens)} tokens)`
+      : "";
+  const lines = [
+    "<system-reminder>",
+    `Your previous response hit the single-response max_output_tokens limit${limitNote} and was truncated and discarded (automatic retry ${attempt} of ${maxRetries}).`,
+  ];
+  if (hadToolCalls) {
+    const namedTools =
+      Array.isArray(toolNames) && toolNames.length > 0
+        ? ` (${toolNames.join(", ")})`
+        : "";
+    lines.push(
+      `No tool calls from that truncated response${namedTools} were executed.`,
+    );
+    lines.push(
+      "Keep your reasoning brief and concise, and split large file writes, edits, or tool payloads into smaller incremental calls instead of emitting everything in one response.",
+    );
+  } else {
+    lines.push(
+      "No partial output or tool calls from that truncated response were applied.",
+    );
+    lines.push(
+      "Keep your reasoning brief and concise, give a shorter focused response, or break large file writes/edits into smaller incremental steps.",
+    );
+  }
+  if (
+    positiveInt(attempt) !== undefined &&
+    positiveInt(maxRetries) !== undefined &&
+    attempt >= maxRetries
+  ) {
+    lines.push(
+      "This is the final automatic retry for this step; keep thinking minimal and emit a much smaller tool call or concise answer so it finishes well below the output limit.",
+    );
+  }
+  lines.push("Continue the task from where you left off.");
+  lines.push("</system-reminder>");
+  return lines.join("\n");
+}
+
+function collectTrailingIncompleteRetryEntryIds(contextEntries, priorEntries) {
+  if (!Array.isArray(contextEntries) || contextEntries.length === 0) {
+    return [];
+  }
+  const alreadyOmitted = new Set();
+  if (Array.isArray(priorEntries)) {
+    for (const draft of priorEntries) {
+      if (
+        draft?.type === "context_edit" &&
+        draft.replacement === null &&
+        typeof draft.targetId === "string" &&
+        draft.targetId
+      ) {
+        alreadyOmitted.add(draft.targetId);
+      }
+    }
+  }
+  const ids = [];
+  for (let i = contextEntries.length - 1; i >= 0; i -= 1) {
+    const entry = contextEntries[i];
+    if (!Array.isArray(entry?.messages) || entry.messages.length === 0) {
+      continue;
+    }
+    const source = entry.sourceEntry;
+    if (
+      source?.type === "message" &&
+      source.message?.role === "assistant" &&
+      (source.message.stopReason === "error" ||
+        source.message.stopReason === "aborted" ||
+        source.message.stopReason === "length")
+    ) {
+      continue;
+    }
+    if (
+      source?.type === "custom_message" &&
+      source.customType === INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE &&
+      typeof source.id === "string" &&
+      source.id
+    ) {
+      if (!alreadyOmitted.has(source.id)) {
+        ids.push(source.id);
+      }
+      continue;
+    }
+    break;
+  }
+  return ids;
+}
+
+function isUnrecoveredAssistantMessage(message) {
+  return (
+    message?.role === "assistant" &&
+    (message.stopReason === "error" ||
+      message.stopReason === "aborted" ||
+      message.stopReason === "length")
+  );
+}
+
+function stripOrphanedIncompleteRetryMessages(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return null;
+  }
+  let changed = false;
+  const filtered = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i];
+    if (
+      message?.role === "custom" &&
+      message.customType === INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE
+    ) {
+      let nextSubstantive = null;
+      for (let j = i + 1; j < messages.length; j += 1) {
+        const candidate = messages[j];
+        if (isUnrecoveredAssistantMessage(candidate)) {
+          continue;
+        }
+        if (
+          candidate?.role === "custom" &&
+          candidate.customType === INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE
+        ) {
+          continue;
+        }
+        nextSubstantive = candidate;
+        break;
+      }
+      // Keep an active tail retry (no later substantive message) and keep
+      // retries followed by a clean assistant turn (preserving KV prefix).
+      // Drop orphaned retries followed by another user turn (e.g. aborted
+      // before turn_end/agent_before_settle could persist a context_edit).
+      if (nextSubstantive !== null && nextSubstantive?.role !== "assistant") {
+        changed = true;
+        continue;
+      }
+    }
+    filtered.push(message);
+  }
+  return changed ? filtered : null;
+}
+
 /**
- * Matches Codex's ResponseIncomplete handling for output-limit truncation (and
- * any truncated tool call): turns stopReason="length" into a terminal
- * non-retryable error before Pi's tool-call loop executes or fakes tool errors,
- * preserves the raw entry in the session transcript as trace evidence and for
- * usage accounting, and omits it from future model context and compaction via
- * context_edit. Non-tool-call context overflows stay untouched so Pi's overflow
- * compaction recovery continues to own them.
+ * Guards against stopReason="length" output-limit truncations and truncated
+ * tool calls: rewrites them to stopReason="error" before Pi's tool-call loop
+ * can execute or synthesize tool errors, preserves the raw entry in the
+ * session transcript as trace evidence and for usage accounting, and omits it
+ * from future model context and compaction via context_edit.
+ *
+ * For non-overflow max_output_tokens truncations, schedules bounded internal
+ * self-healing retries on agent_before_settle with concise feedback guiding
+ * the model to shorten thinking or split large writes/tool payloads; true
+ * context overflows never enter this retry loop (non-tool-call overflows stay
+ * stopReason="length" for Pi's overflow compaction, and tool-call overflows
+ * terminate immediately with INCOMPLETE_OVERFLOW_RESPONSE_ERROR for RunLoop
+ * session recovery).
  */
-export function registerIncompleteResponseGuard(pi) {
+export function registerIncompleteResponseGuard(pi, opts = {}) {
   if (typeof pi?.on !== "function") {
     return false;
   }
+  const maxConsecutiveRetries =
+    nonNegativeInt(opts?.maxConsecutiveRetries) ??
+    DEFAULT_INCOMPLETE_RESPONSE_MAX_RETRIES;
+  const maxRetriesPerRun =
+    nonNegativeInt(opts?.maxRetriesPerRun) ??
+    DEFAULT_INCOMPLETE_RESPONSE_MAX_RUN_RETRIES;
+
   const incompleteMessages = new WeakSet();
   let lastRequestMeta = {};
   let assistantStreaming = false;
+  let pendingRetry = null;
+  let abortedDuringRun = false;
+  let consecutiveRetries = 0;
+  let runRetries = 0;
+  // Latches once the host Daemon confirms support for the operation-wide
+  // budget dialog so a later timeout/error fails closed instead of bypassing
+  // the cap via the per-prompt fallback counter.
+  let daemonBudgetSupported = false;
+
+  const resetRunState = () => {
+    lastRequestMeta = {};
+    assistantStreaming = false;
+    pendingRetry = null;
+    abortedDuringRun = false;
+    consecutiveRetries = 0;
+    runRetries = 0;
+  };
+
+  pi.on("session_start", () => {
+    resetRunState();
+    return undefined;
+  });
+
+  pi.on("before_agent_start", () => {
+    resetRunState();
+    return undefined;
+  });
 
   pi.on("agent_start", () => {
     lastRequestMeta = {};
     assistantStreaming = false;
+    pendingRetry = null;
+    abortedDuringRun = false;
     return undefined;
   });
 
   pi.on("agent_end", () => {
     lastRequestMeta = {};
     assistantStreaming = false;
+    return undefined;
+  });
+
+  pi.on("agent_settled", () => {
+    resetRunState();
     return undefined;
   });
 
@@ -3708,6 +3955,12 @@ export function registerIncompleteResponseGuard(pi) {
     const requestMeta = lastRequestMeta;
     lastRequestMeta = {};
     if (message.stopReason !== "length") {
+      pendingRetry = null;
+      if (message.stopReason === "aborted") {
+        abortedDuringRun = true;
+      } else if (message.stopReason !== "error") {
+        consecutiveRetries = 0;
+      }
       return undefined;
     }
     const lengthContext = {
@@ -3722,9 +3975,24 @@ export function registerIncompleteResponseGuard(pi) {
       Array.isArray(message.content) &&
       message.content.some((block) => block?.type === "toolCall");
     if (isOverflow && !hasToolCalls) {
+      pendingRetry = null;
       return undefined;
     }
     incompleteMessages.add(message);
+    if (isOverflow) {
+      pendingRetry = null;
+    } else {
+      pendingRetry = {
+        message,
+        omitted: false,
+        hadToolCalls: hasToolCalls,
+        toolNames: hasToolCalls
+          ? extractTruncatedToolNames(message.content)
+          : [],
+        maxTokens:
+          lengthContext.requestMaxTokens ?? lengthContext.modelMaxTokens,
+      };
+    }
     return {
       message: {
         ...message,
@@ -3737,18 +4005,170 @@ export function registerIncompleteResponseGuard(pi) {
   });
 
   pi.on("turn_end", (event) => {
-    if (!incompleteMessages.delete(event?.message) || !event?.messageEntryId) {
+    const priorEntries = Array.isArray(event?.entries) ? event.entries : [];
+    const additions = [];
+    if (incompleteMessages.delete(event?.message) && event?.messageEntryId) {
+      if (pendingRetry && pendingRetry.message === event?.message) {
+        pendingRetry.omitted = true;
+      }
+      additions.push({
+        type: "context_edit",
+        targetId: event.messageEntryId,
+        replacement: null,
+      });
+    } else if (pendingRetry && pendingRetry.message === event?.message) {
+      pendingRetry = null;
+    }
+    // Pi skips agent_before_settle when a run is aborted, so omit any trailing
+    // unrecovered retry reminder here on an aborted turn_end.
+    if (
+      event?.outcome === "aborted" ||
+      event?.message?.stopReason === "aborted"
+    ) {
+      abortedDuringRun = true;
+      pendingRetry = null;
+      const staleRetryIds = collectTrailingIncompleteRetryEntryIds(
+        event?.context?.contextEntries,
+        [...priorEntries, ...additions],
+      );
+      for (const targetId of staleRetryIds) {
+        additions.push({
+          type: "context_edit",
+          targetId,
+          replacement: null,
+        });
+      }
+    }
+    if (additions.length === 0) {
       return undefined;
     }
     return {
+      entries: [...priorEntries, ...additions],
+    };
+  });
+
+  pi.on("context", (event) => {
+    const filtered = stripOrphanedIncompleteRetryMessages(event?.messages);
+    if (!filtered) {
+      return undefined;
+    }
+    return { messages: filtered };
+  });
+
+  pi.on("agent_before_settle", async (event, ctx) => {
+    const retry = pendingRetry;
+    pendingRetry = null;
+    const priorEntries = Array.isArray(event?.entries) ? event.entries : [];
+    const staleRetryIds = collectTrailingIncompleteRetryEntryIds(
+      event?.context?.contextEntries,
+      priorEntries,
+    );
+    const cleanupEdits = staleRetryIds.map((targetId) => ({
+      type: "context_edit",
+      targetId,
+      replacement: null,
+    }));
+    const cleanupOnly = () =>
+      cleanupEdits.length === 0
+        ? undefined
+        : { entries: [...priorEntries, ...cleanupEdits] };
+    const canRetry =
+      retry !== null &&
+      retry.omitted === true &&
+      event?.outcome === "error" &&
+      !abortedDuringRun &&
+      !ctx?.signal?.aborted &&
+      maxConsecutiveRetries > 0 &&
+      maxRetriesPerRun > 0 &&
+      consecutiveRetries < maxConsecutiveRetries &&
+      runRetries < maxRetriesPerRun;
+    if (!canRetry) {
+      return cleanupOnly();
+    }
+    let daemonBudgetHandled = false;
+    let effectiveRunAttempt = runRetries + 1;
+    if (ctx?.hasUI && typeof ctx?.ui?.input === "function") {
+      try {
+        const rawVerdict = await ctx.ui.input(
+          INCOMPLETE_RESPONSE_RETRY_BUDGET_DIALOG,
+          JSON.stringify({
+            attempt: consecutiveRetries + 1,
+            maxRetries: maxConsecutiveRetries,
+            maxRunRetries: maxRetriesPerRun,
+            hadToolCalls: retry.hadToolCalls,
+          }),
+          { signal: ctx?.signal, timeout: 1000 },
+        );
+        if (abortedDuringRun || ctx?.signal?.aborted) {
+          return cleanupOnly();
+        }
+        if (typeof rawVerdict === "string" && rawVerdict.trim()) {
+          const parsed = JSON.parse(rawVerdict);
+          if (isPlainRecord(parsed) && typeof parsed.allow === "boolean") {
+            daemonBudgetSupported = true;
+            daemonBudgetHandled = true;
+            if (!parsed.allow) {
+              return cleanupOnly();
+            }
+            const reported = positiveInt(parsed.runAttempt);
+            if (reported !== undefined) {
+              effectiveRunAttempt = reported;
+            }
+          } else if (daemonBudgetSupported) {
+            return cleanupOnly();
+          }
+        } else if (daemonBudgetSupported) {
+          return cleanupOnly();
+        }
+      } catch {
+        if (abortedDuringRun || ctx?.signal?.aborted || daemonBudgetSupported) {
+          return cleanupOnly();
+        }
+        // Older Daemons or standalone hosts cancel/ignore unknown dialogs;
+        // fall back cleanly to the local per-prompt budget.
+      }
+    } else if (daemonBudgetSupported) {
+      return cleanupOnly();
+    }
+    consecutiveRetries += 1;
+    runRetries = Math.max(runRetries + 1, effectiveRunAttempt);
+    if (!daemonBudgetHandled) {
+      ctx?.ui?.setStatus?.(
+        INCOMPLETE_RESPONSE_RETRY_STATUS_KEY,
+        JSON.stringify({
+          attempt: consecutiveRetries,
+          maxRetries: maxConsecutiveRetries,
+          runAttempt: runRetries,
+          maxRunRetries: maxRetriesPerRun,
+          hadToolCalls: retry.hadToolCalls,
+        }),
+      );
+    }
+    const feedback = buildIncompleteResponseRetryPrompt({
+      attempt: consecutiveRetries,
+      maxRetries: maxConsecutiveRetries,
+      hadToolCalls: retry.hadToolCalls,
+      toolNames: retry.toolNames,
+      maxTokens: retry.maxTokens,
+    });
+    return {
       entries: [
-        ...(Array.isArray(event.entries) ? event.entries : []),
+        ...priorEntries,
+        ...cleanupEdits,
         {
-          type: "context_edit",
-          targetId: event.messageEntryId,
-          replacement: null,
+          type: "custom_message",
+          customType: INCOMPLETE_RESPONSE_RETRY_CUSTOM_TYPE,
+          content: feedback,
+          display: false,
+          details: {
+            attempt: consecutiveRetries,
+            maxRetries: maxConsecutiveRetries,
+            runAttempt: runRetries,
+            hadToolCalls: retry.hadToolCalls,
+          },
         },
       ],
+      continue: true,
     };
   });
 
