@@ -236,8 +236,8 @@ var (
 	kitKeyIDPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	kitVersionPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 	kitSemverPattern       = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$`)
-	kitPEP440DevPattern    = regexp.MustCompile(`^(\d+\.\d+\.\d+)\.dev(\d+)$`)
-	kitPEP440PrePattern    = regexp.MustCompile(`^(\d+\.\d+\.\d+)(a|b|rc)(\d+)$`)
+	kitPEP440DevPattern    = regexp.MustCompile(`^(\d+\.\d+\.\d+)\.dev(\d+(?:\.\d+)*)$`)
+	kitPEP440PrePattern    = regexp.MustCompile(`^(\d+\.\d+\.\d+)(a|b|rc)(\d+(?:\.\d+)*)$`)
 	kitMajorMinorPattern   = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
 	kitHex40Pattern        = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	kitHex64Pattern        = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -1020,9 +1020,13 @@ func CompareSemver(a, b string) (int, error) {
 	if len(pb.pre) == 0 {
 		return -1, nil
 	}
-	limit := min(len(pa.pre), len(pb.pre))
+	return compareSemverPrerelease(pa.pre, pb.pre), nil
+}
+
+func compareSemverPrerelease(preA, preB []string) int {
+	limit := min(len(preA), len(preB))
 	for i := range limit {
-		x, y := pa.pre[i], pb.pre[i]
+		x, y := preA[i], preB[i]
 		if x == y {
 			continue
 		}
@@ -1030,31 +1034,31 @@ func CompareSemver(a, b string) (int, error) {
 		ny, errY := parseUnsignedDigits(y)
 		if errX == nil && errY == nil {
 			if nx < ny {
-				return -1, nil
+				return -1
 			}
 			if nx > ny {
-				return 1, nil
+				return 1
 			}
 			continue
 		}
 		if errX == nil {
-			return -1, nil
+			return -1
 		}
 		if errY == nil {
-			return 1, nil
+			return 1
 		}
 		if x < y {
-			return -1, nil
+			return -1
 		}
-		return 1, nil
+		return 1
 	}
-	if len(pa.pre) < len(pb.pre) {
-		return -1, nil
+	if len(preA) < len(preB) {
+		return -1
 	}
-	if len(pa.pre) > len(pb.pre) {
-		return 1, nil
+	if len(preA) > len(preB) {
+		return 1
 	}
-	return 0, nil
+	return 0
 }
 
 func parseUnsignedDigits(s string) (uint64, error) {
@@ -1108,11 +1112,14 @@ func CompareKitVersion(a, b string) (int, error) {
 	}
 	rankA, okRankA := pep440PrereleaseTagRank(pa.pre[0])
 	rankB, okRankB := pep440PrereleaseTagRank(pb.pre[0])
-	if okRankA && okRankB && rankA != rankB {
-		if rankA < rankB {
-			return -1, nil
+	if okRankA && okRankB {
+		if rankA != rankB {
+			if rankA < rankB {
+				return -1, nil
+			}
+			return 1, nil
 		}
-		return 1, nil
+		return compareSemverPrerelease(pa.pre[1:], pb.pre[1:]), nil
 	}
 	return CompareSemver(na, nb)
 }

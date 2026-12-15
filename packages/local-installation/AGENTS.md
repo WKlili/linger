@@ -764,12 +764,16 @@ a caller supplies the running `daemonVersion` and otherwise deferring it to the
 Go Daemon, which owns the authoritative `transport.ReleaseVersion`, activating
 verified kits newer than bundled, retiring overtaken or incompatible records
 when `retireStale` is enabled while preserving `active.json` on missing,
-invalid, or unknown host versions, and enforcing channel gating). `ensureLocalmodelsTool`,
+invalid, or unknown host versions, syncing an existing
+`<home>/tools/localmodels/bundled.json` when a verified bundled kit is on disk,
+and enforcing channel gating). `ensureLocalmodelsTool`,
 `installedPinnedTool`, `localmodelsComputerTool`, and `managed-runtimes.ts`
 reconcile through `resolveEffectiveToolSource`. Passing
-`installIfMissing: false` to `localmodelsComputerTool` returns an
-already-installed verified kit via `installedPinnedTool` without downloading
-(treating an unverified kit as absent); installer `instanceRuntime` uses that
+`installIfMissing: false` to `localmodelsComputerTool` forwards `retireStale: true`
+to `installedPinnedTool` so overtaken `active.json` records (including
+`new_bundled == active`) retire without triggering downloads, returning an
+already-installed verified kit (or `undefined` when absent or unverified);
+installer `instanceRuntime` uses that
 non-blocking probe first and only downloads synchronously when the active mode
 is `local` (or legacy `setupChoice === "local-models"` with no `model-source.json`),
 leaving BYOK and subscription Desktop installs to warm-stage the kit in the

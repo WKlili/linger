@@ -886,8 +886,9 @@ func shouldRetireActiveOnCompatError(err error, opts VerifyKitManifestOptions) b
 // no separate BundledVersion was provided).
 func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveKitOptions) EffectiveKitResolution {
 	cleanRoot := filepath.Clean(strings.TrimSpace(toolsRoot))
+	explicitBundledVersion := strings.TrimSpace(opts.BundledVersion)
 	effectiveBundled := cloneTool(bundled)
-	if cleanRoot != "" && cleanRoot != "." {
+	if cleanRoot != "" && cleanRoot != "." && explicitBundledVersion == "" {
 		effectiveBundled = resolveBundledBaseline(cleanRoot, bundled)
 	}
 	active, err := ReadVerifiedActiveKit(toolsRoot, opts.VerifyKitManifestOptions)
@@ -923,7 +924,7 @@ func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveK
 		}
 	}
 
-	bundledVersion := strings.TrimSpace(opts.BundledVersion)
+	bundledVersion := explicitBundledVersion
 	if bundledVersion == "" && effectiveBundled != nil {
 		if _, configuredKitDir, ok := KitDirFromTool(effectiveBundled); ok && samePathOrResolvedParent(configuredKitDir, active.KitDir) {
 			activeTool := buildActiveTool(active, effectiveBundled)

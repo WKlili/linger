@@ -2640,6 +2640,7 @@ export async function installedPinnedTool(
     lingerVersion?: string;
     daemonVersion?: string;
     allowMissingLingerVersion?: boolean;
+    retireStale?: boolean;
     platform?: NodeJS.Platform;
     arch?: string;
     publicKeys?: Readonly<Record<string, KeyObject | string>>;
@@ -2651,7 +2652,7 @@ export async function installedPinnedTool(
     home,
     pinnedSource ?? pinnedToolSource(),
     {
-      retireStale: false,
+      retireStale: options.retireStale ?? false,
       ...(options.lingerVersion !== undefined
         ? { lingerVersion: options.lingerVersion }
         : {}),

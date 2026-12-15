@@ -61,6 +61,8 @@ import {
 } from "@linger/local-installation/native-process";
 import {
   isValidSemver,
+  localmodelsToolsRoot,
+  refreshBundledKitRecordIfPresent,
   resolveEffectiveToolSource,
 } from "@linger/local-installation/localmodels-active";
 import {
@@ -6552,6 +6554,12 @@ export class LocalServerModule implements Module {
       },
     );
     if (signal.aborted) return;
+    if (effective.origin === "bundled") {
+      await refreshBundledKitRecordIfPresent(
+        localmodelsToolsRoot(home),
+        source,
+      );
+    }
     const stateDirectory = localmodelsStateDirectory(home);
     const baseDirectory = localmodelsBaseDirectory(home);
     await privateDirectory(stateDirectory);

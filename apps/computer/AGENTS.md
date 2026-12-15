@@ -135,9 +135,13 @@
     v4 is absent or ineligible for non-kill-switch reasons such as partial
     rollout exclusion or a higher version floor — never bypassing an explicit
     `rollout.percent == 0` kill-switch or a locally rejected version in
-    `rejected.json` — and going straight to region-ordered npm dist-tag
-    fallback on transport/5xx errors; optional `LINGER_LOCALMODELS_KIT_FEED_URL`
-    overrides
+    `rejected.json` — and going straight to concurrent bounded npm dist-tag
+    fallback across configured registries on transport/5xx errors (selecting the
+    highest valid version with regional mirror tie-breaking, preserving `stable`
+    isolation for active stable kits, ignoring lagging prerelease npm `latest`
+    mirrors without raising `channel_mismatch`, and keeping `LastAppliedAt`
+    aligned with `active.json` across restarts and rollbacks; optional
+    `LINGER_LOCALMODELS_KIT_FEED_URL` overrides
     the default feed URL), never auto-downloading or auto-applying without an
     explicit trigger. On apply, it reuses any already-verified shared Python
     runtime for `npm-package-v2` kits (downloading only the thin kit on cache
@@ -150,10 +154,11 @@
     model-row wipeouts, plus `speech status --json` / `tts status --json` when
     declared in `capabilities`), waits only for
     active CLI download/load/unload jobs (`ActiveJobCount`) without disturbing
-    active LLM inference leases, persists the verified bundled baseline in
-    `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`) before the
-    first bundled-to-active swap so restarts, rollbacks, incompatible/corrupt
-    `active.json` retirements, and kit GC never lose the baseline, atomically
+    active LLM inference leases, persists and refreshes the verified bundled
+    baseline in `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`)
+    across Shell upgrades (including when `active` remains newer than the new
+    bundled kit) so restarts, rollbacks, incompatible/corrupt `active.json`
+    retirements, and kit GC never lose the current baseline, atomically
     updates `active.json` and `computer.json`
     (`computerconfig.UpdateLocalModelsTool`), runs
     `kit migrate --base-dir <dir> --json` against the candidate kit before

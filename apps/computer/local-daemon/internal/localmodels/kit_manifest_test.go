@@ -253,4 +253,25 @@ func TestKitManifestEdgeCases(t *testing.T) {
 	if !errors.As(compatErr, &daemonErr) || daemonErr.Code != ErrCodeIncompatibleDaemonVersion {
 		t.Fatalf("expected incompatible_daemon_version for daemon=%s min=%s, got %v", computerPkg.Version, higherDaemon, compatErr)
 	}
+	if npmVer, ok := ToNpmSemver("0.1.0.dev71.1"); !ok || npmVer != "0.1.0-dev.71.1" {
+		t.Fatalf("ToNpmSemver(0.1.0.dev71.1) = (%q, %v), want (0.1.0-dev.71.1, true)", npmVer, ok)
+	}
+	if cmp, err := CompareKitVersion("0.1.0.dev71.1", "0.1.0.dev71"); err != nil || cmp != 1 {
+		t.Fatalf("CompareKitVersion(0.1.0.dev71.1, 0.1.0.dev71) = (%d, %v), want (1, nil)", cmp, err)
+	}
+	if cmp, err := CompareKitVersion("0.1.0.dev71.1", "0.1.0.dev72"); err != nil || cmp != -1 {
+		t.Fatalf("CompareKitVersion(0.1.0.dev71.1, 0.1.0.dev72) = (%d, %v), want (-1, nil)", cmp, err)
+	}
+	if cmp, err := CompareKitVersion("0.1.0a1", "0.1.0-alpha.1"); err != nil || cmp != 0 {
+		t.Fatalf("CompareKitVersion(0.1.0a1, 0.1.0-alpha.1) = (%d, %v), want (0, nil)", cmp, err)
+	}
+	if pep440 := npmSemverToPEP440("0.1.0-dev.71.1"); pep440 != "0.1.0.dev71.1" {
+		t.Fatalf("npmSemverToPEP440(0.1.0-dev.71.1) = %q, want 0.1.0.dev71.1", pep440)
+	}
+	if pep440 := npmSemverToPEP440("0.1.0-alpha.1"); pep440 != "0.1.0a1" {
+		t.Fatalf("npmSemverToPEP440(0.1.0-alpha.1) = %q, want 0.1.0a1", pep440)
+	}
+	if pep440 := npmSemverToPEP440("0.1.0-beta.2"); pep440 != "0.1.0b2" {
+		t.Fatalf("npmSemverToPEP440(0.1.0-beta.2) = %q, want 0.1.0b2", pep440)
+	}
 }

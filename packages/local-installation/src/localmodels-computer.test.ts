@@ -104,7 +104,7 @@ it("skips downloading when installIfMissing is false", async () => {
   expect(
     await localmodelsComputerTool(where, source, { installIfMissing: false }),
   ).toBeUndefined();
-  expect(installed).toHaveBeenCalledWith(where, source, {});
+  expect(installed).toHaveBeenCalledWith(where, source, { retireStale: true });
   expect(ensure).not.toHaveBeenCalled();
 
   installed.mockResolvedValueOnce({
@@ -124,6 +124,7 @@ it("skips downloading when installIfMissing is false", async () => {
   });
   expect(installed).toHaveBeenLastCalledWith(where, source, {
     lingerVersion: "0.2.0",
+    retireStale: true,
   });
   expect(ensure).not.toHaveBeenCalled();
 

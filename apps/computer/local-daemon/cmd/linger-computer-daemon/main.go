@@ -1233,11 +1233,20 @@ func reconcileStartupLocalModelsConfig(
 			}
 		}
 	}
-	if res.Origin == localmodels.KitOriginBundled && res.Err == nil {
-		if toolsRoot := localmodels.KitToolsRoot(res.Tool); toolsRoot != "" {
-			if existingBundled, existingDir, readErr := localmodels.ReadVerifiedBundledKit(toolsRoot, res.Tool); readErr == nil && existingBundled != nil {
-				if _, curDir, ok := localmodels.KitDirFromTool(res.Tool); ok && !sameCleanPath(curDir, existingDir) {
-					if err := localmodels.WriteBundledKitRecord(toolsRoot, res.Tool); err != nil {
+	bundledCandidate := res.BundledTool
+	if bundledCandidate == nil && res.Origin == localmodels.KitOriginBundled {
+		bundledCandidate = res.Tool
+	}
+	if bundledCandidate != nil && (res.Err == nil || res.RetiredStale) {
+		if toolsRoot, curBundledDir, ok := localmodels.KitDirFromTool(bundledCandidate); ok && toolsRoot != "" {
+			if res.Origin == localmodels.KitOriginActive && res.Active != nil && sameCleanPath(curBundledDir, res.Active.KitDir) {
+				return
+			}
+			bundledPath := localmodels.BundledKitFilePath(toolsRoot)
+			if _, statErr := os.Lstat(bundledPath); statErr == nil {
+				existingBundled, existingDir, readErr := localmodels.ReadVerifiedBundledKit(toolsRoot, bundledCandidate)
+				if readErr != nil || existingBundled == nil || !sameCleanPath(curBundledDir, existingDir) {
+					if err := localmodels.WriteBundledKitRecord(toolsRoot, bundledCandidate); err != nil {
 						slog.Warn("localmodels.bundled_baseline_refresh_failed", "error", err)
 					}
 				}

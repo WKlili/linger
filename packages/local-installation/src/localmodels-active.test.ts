@@ -25,6 +25,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { tarCommand } from "./archive.js";
 import {
   ACTIVE_KIT_RECORD_SCHEMA,
+  BUNDLED_KIT_RECORD_SCHEMA,
   DEFAULT_KIT_PUBLIC_KEY_ID,
   DEFAULT_KIT_PUBLIC_KEY_SPKI_BASE64,
   KitManifestError,
@@ -33,6 +34,7 @@ import {
   MINIMUM_RUNTIME_BASELINES,
   activeKitFilePath,
   allowedChannelsForBaseline,
+  bundledKitFilePath,
   compareKitVersion,
   currentKitTarget,
   isChannelAllowedForBaseline,
@@ -42,6 +44,7 @@ import {
   parseEd25519SpkiBase64,
   productionKitPublicKeys,
   readVerifiedActiveKit,
+  refreshBundledKitRecordIfPresent,
   resolveEffectiveToolSource,
   rolloutBucketFor,
   verifyAndValidateLocalmodelsManifest,
@@ -1221,6 +1224,40 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
       runtimeManifestSha,
     );
 
+    // Refreshing an existing bundled.json must also verify npm-package-v2 kits
+    // against their shared Python runtime.
+    await writeFile(
+      bundledKitFilePath(toolsRoot),
+      `${JSON.stringify(
+        {
+          schema: BUNDLED_KIT_RECORD_SCHEMA,
+          kitDir: path.join(toolsRoot, "0".repeat(64)),
+          python: path.join(
+            toolsRoot,
+            "0".repeat(64),
+            "python",
+            "bin",
+            "python3",
+          ),
+          moduleDirectory: path.join(toolsRoot, "0".repeat(64), "modules"),
+          version: "0.1.0.dev116",
+          updatedAt: "2026-12-06T00:00:00Z",
+        },
+        null,
+        2,
+      )}\n`,
+      { mode: 0o600 },
+    );
+    expect(
+      await refreshBundledKitRecordIfPresent(toolsRoot, verified?.toolSource),
+    ).toBe(true);
+    const refreshedV2Bundled = JSON.parse(
+      await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+    ) as { kitDir: string; python: string; version?: string };
+    expect(refreshedV2Bundled.kitDir).toBe(kitDir);
+    expect(refreshedV2Bundled.python).toBe(pythonPath);
+    expect(refreshedV2Bundled.version).toBe("0.2.0");
+
     // Tampering runtime.json must fail closed.
     await writeFile(path.join(runtimeDir, "runtime.json"), '{"tampered":true}');
     await expect(
@@ -1376,5 +1413,154 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
       expect(error).toBeInstanceOf(KitManifestError);
       expect((error as KitManifestError).code).toBe("invalid_kit");
     }
+  });
+
+  it("compares 4-segment hotfix and alpha/beta kit versions consistently with Go", () => {
+    expect(compareKitVersion("0.1.0.dev71.1", "0.1.0.dev71")).toBe(1);
+    expect(compareKitVersion("0.1.0.dev71.1", "0.1.0-dev.71.1")).toBe(0);
+    expect(compareKitVersion("0.1.0.dev71.1", "0.1.0.dev72")).toBe(-1);
+    expect(compareKitVersion("0.1.0a1", "0.1.0-alpha.1")).toBe(0);
+    expect(compareKitVersion("0.1.0a1", "0.1.0-beta.1")).toBe(-1);
+    expect(compareKitVersion("0.1.0b2.1", "0.1.0-beta.2")).toBe(1);
+    expect(compareKitVersion("0.1.0b2.1", "0.1.0rc1")).toBe(-1);
+  });
+
+  it("retires active.json on equal bundled version via installIfMissing=false and syncs bundled.json when active stays newer", async () => {
+    const home = await makeTempHome();
+    const toolsRoot = localmodelsToolsRoot(home);
+    const signer = deriveTestSigner("test-ts-bundled-sync", "77".repeat(32));
+
+    const oldBundled = await createInstalledKitDir(
+      toolsRoot,
+      "1".repeat(64),
+      "0.1.0.dev113",
+      "1".repeat(40),
+    );
+    const midBundled = await createInstalledKitDir(
+      toolsRoot,
+      "2".repeat(64),
+      "0.1.0.dev115",
+      "2".repeat(40),
+    );
+    const activeKit = await createInstalledKitDir(
+      toolsRoot,
+      "3".repeat(64),
+      "0.1.0.dev120",
+      "3".repeat(40),
+    );
+
+    // Seed bundled.json pointing at oldBundled (dev113) and active.json at dev120.
+    await writeFile(
+      bundledKitFilePath(toolsRoot),
+      `${JSON.stringify(
+        {
+          schema: BUNDLED_KIT_RECORD_SCHEMA,
+          kitDir: oldBundled.kitDir,
+          python: oldBundled.python,
+          moduleDirectory: oldBundled.moduleDir,
+          version: "0.1.0.dev113",
+          updatedAt: "2026-12-06T00:00:00Z",
+        },
+        null,
+        2,
+      )}\n`,
+      { mode: 0o600 },
+    );
+    const signedActive = buildSignedManifestRaw(signer, {
+      channel: "next",
+      version: "0.1.0.dev120",
+      npmVersion: "0.1.0-dev.120",
+      sha256: "3".repeat(64),
+      sourceCommit: "3".repeat(40),
+      manifestSha256: activeKit.manifestSha256,
+    });
+    await writeActiveKitRecord(toolsRoot, {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestRaw: signedActive.manifestRaw,
+      signature: signedActive.signature,
+      target: currentKitTarget(),
+      kitDir: activeKit.kitDir,
+      updatedAt: "2026-12-06T01:02:03Z",
+    });
+
+    // Quadrant 3: Shell upgraded bundled dev113 -> dev115 while active dev120 stays newer.
+    // localmodelsComputerTool(installIfMissing: false) keeps active dev120 AND refreshes bundled.json to dev115.
+    const activeResult = await localmodelsComputerTool(
+      home,
+      midBundled.toolSource,
+      {
+        installIfMissing: false,
+        lingerVersion: "0.2.5",
+        publicKeys: signer.publicKeys,
+      },
+    );
+    expect(activeResult?.python).toBe(activeKit.python);
+    const syncedBundled = JSON.parse(
+      await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+    ) as { kitDir: string; version?: string };
+    expect(syncedBundled.kitDir).toBe(midBundled.kitDir);
+    expect(syncedBundled.version).toBe("0.1.0.dev115");
+
+    // Quadrant 2 (equal version): Shell upgraded to bundled dev120 == active dev120.
+    // localmodelsComputerTool(installIfMissing: false) retires active.json cleanly without downloading.
+    const equalResult = await localmodelsComputerTool(
+      home,
+      activeKit.toolSource,
+      {
+        installIfMissing: false,
+        lingerVersion: "0.2.5",
+        publicKeys: signer.publicKeys,
+      },
+    );
+    expect(equalResult?.python).toBe(activeKit.python);
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
+    const equalBundled = JSON.parse(
+      await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+    ) as { kitDir: string; version?: string };
+    expect(equalBundled.kitDir).toBe(activeKit.kitDir);
+
+    // Explicit target override in resolveEffectiveToolSource is honored by bundled.json refresh.
+    const altTarget =
+      currentKitTarget() === "darwin-arm64" ? "linux-x64" : "darwin-arm64";
+    const [altPlat, altArch] = altTarget.split("-") as [string, string];
+    const altSha = "8".repeat(64);
+    const altKitDir = path.join(toolsRoot, altSha);
+    await mkdir(path.join(altKitDir, "python", "bin"), { recursive: true });
+    await mkdir(path.join(altKitDir, "modules"), { recursive: true });
+    await writeFile(
+      path.join(altKitDir, "python", "bin", "python3"),
+      "#!/bin/sh\n",
+    );
+    const altToolJson = JSON.stringify({
+      schemaVersion: 1,
+      platform: altPlat,
+      arch: altArch,
+      sourceCommit: "8".repeat(40),
+      python: "python/bin/python3",
+      moduleDir: "modules",
+      assets: { "python/bin/python3": "a".repeat(64) },
+    });
+    await writeFile(path.join(altKitDir, "tool.json"), altToolJson, {
+      mode: 0o600,
+    });
+    const altSource: LocalmodelsToolSource = {
+      url: `https://downloads.example.com/kits/0.1.0.dev121/${altTarget}.tgz`,
+      sha256: altSha,
+      bytes: 102400,
+      version: "0.1.0.dev121",
+      sourceCommit: "8".repeat(40),
+      manifestSha256: sha256Hex(altToolJson),
+    };
+    const altRes = await resolveEffectiveToolSource(home, altSource, {
+      target: altTarget,
+      lingerVersion: "0.2.5",
+      retireStale: true,
+    });
+    expect(altRes.origin).toBe("bundled");
+    const altBundled = JSON.parse(
+      await readFile(bundledKitFilePath(toolsRoot), "utf8"),
+    ) as { kitDir: string; version?: string };
+    expect(altBundled.kitDir).toBe(altKitDir);
+    expect(altBundled.version).toBe("0.1.0.dev121");
   });
 });
