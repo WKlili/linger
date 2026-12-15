@@ -722,22 +722,20 @@ export function plannerSnapshot(view: LocalModelsView): PlannerSnapshot {
   return { snapshot_id: view.snapshot_id, observed_at: view.observed_at };
 }
 
-/** Download progress can advance observed_at without running the planner. */
+/** Progress ticks can be more precise than the next planner timestamp. */
 export function hasNewerPlannerSnapshot(
   view: LocalModelsView,
   previous: PlannerSnapshot,
 ): boolean {
-  const before = previous.observed_at
-    ? Date.parse(previous.observed_at)
-    : undefined;
-  const current = view.observed_at ? Date.parse(view.observed_at) : undefined;
-  if (before !== undefined && current !== undefined && current < before)
-    return false;
   if (previous.snapshot_id || view.snapshot_id) {
     return Boolean(
       view.snapshot_id && view.snapshot_id !== previous.snapshot_id,
     );
   }
+  const before = previous.observed_at
+    ? Date.parse(previous.observed_at)
+    : undefined;
+  const current = view.observed_at ? Date.parse(view.observed_at) : undefined;
   return current !== undefined && (before === undefined || current > before);
 }
 

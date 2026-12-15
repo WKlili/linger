@@ -465,6 +465,9 @@ export function FreeUpMemoryDialog({
     t,
   );
 
+  if (ready && pendingForceConfirm === "invalidated") {
+    setPendingForceConfirm(undefined);
+  }
   if (pinned) {
     // A later snapshot can veto this confirmation, never replace its targets.
     if (
@@ -536,13 +539,15 @@ export function FreeUpMemoryDialog({
                   onRefresh();
                   return;
                 }
-                if (view.snapshot_id && selected.length)
+                if (view.snapshot_id && selected.length) {
+                  setPendingForceConfirm(undefined);
                   close.mutate({
                     mode: "graceful",
                     apps: selected,
                     snapshotId: view.snapshot_id,
                     snapshotExpiresAt: expiresAt,
                   });
+                }
               }}
               size="compact"
               tone={have + selectedBytes >= need ? "primary" : "secondary"}

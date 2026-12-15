@@ -2130,6 +2130,7 @@ function Library({
             dialogEntry &&
             confirmable(dialogEntry, "load") &&
             !switching &&
+            dialogEntry.model.fits_now !== false &&
             dialogEntry.model.availability.reason?.code !==
               "MEMORY_INSUFFICIENT" &&
             loadCheck(view, dialogEntry.model) === null
