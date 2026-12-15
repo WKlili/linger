@@ -32,8 +32,10 @@ import {
 import {
   collectExternalMemoryApps,
   formatGigabytes,
+  hasNewerPlannerSnapshot,
   joinList,
-  poolFreeBytes,
+  memoryTargetFreeBytes,
+  plannerSnapshot,
   poolOf,
   type ExternalMemoryApp,
   type MemoryTarget,
@@ -49,12 +51,14 @@ interface AppOutcome {
   app: ExternalMemoryApp;
   status: LocalModelsCloseAppResult["status"];
   gracefulSnapshotId: string;
+  snapshotExpiresAt: number;
 }
 
 interface CloseBatch {
-  apps: ExternalMemoryApp[];
-  mode: LocalModelsCloseAppsRequest["mode"];
-  snapshotId: string;
+  readonly apps: readonly ExternalMemoryApp[];
+  readonly mode: LocalModelsCloseAppsRequest["mode"];
+  readonly snapshotId: string;
+  readonly snapshotExpiresAt: number;
 }
 
 function MemoryProgress({
@@ -200,30 +204,40 @@ function AppRow({
   );
 }
 
-function useSnapshotExpired(expiresAt: string | undefined) {
+// Wake up at each outstanding deadline, including those from earlier batches.
+function useSnapshotTime(expiresAt: number, outcomes: AppOutcome[]) {
   const [now, setNow] = useState(Date.now);
-  const deadline = expiresAt ? Date.parse(expiresAt) : undefined;
+  let deadline = expiresAt > now ? expiresAt : Infinity;
+  for (const item of outcomes) {
+    if (item.status === "still_running" && item.snapshotExpiresAt > now) {
+      deadline = Math.min(deadline, item.snapshotExpiresAt);
+    }
+  }
   useEffect(() => {
-    if (deadline === undefined || !Number.isFinite(deadline)) return;
+    if (!Number.isFinite(deadline)) return;
     const timer = window.setTimeout(
       () => setNow(Date.now()),
       Math.max(0, deadline - Date.now()),
     );
     return () => window.clearTimeout(timer);
   }, [deadline]);
-  return deadline !== undefined && now >= deadline;
+  return now;
 }
 
-function forceCloseBatch(
-  view: LocalModelsView,
-  outcomes: AppOutcome[],
-): CloseBatch | undefined {
+function protectedAppIds(view: LocalModelsView) {
   const protectedApps = new Set<string>();
   for (const pool of view.pools) {
     for (const holder of pool.external_holders ?? []) {
       if (holder.app_id && !holder.can_close) protectedApps.add(holder.app_id);
     }
   }
+  return protectedApps;
+}
+
+function forceCloseBatch(
+  outcomes: AppOutcome[],
+  protectedApps: ReadonlySet<string>,
+): CloseBatch | undefined {
   const survivors = outcomes.filter(
     ({ app, status }) =>
       status === "still_running" && !protectedApps.has(app.key),
@@ -237,7 +251,12 @@ function forceCloseBatch(
     .filter((item) => item.gracefulSnapshotId === snapshotId)
     .slice(0, 32)
     .map((item) => item.app);
-  return { apps, mode: "force", snapshotId };
+  return {
+    apps,
+    mode: "force",
+    snapshotId,
+    snapshotExpiresAt: first.snapshotExpiresAt,
+  };
 }
 
 function ForceCloseConfirmation({
@@ -284,6 +303,102 @@ function ForceCloseConfirmation({
   );
 }
 
+function useCloseApps(
+  tenantId: string,
+  view: LocalModelsView,
+  onRefresh: () => void,
+) {
+  const { client } = useTeamHubRuntime();
+  const queryClient = useQueryClient();
+  const computerId = view.computer.computer_id;
+  const mutationKey = localModelsCloseAppsMutationKey(tenantId, computerId);
+  const pending = useIsMutating({ mutationKey }) > 0;
+  const [selection, setSelection] = useState(() => new Set<string>());
+  function toggle(id: string) {
+    setSelection((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  const [outcomes, setOutcomes] = useState<AppOutcome[]>([]);
+  const close = useMutation({
+    mutationKey,
+    retry: false,
+    mutationFn: async (batch: CloseBatch) => {
+      const previous = plannerSnapshot(view);
+      const result = await closeLocalComputerApps(
+        client,
+        tenantId,
+        computerId,
+        {
+          mode: batch.mode,
+          snapshot_id: batch.snapshotId,
+          app_ids: batch.apps.map((app) => app.key),
+        },
+      );
+      return { result, previous };
+    },
+    onSuccess: ({ result }, batch) => {
+      // Retain the selected rows across refreshes, even after the Computer
+      // removes a closed app or a survivor falls below the display threshold.
+      const updates = new Map(
+        result.results.map((item) => [item.app_id, item.status]),
+      );
+      setOutcomes((previous) => [
+        ...previous.filter((item) => !updates.has(item.app.key)),
+        ...batch.apps.flatMap((app) => {
+          const status = updates.get(app.key);
+          return status
+            ? [
+                {
+                  app,
+                  status,
+                  gracefulSnapshotId: batch.snapshotId,
+                  snapshotExpiresAt: batch.snapshotExpiresAt,
+                },
+              ]
+            : [];
+        }),
+      ]);
+      setSelection(new Set());
+    },
+    onError: (error, batch) => {
+      if (
+        error instanceof TeamHubError &&
+        error.code === "CLOSE_APPS_SNAPSHOT_STALE"
+      ) {
+        if (batch.mode === "graceful") setSelection(new Set());
+        setOutcomes((previous) =>
+          previous.filter(
+            (item) => item.gracefulSnapshotId !== batch.snapshotId,
+          ),
+        );
+        onRefresh();
+      }
+    },
+    onSettled: (_data, error) => {
+      if (
+        error instanceof TeamHubError &&
+        error.code === "LOCAL_COMPUTER_OFFLINE"
+      ) {
+        return invalidateOfflineComputer(queryClient, tenantId, computerId);
+      }
+      return queryClient.invalidateQueries({
+        queryKey: localModelsQueryKey(tenantId, computerId),
+      });
+    },
+  });
+
+  const errorCode =
+    close.error instanceof TeamHubError ? close.error.code : undefined;
+  const stale =
+    errorCode === "CLOSE_APPS_SNAPSHOT_STALE" &&
+    view.snapshot_id === close.variables?.snapshotId;
+  return { close, errorCode, outcomes, pending, selection, stale, toggle };
+}
+
 export function FreeUpMemoryDialog({
   onClose,
   onRefresh,
@@ -302,87 +417,20 @@ export function FreeUpMemoryDialog({
   view: LocalModelsView;
 }) {
   const t = useT();
-  const { client } = useTeamHubRuntime();
-  const queryClient = useQueryClient();
-  const computerId = view.computer.computer_id;
-  const mutationKey = localModelsCloseAppsMutationKey(tenantId, computerId);
-  const pending = useIsMutating({ mutationKey }) > 0;
-  const [selection, setSelection] = useState(() => new Set<string>());
-  function toggle(id: string) {
-    setSelection((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-  const [outcomes, setOutcomes] = useState<AppOutcome[]>([]);
-  const [confirmForce, setConfirmForce] = useState(false);
-  const close = useMutation({
-    mutationKey,
-    retry: false,
-    mutationFn: async (batch: CloseBatch) => {
-      const observedAt = view.observed_at;
-      const snapshotId = view.snapshot_id;
-      const result = await closeLocalComputerApps(
-        client,
-        tenantId,
-        computerId,
-        {
-          mode: batch.mode,
-          snapshot_id: batch.snapshotId,
-          app_ids: batch.apps.map((app) => app.key),
-        },
-      );
-      return { result, observedAt, snapshotId };
-    },
-    onSuccess: ({ result }, batch) => {
-      // Retain the selected rows across refreshes, even after the Computer
-      // removes a closed app or a survivor falls below the display threshold.
-      const updates = new Map(
-        result.results.map((item) => [item.app_id, item.status]),
-      );
-      setOutcomes((previous) => [
-        ...previous.filter((item) => !updates.has(item.app.key)),
-        ...batch.apps.flatMap((app) => {
-          const status = updates.get(app.key);
-          return status
-            ? [{ app, status, gracefulSnapshotId: batch.snapshotId }]
-            : [];
-        }),
-      ]);
-      setSelection(new Set());
-    },
-    onError: (error) => {
-      if (
-        error instanceof TeamHubError &&
-        error.code === "CLOSE_APPS_SNAPSHOT_STALE"
-      ) {
-        setSelection(new Set());
-        setOutcomes([]);
-        onRefresh();
-      }
-    },
-    onSettled: (_data, error) => {
-      setConfirmForce(false);
-      if (
-        error instanceof TeamHubError &&
-        error.code === "LOCAL_COMPUTER_OFFLINE"
-      ) {
-        return invalidateOfflineComputer(queryClient, tenantId, computerId);
-      }
-      return queryClient.invalidateQueries({
-        queryKey: localModelsQueryKey(tenantId, computerId),
-      });
-    },
-  });
-
-  const errorCode =
-    close.error instanceof TeamHubError ? close.error.code : undefined;
-  const stale =
-    errorCode === "CLOSE_APPS_SNAPSHOT_STALE" &&
-    view.snapshot_id === close.variables?.snapshotId;
-  const completed = new Set(outcomes.map((item) => item.app.key));
+  const { close, errorCode, outcomes, pending, selection, stale, toggle } =
+    useCloseApps(tenantId, view, onRefresh);
+  const [pendingForceConfirm, setPendingForceConfirm] = useState<
+    CloseBatch | "invalidated"
+  >();
+  const expiresAt = view.snapshot_expires_at
+    ? Date.parse(view.snapshot_expires_at)
+    : Infinity;
+  const now = useSnapshotTime(expiresAt, outcomes);
+  const expired = now >= expiresAt;
+  const activeOutcomes = outcomes.filter(
+    (item) => item.status !== "still_running" || item.snapshotExpiresAt > now,
+  );
+  const completed = new Set(activeOutcomes.map((item) => item.app.key));
   const apps = collectExternalMemoryApps(view, target?.poolId).filter(
     (app) => !completed.has(app.key),
   );
@@ -397,38 +445,53 @@ export function FreeUpMemoryDialog({
     : selected.reduce((sum, app) => sum + app.bytes, 0);
   // Only a fresh planner snapshot accounts for reserved OS headroom.
   const awaitingPlanner =
-    target &&
-    close.data &&
-    (close.data.observedAt
-      ? !view.observed_at ||
-        Date.parse(view.observed_at) <= Date.parse(close.data.observedAt)
-      : view.snapshot_id === close.data.snapshotId);
+    target && close.data && !hasNewerPlannerSnapshot(view, close.data.previous);
   const pool = poolOf(view, target?.poolId);
-  const have = pool ? poolFreeBytes(pool) : (target?.haveBytes ?? 0);
+  const have = target ? memoryTargetFreeBytes(view, target) : 0;
   const need = target?.needBytes ?? 0;
   const ready = Boolean(
     pool && !awaitingPlanner && need > 0 && have >= need && onStart,
   );
-  const expired = useSnapshotExpired(view.snapshot_expires_at);
-  const forceBatch = forceCloseBatch(view, outcomes);
+  const protectedApps = protectedAppIds(view);
+  const pinned =
+    pendingForceConfirm === "invalidated" ? undefined : pendingForceConfirm;
+  const forceBatch = unsupported
+    ? undefined
+    : (pinned ?? forceCloseBatch(activeOutcomes, protectedApps));
   const forceApps = forceBatch?.apps ?? [];
   const count = forceApps.length;
-  const canForce = !unsupported && count > 0;
   const names = joinList(
     forceApps.map((app) => app.name),
     t,
   );
 
-  if (confirmForce && canForce && forceBatch) {
-    return (
-      <ForceCloseConfirmation
-        count={count}
-        names={names}
-        onCancel={() => setConfirmForce(false)}
-        onConfirm={() => close.mutate(forceBatch)}
-        pending={pending}
-      />
-    );
+  if (pinned) {
+    // A later snapshot can veto this confirmation, never replace its targets.
+    if (
+      !pending &&
+      (now >= pinned.snapshotExpiresAt ||
+        pinned.apps.some((app) => protectedApps.has(app.key)))
+    ) {
+      setPendingForceConfirm("invalidated");
+    } else {
+      return (
+        <ForceCloseConfirmation
+          count={count}
+          names={names}
+          onCancel={() => setPendingForceConfirm(undefined)}
+          onConfirm={() => {
+            if (Date.now() >= pinned.snapshotExpiresAt) {
+              setPendingForceConfirm("invalidated");
+              return;
+            }
+            close.mutate(pinned, {
+              onSettled: () => setPendingForceConfirm(undefined),
+            });
+          }}
+          pending={pending}
+        />
+      );
+    }
   }
 
   return (
@@ -469,10 +532,7 @@ export function FreeUpMemoryDialog({
               }
               loading={close.isPending}
               onClick={() => {
-                if (
-                  view.snapshot_expires_at &&
-                  Date.parse(view.snapshot_expires_at) <= Date.now()
-                ) {
+                if (Date.now() >= expiresAt) {
                   onRefresh();
                   return;
                 }
@@ -481,6 +541,7 @@ export function FreeUpMemoryDialog({
                     mode: "graceful",
                     apps: selected,
                     snapshotId: view.snapshot_id,
+                    snapshotExpiresAt: expiresAt,
                   });
               }}
               size="compact"
@@ -506,14 +567,23 @@ export function FreeUpMemoryDialog({
             ))}
           </div>
         )}
-        {legacy && !canForce ? (
+        {legacy && !forceBatch ? (
           <p className="text-sm text-muted-foreground">
             {t(m.freeUpMemoryLegacyDescription, {
               computer: view.computer.display_name,
             })}
           </p>
         ) : null}
-        {expired && !legacy && !pending && !canForce && !ready && !stale ? (
+        {pendingForceConfirm === "invalidated" ? (
+          <FormFeedback tone="info">
+            {t(m.freeUpMemoryForceInvalidated)}
+          </FormFeedback>
+        ) : expired &&
+          !legacy &&
+          !pending &&
+          !forceBatch &&
+          !ready &&
+          !stale ? (
           <FormFeedback tone="info">{t(m.freeUpMemoryExpired)}</FormFeedback>
         ) : awaitingPlanner ? (
           <FormFeedback tone="info">{t(m.freeUpMemoryChecking)}</FormFeedback>
@@ -525,7 +595,7 @@ export function FreeUpMemoryDialog({
             {actionErrorCopy(errorCode, t)}
           </FormFeedback>
         ) : null}
-        {canForce ? (
+        {forceBatch ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--app-status-warning-surface)] px-3.5 py-3 text-xs text-app-warning">
             <span className="min-w-40 flex-1 wrap-anywhere">
               {t(m.freeUpMemoryStillRunningNotice, { names, count })}
@@ -534,7 +604,7 @@ export function FreeUpMemoryDialog({
               disabled={pending || rechecking}
               data-voice-risk="never"
               size="compact"
-              onClick={() => setConfirmForce(true)}
+              onClick={() => setPendingForceConfirm(forceBatch)}
             >
               {t(m.freeUpMemoryForceCloseEllipsis)}
             </Button>
@@ -552,7 +622,7 @@ export function FreeUpMemoryDialog({
             ) : null}
           </div>
           <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-muted/35">
-            {outcomes.map(({ app, status }) => (
+            {activeOutcomes.map(({ app, status }) => (
               <AppRow
                 key={app.key}
                 app={app}
@@ -570,7 +640,7 @@ export function FreeUpMemoryDialog({
                 onToggle={legacy || ready ? undefined : () => toggle(app.key)}
               />
             ))}
-            {!apps.length && !outcomes.length ? (
+            {!apps.length && !activeOutcomes.length ? (
               <p className="px-3.5 py-3 text-sm text-muted-foreground">
                 {t(m.freeUpMemoryEmpty)}
               </p>

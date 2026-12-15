@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { collectExternalMemoryApps, memoryTarget } from "./local-models-rules";
+import {
+  collectExternalMemoryApps,
+  memoryTarget,
+  memoryTargetFreeBytes,
+  plannerSnapshot,
+} from "./local-models-rules";
 import {
   gb,
   gpuPool,
@@ -78,6 +83,47 @@ describe("Free up memory", () => {
       "3",
       "2",
     ]);
+  });
+
+  it("keeps the refusal until a later planner reading, including on legacy Computers", () => {
+    const model = localModel({ id: "small", name: "Small" });
+    const view = labView({
+      pools: [gpuPool(0, 11)],
+      snapshot_id: "a".repeat(32),
+    });
+    const refusal = { pool: "gpu:0", needBytes: gb(10), freeBytes: gb(4) };
+    const target = memoryTarget(view, model, {
+      ...refusal,
+      snapshot: plannerSnapshot(view),
+    });
+    const later = "2026-11-13T10:00:05.000Z";
+    expect(target.haveBytes).toBe(gb(4));
+    expect(memoryTargetFreeBytes({ ...view, observed_at: later }, target)).toBe(
+      gb(4),
+    );
+    expect(
+      memoryTargetFreeBytes(
+        {
+          ...view,
+          snapshot_id: "b".repeat(32),
+          observed_at: "2026-11-13T09:59:59.000Z",
+        },
+        target,
+      ),
+    ).toBe(gb(4));
+    expect(
+      memoryTargetFreeBytes({ ...view, snapshot_id: "c".repeat(32) }, target),
+    ).toBe(gb(11));
+
+    const legacy = { ...view, snapshot_id: undefined };
+    const legacyTarget = memoryTarget(legacy, model, {
+      ...refusal,
+      snapshot: plannerSnapshot(legacy),
+    });
+    expect(legacyTarget.haveBytes).toBe(gb(4));
+    expect(
+      memoryTargetFreeBytes({ ...legacy, observed_at: later }, legacyTarget),
+    ).toBe(gb(11));
   });
 
   it("uses live capacity from the requested pool and falls back to the refusal when absent", () => {

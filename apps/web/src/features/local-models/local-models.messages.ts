@@ -705,6 +705,8 @@ export const localModelsMessages = defineMessages("localModels", {
   freeUpMemoryClosing: "Closing…",
   freeUpMemoryChecking: "Checking updated model capacity…",
   freeUpMemoryExpired: "App list expired. Recheck memory to update the list.",
+  freeUpMemoryForceInvalidated:
+    "The apps available to close changed. Review the app list before trying again.",
   freeUpMemoryStatusClosed: "Closed",
   freeUpMemoryStatusStillRunning: "Still running",
   freeUpMemoryStatusAccessDenied: "Access denied",

@@ -1754,6 +1754,7 @@
     "freeUpMemoryClosing": "正在关闭…",
     "freeUpMemoryChecking": "正在重新检查模型可用内存…",
     "freeUpMemoryExpired": "应用列表已过期。请重新检测内存以更新列表。",
+    "freeUpMemoryForceInvalidated": "可关闭的应用已发生变化。请检查应用列表后重试。",
     "freeUpMemoryStatusClosed": "已关闭",
     "freeUpMemoryStatusStillRunning": "仍在运行",
     "freeUpMemoryStatusAccessDenied": "权限不足",

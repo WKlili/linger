@@ -132,6 +132,7 @@ import {
   loadCheck,
   modelEntries,
   parseLocalModelRefusalDetails,
+  plannerSnapshot,
   poolFreeBytes,
   poolOf,
   requiredLoadBytes,
@@ -1153,14 +1154,15 @@ function Library({
         });
         return;
       }
+      const refusal =
+        error instanceof TeamHubError
+          ? parseLocalModelRefusalDetails(error.details)
+          : undefined;
       setFailure({
         code: error instanceof TeamHubError ? error.code : undefined,
         modelId: input.modelId,
         switchSource: input.switchSource,
-        refusal:
-          error instanceof TeamHubError
-            ? parseLocalModelRefusalDetails(error.details)
-            : undefined,
+        refusal: refusal && { ...refusal, snapshot: plannerSnapshot(view) },
       });
       setPendingSwitch((current) =>
         current?.modelId === input.modelId ? null : current,
@@ -2125,7 +2127,12 @@ function Library({
           onClose={() => setDialog(null)}
           onRefresh={onRefresh}
           onStart={
-            dialogEntry && confirmable(dialogEntry, "load") && !switching
+            dialogEntry &&
+            confirmable(dialogEntry, "load") &&
+            !switching &&
+            dialogEntry.model.availability.reason?.code !==
+              "MEMORY_INSUFFICIENT" &&
+            loadCheck(view, dialogEntry.model) === null
               ? () => startAfterMakingRoom([], [])
               : undefined
           }

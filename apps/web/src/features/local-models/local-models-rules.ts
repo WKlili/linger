@@ -716,7 +716,33 @@ export function hostBlocker(view: LocalModelsView): HostBlockerReason | null {
   return null;
 }
 
+type PlannerSnapshot = Pick<LocalModelsView, "snapshot_id" | "observed_at">;
+
+export function plannerSnapshot(view: LocalModelsView): PlannerSnapshot {
+  return { snapshot_id: view.snapshot_id, observed_at: view.observed_at };
+}
+
+/** Download progress can advance observed_at without running the planner. */
+export function hasNewerPlannerSnapshot(
+  view: LocalModelsView,
+  previous: PlannerSnapshot,
+): boolean {
+  const before = previous.observed_at
+    ? Date.parse(previous.observed_at)
+    : undefined;
+  const current = view.observed_at ? Date.parse(view.observed_at) : undefined;
+  if (before !== undefined && current !== undefined && current < before)
+    return false;
+  if (previous.snapshot_id || view.snapshot_id) {
+    return Boolean(
+      view.snapshot_id && view.snapshot_id !== previous.snapshot_id,
+    );
+  }
+  return current !== undefined && (before === undefined || current > before);
+}
+
 export interface LocalModelRefusalDetails {
+  snapshot?: PlannerSnapshot;
   canForce?: boolean;
   detail?: string;
   freeBytes?: number;
@@ -1018,6 +1044,7 @@ export function localSwitchTarget(view: LocalModelsView) {
 }
 
 export interface MemoryTarget {
+  refusalSnapshot?: PlannerSnapshot;
   modelId: string;
   modelName: string;
   needBytes: number;
@@ -1059,7 +1086,10 @@ export function memoryTarget(
     : (candidates.find((pool) => pool.id === model.pool) ??
       candidates.find((pool) => poolFreeBytes(pool) === have) ??
       candidates.sort((a, b) => poolFreeBytes(b) - poolFreeBytes(a))[0]);
-  return {
+  const refusalSnapshot =
+    refusal?.freeBytes !== undefined ? refusal.snapshot : undefined;
+  const target = {
+    refusalSnapshot,
     modelId: model.id,
     modelName: modelBaseName(model),
     needBytes:
@@ -1067,10 +1097,26 @@ export function memoryTarget(
       error?.need_bytes ??
       reason?.need_bytes ??
       requiredLoadBytes(model),
-    haveBytes: pool ? poolFreeBytes(pool) : (have ?? 0),
+    haveBytes: have ?? 0,
     poolId: requestedPool ?? pool?.id,
     switchSource,
   };
+  return { ...target, haveBytes: memoryTargetFreeBytes(view, target) };
+}
+
+/** The refusal is newer than the cached pool until another planner run arrives. */
+export function memoryTargetFreeBytes(
+  view: LocalModelsView,
+  target: MemoryTarget,
+) {
+  if (
+    target.refusalSnapshot &&
+    !hasNewerPlannerSnapshot(view, target.refusalSnapshot)
+  ) {
+    return target.haveBytes;
+  }
+  const pool = poolOf(view, target.poolId);
+  return pool ? poolFreeBytes(pool) : target.haveBytes;
 }
 
 export interface ExternalMemoryApp {
