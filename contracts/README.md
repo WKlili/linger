@@ -294,3 +294,28 @@ or later (`FIRST_ANTIGRAVITY_HISTORY_COMPUTER_VERSION`). `runner.welcome`'s
 `service_features` advertises `antigravity_history` so a `0.67.0`+ Daemon emits
 `antigravity_transcript` history results only to an Agent Service that accepts
 that source enum value.
+
+## Local model telemetry flow (`0.80.0`)
+
+Owner-only live local model and hardware telemetry flows on demand with zero
+idle polling (`0 Hz` when no viewer is attached) and zero Python subprocesses
+on the 1 Hz tick path:
+
+1. Web calls `GET /v0/tenants/{tenantId}/local-computers/{computerId}/local-model-telemetry`
+   for a one-shot `LocalModelTelemetryView` snapshot, or
+   `GET /v0/tenants/{tenantId}/local-computers/{computerId}/local-model-telemetry/stream`
+   for a 1 Hz SSE stream (`telemetry.snapshot`, `telemetry.status`,
+   `session.expired`). Only the Computer's owner may read; non-owners receive
+   `403 LOCAL_MODEL_TELEMETRY_FORBIDDEN`.
+2. TeamHub proxies to Node Services
+   `/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-model-telemetry`
+   (and `/stream`), stamps server-clock Computer liveness metadata, and enriches
+   `recent_requests[]` with tenant-scoped `agent_name` and `room_name` labels.
+3. Agent Service advertises `system_telemetry` in `runner.welcome`'s
+   `service_features` for Computer `0.80.0` and later
+   (`FIRST_SYSTEM_TELEMETRY_COMPUTER_VERSION`). `RunnerSystemTelemetry`
+   multiplexes concurrent viewers onto one renewable lease
+   (`capability.system_telemetry.subscribe` / `unsubscribe`), coalescing
+   `runner.system_telemetry` frames in O(1) memory per viewer, merging
+   in-process request attribution, and unsubscribing immediately when the last
+   viewer closes.

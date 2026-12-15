@@ -199,6 +199,12 @@ info:
     expected_session_instance_id on execute:model_invoke and context_id on
     execute:local_tts_synthesize / execute:local_tts_stream travel only to
     Computer 0.78.0 and later.
+    capability.system_telemetry.subscribe and
+    capability.system_telemetry.unsubscribe manage an on-demand renewable
+    collection lease on Computer 0.80.0 and later. The Computer sends
+    runner.system_telemetry frames only while a lease is active and only after
+    a runner.welcome whose service_features names system_telemetry, stopping
+    collection immediately on unsubscribe, lease expiry, or disconnect.
 x-frame-limits:
   maxBytes: 4194304
   maxDepth: 32

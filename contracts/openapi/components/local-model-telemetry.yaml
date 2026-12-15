@@ -1,0 +1,1163 @@
+components:
+  responses:
+    LocalModelTelemetryRefused:
+      description: >-
+        The Computer, Agent Service, or TeamHub refused or could not serve the
+        local model telemetry request; error.code is one of
+        LocalModelTelemetryErrorCode.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/LocalModelTelemetryErrorResponse"
+  schemas:
+    LocalModelTelemetryNumberSeries:
+      description: >-
+        Rolling 1 Hz sparkline series (up to 60 samples); null entries preserve
+        missing ticks without fabricating zeros.
+      type: array
+      maxItems: 60
+      items:
+        type: number
+        format: double
+        nullable: true
+    LocalModelTelemetryProvenanceBasis:
+      type: string
+      enum: [live, measured, estimate, unavailable]
+      x-enum-varnames:
+        - LocalModelTelemetryProvenanceLive
+        - LocalModelTelemetryProvenanceMeasured
+        - LocalModelTelemetryProvenanceEstimate
+        - LocalModelTelemetryProvenanceUnavailable
+    LocalModelTelemetryProvenance:
+      type: object
+      additionalProperties: false
+      required:
+        - engine
+        - speed
+        - context_fill
+        - gpu
+        - pcie
+        - cpu
+        - memory
+        - disk
+        - requests
+      properties:
+        engine:
+          $ref: "#/components/schemas/LocalModelTelemetryProvenanceBasis"
+        speed:
+          $ref: "#/components/schemas/LocalModelTelemetryProvenanceBasis"
+        context_fill:
+          $ref: "#/components/schemas/LocalModelTelemetryProvenanceBasis"
+        gpu:
+          $ref: "#/components/schemas/LocalModelTelemetryProvenanceBasis"
+        pcie:
+          $ref: "#/components/schemas/LocalModelTelemetryProvenanceBasis"
+        cpu:
+          $ref: "#/components/schemas/LocalModelTelemetryProvenanceBasis"
+        memory:
+          $ref: "#/components/schemas/LocalModelTelemetryProvenanceBasis"
+        disk:
+          $ref: "#/components/schemas/LocalModelTelemetryProvenanceBasis"
+        requests:
+          $ref: "#/components/schemas/LocalModelTelemetryProvenanceBasis"
+    LocalModelTelemetryComputerStatus:
+      type: string
+      enum: [online, offline]
+      x-enum-varnames:
+        - LocalModelTelemetryComputerOnline
+        - LocalModelTelemetryComputerOffline
+    LocalModelTelemetryComputer:
+      type: object
+      additionalProperties: false
+      required: [id, name, os, arch, status]
+      properties:
+        id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        os:
+          type: string
+          minLength: 1
+          maxLength: 32
+        arch:
+          type: string
+          minLength: 1
+          maxLength: 32
+        status:
+          $ref: "#/components/schemas/LocalModelTelemetryComputerStatus"
+        last_seen_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+          nullable: true
+    LocalModelTelemetryEngineState:
+      type: string
+      enum: [unloaded, idle, reading, generating]
+      x-enum-varnames:
+        - LocalModelTelemetryEngineStateUnloaded
+        - LocalModelTelemetryEngineStateIdle
+        - LocalModelTelemetryEngineStateReading
+        - LocalModelTelemetryEngineStateGenerating
+    LocalModelTelemetryEngineKind:
+      type: string
+      enum: [polystrata, llama.cpp, strata, splash, mlx, unknown]
+      x-enum-varnames:
+        - LocalModelTelemetryEnginePolystrata
+        - LocalModelTelemetryEngineLlamaCpp
+        - LocalModelTelemetryEngineStrata
+        - LocalModelTelemetryEngineSplash
+        - LocalModelTelemetryEngineMlx
+        - LocalModelTelemetryEngineUnknown
+    LocalModelTelemetryActiveModel:
+      type: object
+      additionalProperties: false
+      required: [id, name, engine, context_tokens, queued_requests]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        display_name:
+          type: string
+          maxLength: 200
+          nullable: true
+        quant:
+          type: string
+          maxLength: 64
+          nullable: true
+        engine:
+          $ref: "#/components/schemas/LocalModelTelemetryEngineKind"
+        engine_version:
+          type: string
+          maxLength: 120
+          nullable: true
+        context_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        total_slots:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        active_slots:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        queued_requests:
+          type: integer
+          format: int64
+          minimum: 0
+        phase:
+          type: string
+          maxLength: 64
+          nullable: true
+        prompt_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        prompt_read:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        prompt_total:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        generated_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        max_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        elapsed_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        reused_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        expert_slots:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        expert_cache_mib:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+    LocalModelTelemetryLoadedModelRole:
+      type: string
+      enum: [llm, asr, tts, embedding, other]
+      x-enum-varnames:
+        - LocalModelTelemetryLoadedModelRoleLlm
+        - LocalModelTelemetryLoadedModelRoleAsr
+        - LocalModelTelemetryLoadedModelRoleTts
+        - LocalModelTelemetryLoadedModelRoleEmbedding
+        - LocalModelTelemetryLoadedModelRoleOther
+    LocalModelTelemetryLoadedModelState:
+      type: string
+      enum: [loaded, loading, standby]
+      x-enum-varnames:
+        - LocalModelTelemetryLoadedModelStateLoaded
+        - LocalModelTelemetryLoadedModelStateLoading
+        - LocalModelTelemetryLoadedModelStateStandby
+    LocalModelTelemetryLoadedModel:
+      type: object
+      additionalProperties: false
+      required: [id, name, role, state]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        role:
+          $ref: "#/components/schemas/LocalModelTelemetryLoadedModelRole"
+        engine:
+          type: string
+          maxLength: 64
+          nullable: true
+        state:
+          $ref: "#/components/schemas/LocalModelTelemetryLoadedModelState"
+        memory_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        active_requests:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+    LocalModelTelemetrySpeed:
+      type: object
+      additionalProperties: false
+      properties:
+        decode_now_tok_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        decode_avg_tok_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        decode_min_tok_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        decode_max_tok_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        prefill_now_tok_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        prefill_avg_tok_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        prefill_min_tok_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        prefill_max_tok_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        effective_bandwidth_gb_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        memory_bandwidth_ceiling_gb_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        bandwidth_utilization_pct:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+          nullable: true
+    LocalModelTelemetrySessionTotals:
+      type: object
+      additionalProperties: false
+      required:
+        - requests
+        - prompt_tokens
+        - reused_tokens
+        - output_tokens
+        - prompt_ms
+        - decode_ms
+      properties:
+        since_unix_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        requests:
+          type: integer
+          format: int64
+          minimum: 0
+        prompt_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        reused_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        output_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        prompt_ms:
+          type: number
+          format: double
+          minimum: 0
+        decode_ms:
+          type: number
+          format: double
+          minimum: 0
+        prompt_reused_pct:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+          nullable: true
+        avg_prompt_tokens:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        avg_output_tokens:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        estimated_time_saved_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+    LocalModelTelemetryContextFillSource:
+      type: string
+      enum: [live, last_request, slots, none]
+      x-enum-varnames:
+        - LocalModelTelemetryContextFillSourceLive
+        - LocalModelTelemetryContextFillSourceLastRequest
+        - LocalModelTelemetryContextFillSourceSlots
+        - LocalModelTelemetryContextFillSourceNone
+    LocalModelTelemetryContextFill:
+      type: object
+      additionalProperties: false
+      required:
+        - total_tokens
+        - cached_tokens
+        - reading_tokens
+        - answer_tokens
+        - free_tokens
+        - utilization_pct
+        - source
+      properties:
+        total_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        cached_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        reading_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        answer_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        free_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        utilization_pct:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+        source:
+          $ref: "#/components/schemas/LocalModelTelemetryContextFillSource"
+    LocalModelTelemetryGpuDevice:
+      type: object
+      additionalProperties: false
+      required: [index]
+      properties:
+        index:
+          type: integer
+          format: int64
+          minimum: 0
+        name:
+          type: string
+          maxLength: 200
+          nullable: true
+        util_pct:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+          nullable: true
+        mem_used_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        mem_total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        temp_c:
+          type: number
+          format: double
+          nullable: true
+        power_w:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        power_limit_w:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+    LocalModelTelemetryGpu:
+      type: object
+      additionalProperties: false
+      required: [count]
+      properties:
+        name:
+          type: string
+          maxLength: 200
+          nullable: true
+        count:
+          type: integer
+          format: int64
+          minimum: 0
+        util_pct:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+          nullable: true
+        mem_used_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        mem_total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        temp_c:
+          type: number
+          format: double
+          nullable: true
+        temp_working_avg_c:
+          type: number
+          format: double
+          nullable: true
+        power_w:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        power_limit_w:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        power_working_avg_w:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        experts_cached:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        expert_cache_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        expert_cache_hit_pct:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+          nullable: true
+        wddm_shared_spill_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        note:
+          type: string
+          maxLength: 500
+          nullable: true
+        gpus:
+          type: array
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/LocalModelTelemetryGpuDevice"
+    LocalModelTelemetryPcie:
+      type: object
+      additionalProperties: false
+      properties:
+        gen:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        gen_max:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        width:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        width_max:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        rx_mb_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        tx_mb_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        pcie_share_pct:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+          nullable: true
+        bottleneck_card:
+          type: string
+          maxLength: 200
+          nullable: true
+    LocalModelTelemetryCpu:
+      type: object
+      additionalProperties: false
+      properties:
+        util_pct:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+          nullable: true
+        physical_cores:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        logical_threads:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        name:
+          type: string
+          maxLength: 200
+          nullable: true
+    LocalModelTelemetryMemoryPressure:
+      type: string
+      enum: [normal, warn, critical, unknown]
+      x-enum-varnames:
+        - LocalModelTelemetryMemoryPressureNormal
+        - LocalModelTelemetryMemoryPressureWarn
+        - LocalModelTelemetryMemoryPressureCritical
+        - LocalModelTelemetryMemoryPressureUnknown
+    LocalModelTelemetryMemory:
+      type: object
+      additionalProperties: false
+      required: [pressure]
+      properties:
+        ram_used_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        ram_total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        swap_used_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        swap_total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        pressure:
+          $ref: "#/components/schemas/LocalModelTelemetryMemoryPressure"
+    LocalModelTelemetryDisk:
+      type: object
+      additionalProperties: false
+      properties:
+        read_mb_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        write_mb_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+    LocalModelTelemetryHardware:
+      type: object
+      additionalProperties: false
+      required: [unified_memory, gpu, cpu, memory, disk]
+      properties:
+        unified_memory:
+          type: boolean
+        gpu:
+          $ref: "#/components/schemas/LocalModelTelemetryGpu"
+        pcie:
+          $ref: "#/components/schemas/LocalModelTelemetryPcie"
+          nullable: true
+        cpu:
+          $ref: "#/components/schemas/LocalModelTelemetryCpu"
+        memory:
+          $ref: "#/components/schemas/LocalModelTelemetryMemory"
+        disk:
+          $ref: "#/components/schemas/LocalModelTelemetryDisk"
+    LocalModelTelemetryBottleneckCode:
+      type: string
+      enum:
+        - unloaded
+        - swap_pressure
+        - queue_wait
+        - idle
+        - ssd_cold_experts
+        - cold_prefill
+        - healthy
+      x-enum-varnames:
+        - LocalModelTelemetryBottleneckUnloaded
+        - LocalModelTelemetryBottleneckSwapPressure
+        - LocalModelTelemetryBottleneckQueueWait
+        - LocalModelTelemetryBottleneckIdle
+        - LocalModelTelemetryBottleneckSsdColdExperts
+        - LocalModelTelemetryBottleneckColdPrefill
+        - LocalModelTelemetryBottleneckHealthy
+    LocalModelTelemetryBottleneckSeverity:
+      type: string
+      enum: [ok, warn, critical]
+      x-enum-varnames:
+        - LocalModelTelemetryBottleneckSeverityOk
+        - LocalModelTelemetryBottleneckSeverityWarn
+        - LocalModelTelemetryBottleneckSeverityCritical
+    LocalModelTelemetryBottleneckDetails:
+      type: object
+      additionalProperties: false
+      properties:
+        swap_gib:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        ram_pct:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+          nullable: true
+        memory_pressure:
+          $ref: "#/components/schemas/LocalModelTelemetryMemoryPressure"
+          nullable: true
+        disk_read_mb_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        gpu_util_pct:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+          nullable: true
+        tok_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        prefill_tok_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        prompt_read:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        prompt_total:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        reused_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        queued_requests:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+    LocalModelTelemetryBottleneck:
+      type: object
+      additionalProperties: false
+      required: [code, severity, summary]
+      properties:
+        code:
+          $ref: "#/components/schemas/LocalModelTelemetryBottleneckCode"
+        severity:
+          $ref: "#/components/schemas/LocalModelTelemetryBottleneckSeverity"
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 500
+        details:
+          $ref: "#/components/schemas/LocalModelTelemetryBottleneckDetails"
+          nullable: true
+    LocalModelTelemetryHistory:
+      type: object
+      additionalProperties: false
+      required:
+        - decode_tok_s
+        - prefill_tok_s
+        - gpu_util_pct
+        - vram_used_bytes
+        - gpu_temp_c
+        - gpu_power_w
+        - pcie_rx_mb_s
+        - cpu_util_pct
+        - disk_read_mb_s
+        - ram_used_bytes
+      properties:
+        decode_tok_s:
+          $ref: "#/components/schemas/LocalModelTelemetryNumberSeries"
+        prefill_tok_s:
+          $ref: "#/components/schemas/LocalModelTelemetryNumberSeries"
+        gpu_util_pct:
+          $ref: "#/components/schemas/LocalModelTelemetryNumberSeries"
+        vram_used_bytes:
+          $ref: "#/components/schemas/LocalModelTelemetryNumberSeries"
+        gpu_temp_c:
+          $ref: "#/components/schemas/LocalModelTelemetryNumberSeries"
+        gpu_power_w:
+          $ref: "#/components/schemas/LocalModelTelemetryNumberSeries"
+        pcie_rx_mb_s:
+          $ref: "#/components/schemas/LocalModelTelemetryNumberSeries"
+        cpu_util_pct:
+          $ref: "#/components/schemas/LocalModelTelemetryNumberSeries"
+        disk_read_mb_s:
+          $ref: "#/components/schemas/LocalModelTelemetryNumberSeries"
+        ram_used_bytes:
+          $ref: "#/components/schemas/LocalModelTelemetryNumberSeries"
+    LocalModelTelemetryRequestStatus:
+      type: string
+      enum:
+        - streaming
+        - reading
+        - done
+        - max_tokens
+        - stopped
+        - closed
+        - error
+        - timeout
+      x-enum-varnames:
+        - LocalModelTelemetryRequestStatusStreaming
+        - LocalModelTelemetryRequestStatusReading
+        - LocalModelTelemetryRequestStatusDone
+        - LocalModelTelemetryRequestStatusMaxTokens
+        - LocalModelTelemetryRequestStatusStopped
+        - LocalModelTelemetryRequestStatusClosed
+        - LocalModelTelemetryRequestStatusError
+        - LocalModelTelemetryRequestStatusTimeout
+    LocalModelTelemetryRequestSourceKind:
+      type: string
+      enum: [agent, voice, model_invoke, engine]
+      x-enum-varnames:
+        - LocalModelTelemetryRequestSourceAgent
+        - LocalModelTelemetryRequestSourceVoice
+        - LocalModelTelemetryRequestSourceModelInvoke
+        - LocalModelTelemetryRequestSourceEngine
+    LocalModelTelemetryRecentRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - started_at_unix_ms
+        - duration_s
+        - status
+        - prompt_tokens
+        - reused_tokens
+        - output_tokens
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        started_at_unix_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        duration_s:
+          type: number
+          format: double
+          minimum: 0
+        status:
+          $ref: "#/components/schemas/LocalModelTelemetryRequestStatus"
+        model:
+          type: string
+          maxLength: 200
+          nullable: true
+        engine:
+          type: string
+          maxLength: 64
+          nullable: true
+        prompt_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        reused_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        output_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        ttft_ms:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        prefill_tok_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        decode_tok_s:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        vram_hit_rate_pct:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+          nullable: true
+        pcie_share_pct:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 100
+          nullable: true
+        agent_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+          nullable: true
+        agent_name:
+          type: string
+          maxLength: 200
+          nullable: true
+        room_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+          nullable: true
+        room_name:
+          type: string
+          maxLength: 200
+          nullable: true
+        source_kind:
+          $ref: "#/components/schemas/LocalModelTelemetryRequestSourceKind"
+          nullable: true
+    LocalModelTelemetryConversationCache:
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+        - parked
+        - bytes
+        - evictions
+        - parks
+        - restores
+        - requests_reused
+        - total_requests
+      properties:
+        enabled:
+          type: boolean
+        budget_mib:
+          type: number
+          format: double
+          minimum: 0
+          nullable: true
+        slots:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        parked:
+          type: integer
+          format: int64
+          minimum: 0
+        bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        evictions:
+          type: integer
+          format: int64
+          minimum: 0
+        parks:
+          type: integer
+          format: int64
+          minimum: 0
+        restores:
+          type: integer
+          format: int64
+          minimum: 0
+        requests_reused:
+          type: integer
+          format: int64
+          minimum: 0
+        total_requests:
+          type: integer
+          format: int64
+          minimum: 0
+    LocalModelTelemetrySnapshot:
+      description: >-
+        Zero-Python 1 Hz local model inference and hardware telemetry snapshot
+        (schema version 2.0). Prompt text, completion text, tool outputs, and
+        raw API keys are never included.
+      type: object
+      additionalProperties: false
+      required:
+        - schema_version
+        - observed_at
+        - computer
+        - engine_state
+        - loaded_models
+        - speed
+        - session_totals
+        - context_fill
+        - hardware
+        - bottleneck
+        - history
+        - recent_requests
+        - provenance
+      properties:
+        schema_version:
+          type: string
+          enum: ["2.0"]
+        observed_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        computer:
+          $ref: "#/components/schemas/LocalModelTelemetryComputer"
+        engine_state:
+          $ref: "#/components/schemas/LocalModelTelemetryEngineState"
+        active_model:
+          $ref: "#/components/schemas/LocalModelTelemetryActiveModel"
+          nullable: true
+        loaded_models:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/LocalModelTelemetryLoadedModel"
+        speed:
+          $ref: "#/components/schemas/LocalModelTelemetrySpeed"
+        session_totals:
+          $ref: "#/components/schemas/LocalModelTelemetrySessionTotals"
+        context_fill:
+          $ref: "#/components/schemas/LocalModelTelemetryContextFill"
+        hardware:
+          $ref: "#/components/schemas/LocalModelTelemetryHardware"
+        bottleneck:
+          $ref: "#/components/schemas/LocalModelTelemetryBottleneck"
+        history:
+          $ref: "#/components/schemas/LocalModelTelemetryHistory"
+        recent_requests:
+          type: array
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/LocalModelTelemetryRecentRequest"
+        conversation_cache:
+          $ref: "#/components/schemas/LocalModelTelemetryConversationCache"
+          nullable: true
+        provenance:
+          $ref: "#/components/schemas/LocalModelTelemetryProvenance"
+    LocalModelTelemetryEnvelope:
+      description: >-
+        Internal Node Services response envelope carrying one revision-stamped
+        LocalModelTelemetrySnapshot from a connected Local Computer.
+      type: object
+      additionalProperties: false
+      required: [computer_id, revision, observed_at, snapshot]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        observed_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        snapshot:
+          $ref: "#/components/schemas/LocalModelTelemetrySnapshot"
+    LocalModelTelemetryView:
+      description: >-
+        One live local model telemetry snapshot paired with TeamHub's
+        authoritative Computer metadata for GET .../local-model-telemetry and
+        SSE telemetry.snapshot events.
+      type: object
+      additionalProperties: false
+      required: [computer, viewer_is_owner, revision, observed_at, snapshot]
+      properties:
+        computer:
+          $ref: "#/components/schemas/LocalModelTelemetryComputer"
+        viewer_is_owner:
+          type: boolean
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        observed_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        snapshot:
+          $ref: "#/components/schemas/LocalModelTelemetrySnapshot"
+    LocalModelTelemetryStreamStatusKind:
+      type: string
+      enum: [offline, unsupported, unavailable]
+      x-enum-varnames:
+        - LocalModelTelemetryStreamStatusOffline
+        - LocalModelTelemetryStreamStatusUnsupported
+        - LocalModelTelemetryStreamStatusUnavailable
+    LocalModelTelemetryStreamStatus:
+      description: >-
+        Terminal or degraded status event sent on an open SSE stream when the
+        Computer disconnects or reports telemetry unsupported/unavailable.
+      type: object
+      additionalProperties: false
+      required: [computer_id, status, code, message]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        status:
+          $ref: "#/components/schemas/LocalModelTelemetryStreamStatusKind"
+        code:
+          $ref: "#/components/schemas/LocalModelTelemetryErrorCode"
+        message:
+          type: string
+          minLength: 1
+          maxLength: 500
+    LocalModelTelemetryErrorCode:
+      description: >-
+        Closed error code set for local model telemetry endpoints.
+        LOCAL_COMPUTER_OFFLINE: the Computer is not connected (503).
+        LOCAL_MODEL_TELEMETRY_UNSUPPORTED: the Computer Daemon does not support
+        live local model telemetry (409).
+        LOCAL_MODEL_TELEMETRY_FORBIDDEN: only the Computer's owner can read live
+        local model telemetry (403).
+        LOCAL_MODEL_TELEMETRY_TIMEOUT: the Computer did not emit a live snapshot
+        before the request deadline (504).
+        LOCAL_MODEL_TELEMETRY_UNAVAILABLE: Agent Service or collector is
+        temporarily unavailable (503).
+      type: string
+      enum:
+        - LOCAL_COMPUTER_OFFLINE
+        - LOCAL_MODEL_TELEMETRY_UNSUPPORTED
+        - LOCAL_MODEL_TELEMETRY_UNAVAILABLE
+        - LOCAL_MODEL_TELEMETRY_TIMEOUT
+        - LOCAL_MODEL_TELEMETRY_FORBIDDEN
+      x-enum-varnames:
+        - LocalModelTelemetryErrorCodeLocalComputerOffline
+        - LocalModelTelemetryErrorCodeUnsupported
+        - LocalModelTelemetryErrorCodeUnavailable
+        - LocalModelTelemetryErrorCodeTimeout
+        - LocalModelTelemetryErrorCodeForbidden
+    LocalModelTelemetryError:
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code:
+          $ref: "#/components/schemas/LocalModelTelemetryErrorCode"
+        message:
+          type: string
+          minLength: 1
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        details:
+          type: array
+          items:
+            $ref: "./common.yaml#/components/schemas/ErrorDetail"
+        retryable:
+          type: boolean
+          default: false
+    LocalModelTelemetryErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/LocalModelTelemetryError"

@@ -108,6 +108,12 @@ export const runnerGatewayEnvelopeSchema = {
         {
           $ref: "#/$defs/ComputerToolCall",
         },
+        {
+          $ref: "#/$defs/CapabilitySystemTelemetrySubscribe",
+        },
+        {
+          $ref: "#/$defs/CapabilitySystemTelemetryUnsubscribe",
+        },
       ],
     },
     DaemonToAgentEnvelope: {
@@ -132,6 +138,9 @@ export const runnerGatewayEnvelopeSchema = {
         },
         {
           $ref: "#/$defs/RunnerLocalTts",
+        },
+        {
+          $ref: "#/$defs/RunnerSystemTelemetry",
         },
         {
           $ref: "#/$defs/RuntimeRegistrationObserved",
@@ -335,6 +344,7 @@ export const runnerGatewayEnvelopeSchema = {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "system_telemetry",
       ],
     },
     ReasoningEffort: {
@@ -9285,6 +9295,1063 @@ export const runnerGatewayEnvelopeSchema = {
         },
         kind: {
           const: "computer_tool",
+        },
+      },
+    },
+    LocalModelTelemetryNumberSeries: {
+      type: "array",
+      minItems: 0,
+      maxItems: 60,
+      items: {
+        type: ["number", "null"],
+      },
+    },
+    LocalModelTelemetryProvenanceBasis: {
+      type: "string",
+      enum: ["live", "measured", "estimate", "unavailable"],
+    },
+    LocalModelTelemetryProvenance: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "engine",
+        "speed",
+        "context_fill",
+        "gpu",
+        "pcie",
+        "cpu",
+        "memory",
+        "disk",
+        "requests",
+      ],
+      properties: {
+        engine: {
+          $ref: "#/$defs/LocalModelTelemetryProvenanceBasis",
+        },
+        speed: {
+          $ref: "#/$defs/LocalModelTelemetryProvenanceBasis",
+        },
+        context_fill: {
+          $ref: "#/$defs/LocalModelTelemetryProvenanceBasis",
+        },
+        gpu: {
+          $ref: "#/$defs/LocalModelTelemetryProvenanceBasis",
+        },
+        pcie: {
+          $ref: "#/$defs/LocalModelTelemetryProvenanceBasis",
+        },
+        cpu: {
+          $ref: "#/$defs/LocalModelTelemetryProvenanceBasis",
+        },
+        memory: {
+          $ref: "#/$defs/LocalModelTelemetryProvenanceBasis",
+        },
+        disk: {
+          $ref: "#/$defs/LocalModelTelemetryProvenanceBasis",
+        },
+        requests: {
+          $ref: "#/$defs/LocalModelTelemetryProvenanceBasis",
+        },
+      },
+    },
+    LocalModelTelemetryComputer: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "name", "os", "arch", "status"],
+      properties: {
+        id: {
+          $ref: "#/$defs/Id",
+        },
+        name: {
+          type: "string",
+          minLength: 1,
+          maxLength: 120,
+        },
+        os: {
+          type: "string",
+          minLength: 1,
+          maxLength: 32,
+        },
+        arch: {
+          type: "string",
+          minLength: 1,
+          maxLength: 32,
+        },
+        status: {
+          type: "string",
+          enum: ["online", "offline"],
+        },
+        last_seen_at: {
+          $ref: "#/$defs/Timestamp",
+        },
+      },
+    },
+    LocalModelTelemetryActiveModel: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "name", "engine", "context_tokens", "queued_requests"],
+      properties: {
+        id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 200,
+        },
+        name: {
+          type: "string",
+          minLength: 1,
+          maxLength: 200,
+        },
+        display_name: {
+          type: "string",
+          maxLength: 200,
+        },
+        quant: {
+          type: "string",
+          maxLength: 64,
+        },
+        engine: {
+          type: "string",
+          enum: [
+            "polystrata",
+            "llama.cpp",
+            "strata",
+            "splash",
+            "mlx",
+            "unknown",
+          ],
+        },
+        engine_version: {
+          type: "string",
+          maxLength: 120,
+        },
+        context_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        total_slots: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        active_slots: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        queued_requests: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        phase: {
+          type: "string",
+          maxLength: 64,
+        },
+        prompt_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        prompt_read: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        prompt_total: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        generated_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        max_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        elapsed_s: {
+          type: "number",
+          minimum: 0,
+        },
+        reused_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        expert_slots: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        expert_cache_mib: {
+          type: "number",
+          minimum: 0,
+        },
+      },
+    },
+    LocalModelTelemetryLoadedModel: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "name", "role", "state"],
+      properties: {
+        id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 200,
+        },
+        name: {
+          type: "string",
+          minLength: 1,
+          maxLength: 200,
+        },
+        role: {
+          type: "string",
+          enum: ["llm", "asr", "tts", "embedding", "other"],
+        },
+        engine: {
+          type: "string",
+          maxLength: 64,
+        },
+        state: {
+          type: "string",
+          enum: ["loaded", "loading", "standby"],
+        },
+        memory_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        active_requests: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+      },
+    },
+    LocalModelTelemetrySpeed: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        decode_now_tok_s: {
+          type: "number",
+          minimum: 0,
+        },
+        decode_avg_tok_s: {
+          type: "number",
+          minimum: 0,
+        },
+        decode_min_tok_s: {
+          type: "number",
+          minimum: 0,
+        },
+        decode_max_tok_s: {
+          type: "number",
+          minimum: 0,
+        },
+        prefill_now_tok_s: {
+          type: "number",
+          minimum: 0,
+        },
+        prefill_avg_tok_s: {
+          type: "number",
+          minimum: 0,
+        },
+        prefill_min_tok_s: {
+          type: "number",
+          minimum: 0,
+        },
+        prefill_max_tok_s: {
+          type: "number",
+          minimum: 0,
+        },
+        effective_bandwidth_gb_s: {
+          type: "number",
+          minimum: 0,
+        },
+        memory_bandwidth_ceiling_gb_s: {
+          type: "number",
+          minimum: 0,
+        },
+        bandwidth_utilization_pct: {
+          type: "number",
+          minimum: 0,
+          maximum: 100,
+        },
+      },
+    },
+    LocalModelTelemetrySessionTotals: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "requests",
+        "prompt_tokens",
+        "reused_tokens",
+        "output_tokens",
+        "prompt_ms",
+        "decode_ms",
+      ],
+      properties: {
+        since_unix_ms: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        requests: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        prompt_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        reused_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        output_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        prompt_ms: {
+          type: "number",
+          minimum: 0,
+        },
+        decode_ms: {
+          type: "number",
+          minimum: 0,
+        },
+        prompt_reused_pct: {
+          type: "number",
+          minimum: 0,
+          maximum: 100,
+        },
+        avg_prompt_tokens: {
+          type: "number",
+          minimum: 0,
+        },
+        avg_output_tokens: {
+          type: "number",
+          minimum: 0,
+        },
+        estimated_time_saved_s: {
+          type: "number",
+          minimum: 0,
+        },
+      },
+    },
+    LocalModelTelemetryContextFill: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "total_tokens",
+        "cached_tokens",
+        "reading_tokens",
+        "answer_tokens",
+        "free_tokens",
+        "utilization_pct",
+        "source",
+      ],
+      properties: {
+        total_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        cached_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        reading_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        answer_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        free_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        utilization_pct: {
+          type: "number",
+          minimum: 0,
+          maximum: 100,
+        },
+        source: {
+          type: "string",
+          enum: ["live", "last_request", "slots", "none"],
+        },
+      },
+    },
+    LocalModelTelemetryGpuDevice: {
+      type: "object",
+      additionalProperties: false,
+      required: ["index"],
+      properties: {
+        index: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        name: {
+          type: "string",
+          maxLength: 200,
+        },
+        util_pct: {
+          type: "number",
+          minimum: 0,
+          maximum: 100,
+        },
+        mem_used_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        mem_total_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        temp_c: {
+          type: "number",
+        },
+        power_w: {
+          type: "number",
+          minimum: 0,
+        },
+        power_limit_w: {
+          type: "number",
+          minimum: 0,
+        },
+      },
+    },
+    LocalModelTelemetryGpu: {
+      type: "object",
+      additionalProperties: false,
+      required: ["count"],
+      properties: {
+        name: {
+          type: "string",
+          maxLength: 200,
+        },
+        count: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        util_pct: {
+          type: "number",
+          minimum: 0,
+          maximum: 100,
+        },
+        mem_used_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        mem_total_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        temp_c: {
+          type: "number",
+        },
+        temp_working_avg_c: {
+          type: "number",
+        },
+        power_w: {
+          type: "number",
+          minimum: 0,
+        },
+        power_limit_w: {
+          type: "number",
+          minimum: 0,
+        },
+        power_working_avg_w: {
+          type: "number",
+          minimum: 0,
+        },
+        experts_cached: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        expert_cache_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        expert_cache_hit_pct: {
+          type: "number",
+          minimum: 0,
+          maximum: 100,
+        },
+        wddm_shared_spill_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        note: {
+          type: "string",
+          maxLength: 500,
+        },
+        gpus: {
+          type: "array",
+          maxItems: 32,
+          items: {
+            $ref: "#/$defs/LocalModelTelemetryGpuDevice",
+          },
+        },
+      },
+    },
+    LocalModelTelemetryPcie: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        gen: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        gen_max: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        width: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        width_max: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        rx_mb_s: {
+          type: "number",
+          minimum: 0,
+        },
+        tx_mb_s: {
+          type: "number",
+          minimum: 0,
+        },
+        pcie_share_pct: {
+          type: "number",
+          minimum: 0,
+          maximum: 100,
+        },
+        bottleneck_card: {
+          type: "string",
+          maxLength: 200,
+        },
+      },
+    },
+    LocalModelTelemetryCpu: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        util_pct: {
+          type: "number",
+          minimum: 0,
+          maximum: 100,
+        },
+        physical_cores: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        logical_threads: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        name: {
+          type: "string",
+          maxLength: 200,
+        },
+      },
+    },
+    LocalModelTelemetryMemory: {
+      type: "object",
+      additionalProperties: false,
+      required: ["pressure"],
+      properties: {
+        ram_used_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        ram_total_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        swap_used_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        swap_total_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        pressure: {
+          type: "string",
+          enum: ["normal", "warn", "critical", "unknown"],
+        },
+      },
+    },
+    LocalModelTelemetryDisk: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        read_mb_s: {
+          type: "number",
+          minimum: 0,
+        },
+        write_mb_s: {
+          type: "number",
+          minimum: 0,
+        },
+      },
+    },
+    LocalModelTelemetryHardware: {
+      type: "object",
+      additionalProperties: false,
+      required: ["unified_memory", "gpu", "cpu", "memory", "disk"],
+      properties: {
+        unified_memory: {
+          type: "boolean",
+        },
+        gpu: {
+          $ref: "#/$defs/LocalModelTelemetryGpu",
+        },
+        pcie: {
+          $ref: "#/$defs/LocalModelTelemetryPcie",
+        },
+        cpu: {
+          $ref: "#/$defs/LocalModelTelemetryCpu",
+        },
+        memory: {
+          $ref: "#/$defs/LocalModelTelemetryMemory",
+        },
+        disk: {
+          $ref: "#/$defs/LocalModelTelemetryDisk",
+        },
+      },
+    },
+    LocalModelTelemetryBottleneckDetails: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        swap_gib: {
+          type: "number",
+          minimum: 0,
+        },
+        ram_pct: {
+          type: "number",
+          minimum: 0,
+          maximum: 100,
+        },
+        memory_pressure: {
+          type: "string",
+          enum: ["normal", "warn", "critical", "unknown"],
+        },
+        disk_read_mb_s: {
+          type: "number",
+          minimum: 0,
+        },
+        gpu_util_pct: {
+          type: "number",
+          minimum: 0,
+          maximum: 100,
+        },
+        tok_s: {
+          type: "number",
+          minimum: 0,
+        },
+        prefill_tok_s: {
+          type: "number",
+          minimum: 0,
+        },
+        prompt_read: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        prompt_total: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        reused_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        queued_requests: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+      },
+    },
+    LocalModelTelemetryBottleneck: {
+      type: "object",
+      additionalProperties: false,
+      required: ["code", "severity", "summary"],
+      properties: {
+        code: {
+          type: "string",
+          enum: [
+            "unloaded",
+            "swap_pressure",
+            "queue_wait",
+            "idle",
+            "ssd_cold_experts",
+            "cold_prefill",
+            "healthy",
+          ],
+        },
+        severity: {
+          type: "string",
+          enum: ["ok", "warn", "critical"],
+        },
+        summary: {
+          type: "string",
+          minLength: 1,
+          maxLength: 500,
+        },
+        details: {
+          $ref: "#/$defs/LocalModelTelemetryBottleneckDetails",
+        },
+      },
+    },
+    LocalModelTelemetryHistory: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "decode_tok_s",
+        "prefill_tok_s",
+        "gpu_util_pct",
+        "vram_used_bytes",
+        "gpu_temp_c",
+        "gpu_power_w",
+        "pcie_rx_mb_s",
+        "cpu_util_pct",
+        "disk_read_mb_s",
+        "ram_used_bytes",
+      ],
+      properties: {
+        decode_tok_s: {
+          $ref: "#/$defs/LocalModelTelemetryNumberSeries",
+        },
+        prefill_tok_s: {
+          $ref: "#/$defs/LocalModelTelemetryNumberSeries",
+        },
+        gpu_util_pct: {
+          $ref: "#/$defs/LocalModelTelemetryNumberSeries",
+        },
+        vram_used_bytes: {
+          $ref: "#/$defs/LocalModelTelemetryNumberSeries",
+        },
+        gpu_temp_c: {
+          $ref: "#/$defs/LocalModelTelemetryNumberSeries",
+        },
+        gpu_power_w: {
+          $ref: "#/$defs/LocalModelTelemetryNumberSeries",
+        },
+        pcie_rx_mb_s: {
+          $ref: "#/$defs/LocalModelTelemetryNumberSeries",
+        },
+        cpu_util_pct: {
+          $ref: "#/$defs/LocalModelTelemetryNumberSeries",
+        },
+        disk_read_mb_s: {
+          $ref: "#/$defs/LocalModelTelemetryNumberSeries",
+        },
+        ram_used_bytes: {
+          $ref: "#/$defs/LocalModelTelemetryNumberSeries",
+        },
+      },
+    },
+    LocalModelTelemetryRecentRequest: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "id",
+        "started_at_unix_ms",
+        "duration_s",
+        "status",
+        "prompt_tokens",
+        "reused_tokens",
+        "output_tokens",
+      ],
+      properties: {
+        id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+        },
+        started_at_unix_ms: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        duration_s: {
+          type: "number",
+          minimum: 0,
+        },
+        status: {
+          type: "string",
+          enum: [
+            "streaming",
+            "reading",
+            "done",
+            "max_tokens",
+            "stopped",
+            "closed",
+            "error",
+            "timeout",
+          ],
+        },
+        model: {
+          type: "string",
+          maxLength: 200,
+        },
+        engine: {
+          type: "string",
+          maxLength: 64,
+        },
+        prompt_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        reused_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        output_tokens: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        ttft_ms: {
+          type: "number",
+          minimum: 0,
+        },
+        prefill_tok_s: {
+          type: "number",
+          minimum: 0,
+        },
+        decode_tok_s: {
+          type: "number",
+          minimum: 0,
+        },
+        vram_hit_rate_pct: {
+          type: "number",
+          minimum: 0,
+          maximum: 100,
+        },
+        pcie_share_pct: {
+          type: "number",
+          minimum: 0,
+          maximum: 100,
+        },
+        agent_id: {
+          $ref: "#/$defs/Id",
+        },
+        agent_name: {
+          type: "string",
+          maxLength: 200,
+        },
+        room_id: {
+          $ref: "#/$defs/Id",
+        },
+        room_name: {
+          type: "string",
+          maxLength: 200,
+        },
+        source_kind: {
+          type: "string",
+          enum: ["agent", "voice", "model_invoke", "engine"],
+        },
+      },
+    },
+    LocalModelTelemetryConversationCache: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "enabled",
+        "parked",
+        "bytes",
+        "evictions",
+        "parks",
+        "restores",
+        "requests_reused",
+        "total_requests",
+      ],
+      properties: {
+        enabled: {
+          type: "boolean",
+        },
+        budget_mib: {
+          type: "number",
+          minimum: 0,
+        },
+        slots: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        parked: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        evictions: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        parks: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        restores: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        requests_reused: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        total_requests: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+      },
+    },
+    LocalModelTelemetrySnapshot: {
+      description:
+        "Zero-Python 1 Hz local model and hardware telemetry snapshot (schema version 2.0).",
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "schema_version",
+        "observed_at",
+        "computer",
+        "engine_state",
+        "loaded_models",
+        "speed",
+        "session_totals",
+        "context_fill",
+        "hardware",
+        "bottleneck",
+        "history",
+        "recent_requests",
+        "provenance",
+      ],
+      properties: {
+        schema_version: {
+          const: "2.0",
+        },
+        observed_at: {
+          $ref: "#/$defs/Timestamp",
+        },
+        computer: {
+          $ref: "#/$defs/LocalModelTelemetryComputer",
+        },
+        engine_state: {
+          type: "string",
+          enum: ["unloaded", "idle", "reading", "generating"],
+        },
+        active_model: {
+          $ref: "#/$defs/LocalModelTelemetryActiveModel",
+        },
+        loaded_models: {
+          type: "array",
+          maxItems: 64,
+          items: {
+            $ref: "#/$defs/LocalModelTelemetryLoadedModel",
+          },
+        },
+        speed: {
+          $ref: "#/$defs/LocalModelTelemetrySpeed",
+        },
+        session_totals: {
+          $ref: "#/$defs/LocalModelTelemetrySessionTotals",
+        },
+        context_fill: {
+          $ref: "#/$defs/LocalModelTelemetryContextFill",
+        },
+        hardware: {
+          $ref: "#/$defs/LocalModelTelemetryHardware",
+        },
+        bottleneck: {
+          $ref: "#/$defs/LocalModelTelemetryBottleneck",
+        },
+        history: {
+          $ref: "#/$defs/LocalModelTelemetryHistory",
+        },
+        recent_requests: {
+          type: "array",
+          maxItems: 50,
+          items: {
+            $ref: "#/$defs/LocalModelTelemetryRecentRequest",
+          },
+        },
+        conversation_cache: {
+          $ref: "#/$defs/LocalModelTelemetryConversationCache",
+        },
+        provenance: {
+          $ref: "#/$defs/LocalModelTelemetryProvenance",
+        },
+      },
+    },
+    SystemTelemetryUnavailableReason: {
+      type: "object",
+      additionalProperties: false,
+      required: ["code"],
+      properties: {
+        code: {
+          type: "string",
+          enum: [
+            "TELEMETRY_UNSUPPORTED",
+            "COLLECTOR_FAILED",
+            "ENGINE_UNREACHABLE",
+          ],
+        },
+        detail: {
+          type: "string",
+          maxLength: 2000,
+        },
+      },
+    },
+    CapabilitySystemTelemetrySubscribe: {
+      description:
+        "Start or renew an on-demand local model telemetry collection lease on Computer 0.80.0 or later. The Daemon stops collecting immediately when the lease expires, when unsubscribed, or when the connection closes.",
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "type",
+        "protocol_version",
+        "command_id",
+        "runner_id",
+        "connection_epoch",
+        "lease_ttl_ms",
+      ],
+      properties: {
+        type: {
+          const: "capability.system_telemetry.subscribe",
+        },
+        protocol_version: {
+          $ref: "#/$defs/ProtocolVersion",
+        },
+        command_id: {
+          $ref: "#/$defs/Id",
+        },
+        runner_id: {
+          $ref: "#/$defs/Id",
+        },
+        connection_epoch: {
+          $ref: "#/$defs/PositiveInteger",
+        },
+        lease_ttl_ms: {
+          type: "integer",
+          minimum: 1000,
+          maximum: 120000,
+        },
+        interval_ms: {
+          type: "integer",
+          minimum: 500,
+          maximum: 10000,
+        },
+      },
+    },
+    CapabilitySystemTelemetryUnsubscribe: {
+      description:
+        "Cancel the active local model telemetry lease on the Computer immediately so zero background collection runs when no viewer is attached.",
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "type",
+        "protocol_version",
+        "command_id",
+        "runner_id",
+        "connection_epoch",
+      ],
+      properties: {
+        type: {
+          const: "capability.system_telemetry.unsubscribe",
+        },
+        protocol_version: {
+          $ref: "#/$defs/ProtocolVersion",
+        },
+        command_id: {
+          $ref: "#/$defs/Id",
+        },
+        runner_id: {
+          $ref: "#/$defs/Id",
+        },
+        connection_epoch: {
+          $ref: "#/$defs/PositiveInteger",
+        },
+      },
+    },
+    RunnerSystemTelemetry: {
+      description:
+        "One revision-stamped live local model telemetry frame emitted by the Computer while a telemetry lease is active and runner.welcome service_features names system_telemetry.",
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "type",
+        "protocol_version",
+        "runner_id",
+        "connection_epoch",
+        "sent_at",
+        "revision",
+        "status",
+      ],
+      properties: {
+        type: {
+          const: "runner.system_telemetry",
+        },
+        protocol_version: {
+          $ref: "#/$defs/ProtocolVersion",
+        },
+        runner_id: {
+          $ref: "#/$defs/Id",
+        },
+        connection_epoch: {
+          $ref: "#/$defs/PositiveInteger",
+        },
+        sent_at: {
+          $ref: "#/$defs/Timestamp",
+        },
+        revision: {
+          $ref: "#/$defs/PositiveInteger",
+        },
+        status: {
+          type: "string",
+          enum: ["ok", "unsupported", "unavailable"],
+        },
+        snapshot: {
+          $ref: "#/$defs/LocalModelTelemetrySnapshot",
+        },
+        reason: {
+          $ref: "#/$defs/SystemTelemetryUnavailableReason",
         },
       },
     },

@@ -356,6 +356,26 @@ func TestPiTurnKVCacheTelemetryMultiTurnAndEngines(t *testing.T) {
 				t.Fatalf("record[%d] = %+v, want %+v", i, records[i], want[i])
 			}
 		}
+
+		var modelResponses []ModelResponse
+		for {
+			select {
+			case ev := <-turn.events:
+				if ev.Kind == EventModelResponse && ev.Response != nil {
+					modelResponses = append(modelResponses, *ev.Response)
+				}
+			default:
+				goto drained
+			}
+		}
+	drained:
+		if len(modelResponses) < 3 {
+			t.Fatalf("expected at least 3 EventModelResponse events, got %d", len(modelResponses))
+		}
+		last := modelResponses[len(modelResponses)-1]
+		if last.Usage.CacheRead != 7200 || last.Usage.Input != 800 || last.Usage.Output != 120 {
+			t.Fatalf("timings.cache_n fallback not propagated to ModelResponse.Usage: got %+v, want Input=800 CacheRead=7200 Output=120", last.Usage)
+		}
 	})
 
 	t.Run("rpc_frames_zero_match_tool_search_and_intra_run_agent_start_reset", func(t *testing.T) {

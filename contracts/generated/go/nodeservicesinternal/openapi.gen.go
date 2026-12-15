@@ -1052,6 +1052,327 @@ func (e LocalModelActionRefusalCode) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelTelemetryBottleneckCode.
+const (
+	LocalModelTelemetryBottleneckColdPrefill    LocalModelTelemetryBottleneckCode = "cold_prefill"
+	LocalModelTelemetryBottleneckHealthy        LocalModelTelemetryBottleneckCode = "healthy"
+	LocalModelTelemetryBottleneckIdle           LocalModelTelemetryBottleneckCode = "idle"
+	LocalModelTelemetryBottleneckQueueWait      LocalModelTelemetryBottleneckCode = "queue_wait"
+	LocalModelTelemetryBottleneckSsdColdExperts LocalModelTelemetryBottleneckCode = "ssd_cold_experts"
+	LocalModelTelemetryBottleneckSwapPressure   LocalModelTelemetryBottleneckCode = "swap_pressure"
+	LocalModelTelemetryBottleneckUnloaded       LocalModelTelemetryBottleneckCode = "unloaded"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelTelemetryBottleneckCode enum.
+func (e LocalModelTelemetryBottleneckCode) Valid() bool {
+	switch e {
+	case LocalModelTelemetryBottleneckColdPrefill:
+		return true
+	case LocalModelTelemetryBottleneckHealthy:
+		return true
+	case LocalModelTelemetryBottleneckIdle:
+		return true
+	case LocalModelTelemetryBottleneckQueueWait:
+		return true
+	case LocalModelTelemetryBottleneckSsdColdExperts:
+		return true
+	case LocalModelTelemetryBottleneckSwapPressure:
+		return true
+	case LocalModelTelemetryBottleneckUnloaded:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelTelemetryBottleneckSeverity.
+const (
+	LocalModelTelemetryBottleneckSeverityCritical LocalModelTelemetryBottleneckSeverity = "critical"
+	LocalModelTelemetryBottleneckSeverityOk       LocalModelTelemetryBottleneckSeverity = "ok"
+	LocalModelTelemetryBottleneckSeverityWarn     LocalModelTelemetryBottleneckSeverity = "warn"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelTelemetryBottleneckSeverity enum.
+func (e LocalModelTelemetryBottleneckSeverity) Valid() bool {
+	switch e {
+	case LocalModelTelemetryBottleneckSeverityCritical:
+		return true
+	case LocalModelTelemetryBottleneckSeverityOk:
+		return true
+	case LocalModelTelemetryBottleneckSeverityWarn:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelTelemetryComputerStatus.
+const (
+	LocalModelTelemetryComputerOffline LocalModelTelemetryComputerStatus = "offline"
+	LocalModelTelemetryComputerOnline  LocalModelTelemetryComputerStatus = "online"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelTelemetryComputerStatus enum.
+func (e LocalModelTelemetryComputerStatus) Valid() bool {
+	switch e {
+	case LocalModelTelemetryComputerOffline:
+		return true
+	case LocalModelTelemetryComputerOnline:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelTelemetryContextFillSource.
+const (
+	LocalModelTelemetryContextFillSourceLastRequest LocalModelTelemetryContextFillSource = "last_request"
+	LocalModelTelemetryContextFillSourceLive        LocalModelTelemetryContextFillSource = "live"
+	LocalModelTelemetryContextFillSourceNone        LocalModelTelemetryContextFillSource = "none"
+	LocalModelTelemetryContextFillSourceSlots       LocalModelTelemetryContextFillSource = "slots"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelTelemetryContextFillSource enum.
+func (e LocalModelTelemetryContextFillSource) Valid() bool {
+	switch e {
+	case LocalModelTelemetryContextFillSourceLastRequest:
+		return true
+	case LocalModelTelemetryContextFillSourceLive:
+		return true
+	case LocalModelTelemetryContextFillSourceNone:
+		return true
+	case LocalModelTelemetryContextFillSourceSlots:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelTelemetryEngineKind.
+const (
+	LocalModelTelemetryEngineLlamaCpp   LocalModelTelemetryEngineKind = "llama.cpp"
+	LocalModelTelemetryEngineMlx        LocalModelTelemetryEngineKind = "mlx"
+	LocalModelTelemetryEnginePolystrata LocalModelTelemetryEngineKind = "polystrata"
+	LocalModelTelemetryEngineSplash     LocalModelTelemetryEngineKind = "splash"
+	LocalModelTelemetryEngineStrata     LocalModelTelemetryEngineKind = "strata"
+	LocalModelTelemetryEngineUnknown    LocalModelTelemetryEngineKind = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelTelemetryEngineKind enum.
+func (e LocalModelTelemetryEngineKind) Valid() bool {
+	switch e {
+	case LocalModelTelemetryEngineLlamaCpp:
+		return true
+	case LocalModelTelemetryEngineMlx:
+		return true
+	case LocalModelTelemetryEnginePolystrata:
+		return true
+	case LocalModelTelemetryEngineSplash:
+		return true
+	case LocalModelTelemetryEngineStrata:
+		return true
+	case LocalModelTelemetryEngineUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelTelemetryEngineState.
+const (
+	LocalModelTelemetryEngineStateGenerating LocalModelTelemetryEngineState = "generating"
+	LocalModelTelemetryEngineStateIdle       LocalModelTelemetryEngineState = "idle"
+	LocalModelTelemetryEngineStateReading    LocalModelTelemetryEngineState = "reading"
+	LocalModelTelemetryEngineStateUnloaded   LocalModelTelemetryEngineState = "unloaded"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelTelemetryEngineState enum.
+func (e LocalModelTelemetryEngineState) Valid() bool {
+	switch e {
+	case LocalModelTelemetryEngineStateGenerating:
+		return true
+	case LocalModelTelemetryEngineStateIdle:
+		return true
+	case LocalModelTelemetryEngineStateReading:
+		return true
+	case LocalModelTelemetryEngineStateUnloaded:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelTelemetryLoadedModelRole.
+const (
+	LocalModelTelemetryLoadedModelRoleAsr       LocalModelTelemetryLoadedModelRole = "asr"
+	LocalModelTelemetryLoadedModelRoleEmbedding LocalModelTelemetryLoadedModelRole = "embedding"
+	LocalModelTelemetryLoadedModelRoleLlm       LocalModelTelemetryLoadedModelRole = "llm"
+	LocalModelTelemetryLoadedModelRoleOther     LocalModelTelemetryLoadedModelRole = "other"
+	LocalModelTelemetryLoadedModelRoleTts       LocalModelTelemetryLoadedModelRole = "tts"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelTelemetryLoadedModelRole enum.
+func (e LocalModelTelemetryLoadedModelRole) Valid() bool {
+	switch e {
+	case LocalModelTelemetryLoadedModelRoleAsr:
+		return true
+	case LocalModelTelemetryLoadedModelRoleEmbedding:
+		return true
+	case LocalModelTelemetryLoadedModelRoleLlm:
+		return true
+	case LocalModelTelemetryLoadedModelRoleOther:
+		return true
+	case LocalModelTelemetryLoadedModelRoleTts:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelTelemetryLoadedModelState.
+const (
+	LocalModelTelemetryLoadedModelStateLoaded  LocalModelTelemetryLoadedModelState = "loaded"
+	LocalModelTelemetryLoadedModelStateLoading LocalModelTelemetryLoadedModelState = "loading"
+	LocalModelTelemetryLoadedModelStateStandby LocalModelTelemetryLoadedModelState = "standby"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelTelemetryLoadedModelState enum.
+func (e LocalModelTelemetryLoadedModelState) Valid() bool {
+	switch e {
+	case LocalModelTelemetryLoadedModelStateLoaded:
+		return true
+	case LocalModelTelemetryLoadedModelStateLoading:
+		return true
+	case LocalModelTelemetryLoadedModelStateStandby:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelTelemetryMemoryPressure.
+const (
+	LocalModelTelemetryMemoryPressureCritical LocalModelTelemetryMemoryPressure = "critical"
+	LocalModelTelemetryMemoryPressureNormal   LocalModelTelemetryMemoryPressure = "normal"
+	LocalModelTelemetryMemoryPressureUnknown  LocalModelTelemetryMemoryPressure = "unknown"
+	LocalModelTelemetryMemoryPressureWarn     LocalModelTelemetryMemoryPressure = "warn"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelTelemetryMemoryPressure enum.
+func (e LocalModelTelemetryMemoryPressure) Valid() bool {
+	switch e {
+	case LocalModelTelemetryMemoryPressureCritical:
+		return true
+	case LocalModelTelemetryMemoryPressureNormal:
+		return true
+	case LocalModelTelemetryMemoryPressureUnknown:
+		return true
+	case LocalModelTelemetryMemoryPressureWarn:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelTelemetryProvenanceBasis.
+const (
+	LocalModelTelemetryProvenanceEstimate    LocalModelTelemetryProvenanceBasis = "estimate"
+	LocalModelTelemetryProvenanceLive        LocalModelTelemetryProvenanceBasis = "live"
+	LocalModelTelemetryProvenanceMeasured    LocalModelTelemetryProvenanceBasis = "measured"
+	LocalModelTelemetryProvenanceUnavailable LocalModelTelemetryProvenanceBasis = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelTelemetryProvenanceBasis enum.
+func (e LocalModelTelemetryProvenanceBasis) Valid() bool {
+	switch e {
+	case LocalModelTelemetryProvenanceEstimate:
+		return true
+	case LocalModelTelemetryProvenanceLive:
+		return true
+	case LocalModelTelemetryProvenanceMeasured:
+		return true
+	case LocalModelTelemetryProvenanceUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelTelemetryRequestSourceKind.
+const (
+	LocalModelTelemetryRequestSourceAgent       LocalModelTelemetryRequestSourceKind = "agent"
+	LocalModelTelemetryRequestSourceEngine      LocalModelTelemetryRequestSourceKind = "engine"
+	LocalModelTelemetryRequestSourceModelInvoke LocalModelTelemetryRequestSourceKind = "model_invoke"
+	LocalModelTelemetryRequestSourceVoice       LocalModelTelemetryRequestSourceKind = "voice"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelTelemetryRequestSourceKind enum.
+func (e LocalModelTelemetryRequestSourceKind) Valid() bool {
+	switch e {
+	case LocalModelTelemetryRequestSourceAgent:
+		return true
+	case LocalModelTelemetryRequestSourceEngine:
+		return true
+	case LocalModelTelemetryRequestSourceModelInvoke:
+		return true
+	case LocalModelTelemetryRequestSourceVoice:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelTelemetryRequestStatus.
+const (
+	LocalModelTelemetryRequestStatusClosed    LocalModelTelemetryRequestStatus = "closed"
+	LocalModelTelemetryRequestStatusDone      LocalModelTelemetryRequestStatus = "done"
+	LocalModelTelemetryRequestStatusError     LocalModelTelemetryRequestStatus = "error"
+	LocalModelTelemetryRequestStatusMaxTokens LocalModelTelemetryRequestStatus = "max_tokens"
+	LocalModelTelemetryRequestStatusReading   LocalModelTelemetryRequestStatus = "reading"
+	LocalModelTelemetryRequestStatusStopped   LocalModelTelemetryRequestStatus = "stopped"
+	LocalModelTelemetryRequestStatusStreaming LocalModelTelemetryRequestStatus = "streaming"
+	LocalModelTelemetryRequestStatusTimeout   LocalModelTelemetryRequestStatus = "timeout"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelTelemetryRequestStatus enum.
+func (e LocalModelTelemetryRequestStatus) Valid() bool {
+	switch e {
+	case LocalModelTelemetryRequestStatusClosed:
+		return true
+	case LocalModelTelemetryRequestStatusDone:
+		return true
+	case LocalModelTelemetryRequestStatusError:
+		return true
+	case LocalModelTelemetryRequestStatusMaxTokens:
+		return true
+	case LocalModelTelemetryRequestStatusReading:
+		return true
+	case LocalModelTelemetryRequestStatusStopped:
+		return true
+	case LocalModelTelemetryRequestStatusStreaming:
+		return true
+	case LocalModelTelemetryRequestStatusTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelTelemetrySnapshotSchemaVersion.
+const (
+	N20 LocalModelTelemetrySnapshotSchemaVersion = "2.0"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelTelemetrySnapshotSchemaVersion enum.
+func (e LocalModelTelemetrySnapshotSchemaVersion) Valid() bool {
+	switch e {
+	case N20:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelsKitActionAckOutcome.
 const (
 	LocalModelsKitActionOutcomeAccepted LocalModelsKitActionAckOutcome = "accepted"
@@ -2966,6 +3287,358 @@ type LocalModelId = string
 
 // LocalModelPoolId A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
 type LocalModelPoolId = string
+
+// LocalModelTelemetryActiveModel defines model for LocalModelTelemetryActiveModel.
+type LocalModelTelemetryActiveModel struct {
+	ActiveSlots     *int64                        `json:"active_slots,omitempty"`
+	ContextTokens   int64                         `json:"context_tokens"`
+	DisplayName     *string                       `json:"display_name,omitempty"`
+	ElapsedS        *float64                      `json:"elapsed_s,omitempty"`
+	Engine          LocalModelTelemetryEngineKind `json:"engine"`
+	EngineVersion   *string                       `json:"engine_version,omitempty"`
+	ExpertCacheMib  *float64                      `json:"expert_cache_mib,omitempty"`
+	ExpertSlots     *int64                        `json:"expert_slots,omitempty"`
+	GeneratedTokens *int64                        `json:"generated_tokens,omitempty"`
+	Id              string                        `json:"id"`
+	MaxTokens       *int64                        `json:"max_tokens,omitempty"`
+	Name            string                        `json:"name"`
+	Phase           *string                       `json:"phase,omitempty"`
+	PromptRead      *int64                        `json:"prompt_read,omitempty"`
+	PromptTokens    *int64                        `json:"prompt_tokens,omitempty"`
+	PromptTotal     *int64                        `json:"prompt_total,omitempty"`
+	Quant           *string                       `json:"quant,omitempty"`
+	QueuedRequests  int64                         `json:"queued_requests"`
+	ReusedTokens    *int64                        `json:"reused_tokens,omitempty"`
+	TotalSlots      *int64                        `json:"total_slots,omitempty"`
+}
+
+// LocalModelTelemetryBottleneck defines model for LocalModelTelemetryBottleneck.
+type LocalModelTelemetryBottleneck struct {
+	Code     LocalModelTelemetryBottleneckCode     `json:"code"`
+	Details  *LocalModelTelemetryBottleneckDetails `json:"details,omitempty"`
+	Severity LocalModelTelemetryBottleneckSeverity `json:"severity"`
+	Summary  string                                `json:"summary"`
+}
+
+// LocalModelTelemetryBottleneckCode defines model for LocalModelTelemetryBottleneckCode.
+type LocalModelTelemetryBottleneckCode string
+
+// LocalModelTelemetryBottleneckDetails defines model for LocalModelTelemetryBottleneckDetails.
+type LocalModelTelemetryBottleneckDetails struct {
+	DiskReadMbS    *float64                           `json:"disk_read_mb_s,omitempty"`
+	GpuUtilPct     *float64                           `json:"gpu_util_pct,omitempty"`
+	MemoryPressure *LocalModelTelemetryMemoryPressure `json:"memory_pressure,omitempty"`
+	PrefillTokS    *float64                           `json:"prefill_tok_s,omitempty"`
+	PromptRead     *int64                             `json:"prompt_read,omitempty"`
+	PromptTotal    *int64                             `json:"prompt_total,omitempty"`
+	QueuedRequests *int64                             `json:"queued_requests,omitempty"`
+	RamPct         *float64                           `json:"ram_pct,omitempty"`
+	ReusedTokens   *int64                             `json:"reused_tokens,omitempty"`
+	SwapGib        *float64                           `json:"swap_gib,omitempty"`
+	TokS           *float64                           `json:"tok_s,omitempty"`
+}
+
+// LocalModelTelemetryBottleneckSeverity defines model for LocalModelTelemetryBottleneckSeverity.
+type LocalModelTelemetryBottleneckSeverity string
+
+// LocalModelTelemetryComputer defines model for LocalModelTelemetryComputer.
+type LocalModelTelemetryComputer struct {
+	Arch string `json:"arch"`
+
+	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	Id Id `json:"id"`
+
+	// LastSeenAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LastSeenAt *Timestamp                        `json:"last_seen_at,omitempty"`
+	Name       string                            `json:"name"`
+	Os         string                            `json:"os"`
+	Status     LocalModelTelemetryComputerStatus `json:"status"`
+}
+
+// LocalModelTelemetryComputerStatus defines model for LocalModelTelemetryComputerStatus.
+type LocalModelTelemetryComputerStatus string
+
+// LocalModelTelemetryContextFill defines model for LocalModelTelemetryContextFill.
+type LocalModelTelemetryContextFill struct {
+	AnswerTokens   int64                                `json:"answer_tokens"`
+	CachedTokens   int64                                `json:"cached_tokens"`
+	FreeTokens     int64                                `json:"free_tokens"`
+	ReadingTokens  int64                                `json:"reading_tokens"`
+	Source         LocalModelTelemetryContextFillSource `json:"source"`
+	TotalTokens    int64                                `json:"total_tokens"`
+	UtilizationPct float64                              `json:"utilization_pct"`
+}
+
+// LocalModelTelemetryContextFillSource defines model for LocalModelTelemetryContextFillSource.
+type LocalModelTelemetryContextFillSource string
+
+// LocalModelTelemetryConversationCache defines model for LocalModelTelemetryConversationCache.
+type LocalModelTelemetryConversationCache struct {
+	BudgetMib      *float64 `json:"budget_mib,omitempty"`
+	Bytes          int64    `json:"bytes"`
+	Enabled        bool     `json:"enabled"`
+	Evictions      int64    `json:"evictions"`
+	Parked         int64    `json:"parked"`
+	Parks          int64    `json:"parks"`
+	RequestsReused int64    `json:"requests_reused"`
+	Restores       int64    `json:"restores"`
+	Slots          *int64   `json:"slots,omitempty"`
+	TotalRequests  int64    `json:"total_requests"`
+}
+
+// LocalModelTelemetryCpu defines model for LocalModelTelemetryCpu.
+type LocalModelTelemetryCpu struct {
+	LogicalThreads *int64   `json:"logical_threads,omitempty"`
+	Name           *string  `json:"name,omitempty"`
+	PhysicalCores  *int64   `json:"physical_cores,omitempty"`
+	UtilPct        *float64 `json:"util_pct,omitempty"`
+}
+
+// LocalModelTelemetryDisk defines model for LocalModelTelemetryDisk.
+type LocalModelTelemetryDisk struct {
+	ReadMbS  *float64 `json:"read_mb_s,omitempty"`
+	WriteMbS *float64 `json:"write_mb_s,omitempty"`
+}
+
+// LocalModelTelemetryEngineKind defines model for LocalModelTelemetryEngineKind.
+type LocalModelTelemetryEngineKind string
+
+// LocalModelTelemetryEngineState defines model for LocalModelTelemetryEngineState.
+type LocalModelTelemetryEngineState string
+
+// LocalModelTelemetryEnvelope Internal Node Services response envelope carrying one revision-stamped LocalModelTelemetrySnapshot from a connected Local Computer.
+type LocalModelTelemetryEnvelope struct {
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+
+	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ObservedAt Timestamp `json:"observed_at"`
+	Revision   int64     `json:"revision"`
+
+	// Snapshot Zero-Python 1 Hz local model inference and hardware telemetry snapshot (schema version 2.0). Prompt text, completion text, tool outputs, and raw API keys are never included.
+	Snapshot LocalModelTelemetrySnapshot `json:"snapshot"`
+}
+
+// LocalModelTelemetryGpu defines model for LocalModelTelemetryGpu.
+type LocalModelTelemetryGpu struct {
+	Count                int64                           `json:"count"`
+	ExpertCacheBytes     *int64                          `json:"expert_cache_bytes,omitempty"`
+	ExpertCacheHitPct    *float64                        `json:"expert_cache_hit_pct,omitempty"`
+	ExpertsCached        *int64                          `json:"experts_cached,omitempty"`
+	Gpus                 *[]LocalModelTelemetryGpuDevice `json:"gpus,omitempty"`
+	MemTotalBytes        *int64                          `json:"mem_total_bytes,omitempty"`
+	MemUsedBytes         *int64                          `json:"mem_used_bytes,omitempty"`
+	Name                 *string                         `json:"name,omitempty"`
+	Note                 *string                         `json:"note,omitempty"`
+	PowerLimitW          *float64                        `json:"power_limit_w,omitempty"`
+	PowerW               *float64                        `json:"power_w,omitempty"`
+	PowerWorkingAvgW     *float64                        `json:"power_working_avg_w,omitempty"`
+	TempC                *float64                        `json:"temp_c,omitempty"`
+	TempWorkingAvgC      *float64                        `json:"temp_working_avg_c,omitempty"`
+	UtilPct              *float64                        `json:"util_pct,omitempty"`
+	WddmSharedSpillBytes *int64                          `json:"wddm_shared_spill_bytes,omitempty"`
+}
+
+// LocalModelTelemetryGpuDevice defines model for LocalModelTelemetryGpuDevice.
+type LocalModelTelemetryGpuDevice struct {
+	Index         int64    `json:"index"`
+	MemTotalBytes *int64   `json:"mem_total_bytes,omitempty"`
+	MemUsedBytes  *int64   `json:"mem_used_bytes,omitempty"`
+	Name          *string  `json:"name,omitempty"`
+	PowerLimitW   *float64 `json:"power_limit_w,omitempty"`
+	PowerW        *float64 `json:"power_w,omitempty"`
+	TempC         *float64 `json:"temp_c,omitempty"`
+	UtilPct       *float64 `json:"util_pct,omitempty"`
+}
+
+// LocalModelTelemetryHardware defines model for LocalModelTelemetryHardware.
+type LocalModelTelemetryHardware struct {
+	Cpu           LocalModelTelemetryCpu    `json:"cpu"`
+	Disk          LocalModelTelemetryDisk   `json:"disk"`
+	Gpu           LocalModelTelemetryGpu    `json:"gpu"`
+	Memory        LocalModelTelemetryMemory `json:"memory"`
+	Pcie          *LocalModelTelemetryPcie  `json:"pcie,omitempty"`
+	UnifiedMemory bool                      `json:"unified_memory"`
+}
+
+// LocalModelTelemetryHistory defines model for LocalModelTelemetryHistory.
+type LocalModelTelemetryHistory struct {
+	// CpuUtilPct Rolling 1 Hz sparkline series (up to 60 samples); null entries preserve missing ticks without fabricating zeros.
+	CpuUtilPct LocalModelTelemetryNumberSeries `json:"cpu_util_pct"`
+
+	// DecodeTokS Rolling 1 Hz sparkline series (up to 60 samples); null entries preserve missing ticks without fabricating zeros.
+	DecodeTokS LocalModelTelemetryNumberSeries `json:"decode_tok_s"`
+
+	// DiskReadMbS Rolling 1 Hz sparkline series (up to 60 samples); null entries preserve missing ticks without fabricating zeros.
+	DiskReadMbS LocalModelTelemetryNumberSeries `json:"disk_read_mb_s"`
+
+	// GpuPowerW Rolling 1 Hz sparkline series (up to 60 samples); null entries preserve missing ticks without fabricating zeros.
+	GpuPowerW LocalModelTelemetryNumberSeries `json:"gpu_power_w"`
+
+	// GpuTempC Rolling 1 Hz sparkline series (up to 60 samples); null entries preserve missing ticks without fabricating zeros.
+	GpuTempC LocalModelTelemetryNumberSeries `json:"gpu_temp_c"`
+
+	// GpuUtilPct Rolling 1 Hz sparkline series (up to 60 samples); null entries preserve missing ticks without fabricating zeros.
+	GpuUtilPct LocalModelTelemetryNumberSeries `json:"gpu_util_pct"`
+
+	// PcieRxMbS Rolling 1 Hz sparkline series (up to 60 samples); null entries preserve missing ticks without fabricating zeros.
+	PcieRxMbS LocalModelTelemetryNumberSeries `json:"pcie_rx_mb_s"`
+
+	// PrefillTokS Rolling 1 Hz sparkline series (up to 60 samples); null entries preserve missing ticks without fabricating zeros.
+	PrefillTokS LocalModelTelemetryNumberSeries `json:"prefill_tok_s"`
+
+	// RamUsedBytes Rolling 1 Hz sparkline series (up to 60 samples); null entries preserve missing ticks without fabricating zeros.
+	RamUsedBytes LocalModelTelemetryNumberSeries `json:"ram_used_bytes"`
+
+	// VramUsedBytes Rolling 1 Hz sparkline series (up to 60 samples); null entries preserve missing ticks without fabricating zeros.
+	VramUsedBytes LocalModelTelemetryNumberSeries `json:"vram_used_bytes"`
+}
+
+// LocalModelTelemetryLoadedModel defines model for LocalModelTelemetryLoadedModel.
+type LocalModelTelemetryLoadedModel struct {
+	ActiveRequests *int64                              `json:"active_requests,omitempty"`
+	Engine         *string                             `json:"engine,omitempty"`
+	Id             string                              `json:"id"`
+	MemoryBytes    *int64                              `json:"memory_bytes,omitempty"`
+	Name           string                              `json:"name"`
+	Role           LocalModelTelemetryLoadedModelRole  `json:"role"`
+	State          LocalModelTelemetryLoadedModelState `json:"state"`
+}
+
+// LocalModelTelemetryLoadedModelRole defines model for LocalModelTelemetryLoadedModelRole.
+type LocalModelTelemetryLoadedModelRole string
+
+// LocalModelTelemetryLoadedModelState defines model for LocalModelTelemetryLoadedModelState.
+type LocalModelTelemetryLoadedModelState string
+
+// LocalModelTelemetryMemory defines model for LocalModelTelemetryMemory.
+type LocalModelTelemetryMemory struct {
+	Pressure       LocalModelTelemetryMemoryPressure `json:"pressure"`
+	RamTotalBytes  *int64                            `json:"ram_total_bytes,omitempty"`
+	RamUsedBytes   *int64                            `json:"ram_used_bytes,omitempty"`
+	SwapTotalBytes *int64                            `json:"swap_total_bytes,omitempty"`
+	SwapUsedBytes  *int64                            `json:"swap_used_bytes,omitempty"`
+}
+
+// LocalModelTelemetryMemoryPressure defines model for LocalModelTelemetryMemoryPressure.
+type LocalModelTelemetryMemoryPressure string
+
+// LocalModelTelemetryNumberSeries Rolling 1 Hz sparkline series (up to 60 samples); null entries preserve missing ticks without fabricating zeros.
+type LocalModelTelemetryNumberSeries = []*float64
+
+// LocalModelTelemetryPcie defines model for LocalModelTelemetryPcie.
+type LocalModelTelemetryPcie struct {
+	BottleneckCard *string  `json:"bottleneck_card,omitempty"`
+	Gen            *int64   `json:"gen,omitempty"`
+	GenMax         *int64   `json:"gen_max,omitempty"`
+	PcieSharePct   *float64 `json:"pcie_share_pct,omitempty"`
+	RxMbS          *float64 `json:"rx_mb_s,omitempty"`
+	TxMbS          *float64 `json:"tx_mb_s,omitempty"`
+	Width          *int64   `json:"width,omitempty"`
+	WidthMax       *int64   `json:"width_max,omitempty"`
+}
+
+// LocalModelTelemetryProvenance defines model for LocalModelTelemetryProvenance.
+type LocalModelTelemetryProvenance struct {
+	ContextFill LocalModelTelemetryProvenanceBasis `json:"context_fill"`
+	Cpu         LocalModelTelemetryProvenanceBasis `json:"cpu"`
+	Disk        LocalModelTelemetryProvenanceBasis `json:"disk"`
+	Engine      LocalModelTelemetryProvenanceBasis `json:"engine"`
+	Gpu         LocalModelTelemetryProvenanceBasis `json:"gpu"`
+	Memory      LocalModelTelemetryProvenanceBasis `json:"memory"`
+	Pcie        LocalModelTelemetryProvenanceBasis `json:"pcie"`
+	Requests    LocalModelTelemetryProvenanceBasis `json:"requests"`
+	Speed       LocalModelTelemetryProvenanceBasis `json:"speed"`
+}
+
+// LocalModelTelemetryProvenanceBasis defines model for LocalModelTelemetryProvenanceBasis.
+type LocalModelTelemetryProvenanceBasis string
+
+// LocalModelTelemetryRecentRequest defines model for LocalModelTelemetryRecentRequest.
+type LocalModelTelemetryRecentRequest struct {
+	// AgentId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	AgentId      *Id      `json:"agent_id,omitempty"`
+	AgentName    *string  `json:"agent_name,omitempty"`
+	DecodeTokS   *float64 `json:"decode_tok_s,omitempty"`
+	DurationS    float64  `json:"duration_s"`
+	Engine       *string  `json:"engine,omitempty"`
+	Id           string   `json:"id"`
+	Model        *string  `json:"model,omitempty"`
+	OutputTokens int64    `json:"output_tokens"`
+	PcieSharePct *float64 `json:"pcie_share_pct,omitempty"`
+	PrefillTokS  *float64 `json:"prefill_tok_s,omitempty"`
+	PromptTokens int64    `json:"prompt_tokens"`
+	ReusedTokens int64    `json:"reused_tokens"`
+
+	// RoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RoomId          *Id                                   `json:"room_id,omitempty"`
+	RoomName        *string                               `json:"room_name,omitempty"`
+	SourceKind      *LocalModelTelemetryRequestSourceKind `json:"source_kind,omitempty"`
+	StartedAtUnixMs int64                                 `json:"started_at_unix_ms"`
+	Status          LocalModelTelemetryRequestStatus      `json:"status"`
+	TtftMs          *float64                              `json:"ttft_ms,omitempty"`
+	VramHitRatePct  *float64                              `json:"vram_hit_rate_pct,omitempty"`
+}
+
+// LocalModelTelemetryRequestSourceKind defines model for LocalModelTelemetryRequestSourceKind.
+type LocalModelTelemetryRequestSourceKind string
+
+// LocalModelTelemetryRequestStatus defines model for LocalModelTelemetryRequestStatus.
+type LocalModelTelemetryRequestStatus string
+
+// LocalModelTelemetrySessionTotals defines model for LocalModelTelemetrySessionTotals.
+type LocalModelTelemetrySessionTotals struct {
+	AvgOutputTokens     *float64 `json:"avg_output_tokens,omitempty"`
+	AvgPromptTokens     *float64 `json:"avg_prompt_tokens,omitempty"`
+	DecodeMs            float64  `json:"decode_ms"`
+	EstimatedTimeSavedS *float64 `json:"estimated_time_saved_s,omitempty"`
+	OutputTokens        int64    `json:"output_tokens"`
+	PromptMs            float64  `json:"prompt_ms"`
+	PromptReusedPct     *float64 `json:"prompt_reused_pct,omitempty"`
+	PromptTokens        int64    `json:"prompt_tokens"`
+	Requests            int64    `json:"requests"`
+	ReusedTokens        int64    `json:"reused_tokens"`
+	SinceUnixMs         *int64   `json:"since_unix_ms,omitempty"`
+}
+
+// LocalModelTelemetrySnapshot Zero-Python 1 Hz local model inference and hardware telemetry snapshot (schema version 2.0). Prompt text, completion text, tool outputs, and raw API keys are never included.
+type LocalModelTelemetrySnapshot struct {
+	ActiveModel       *LocalModelTelemetryActiveModel       `json:"active_model,omitempty"`
+	Bottleneck        LocalModelTelemetryBottleneck         `json:"bottleneck"`
+	Computer          LocalModelTelemetryComputer           `json:"computer"`
+	ContextFill       LocalModelTelemetryContextFill        `json:"context_fill"`
+	ConversationCache *LocalModelTelemetryConversationCache `json:"conversation_cache,omitempty"`
+	EngineState       LocalModelTelemetryEngineState        `json:"engine_state"`
+	Hardware          LocalModelTelemetryHardware           `json:"hardware"`
+	History           LocalModelTelemetryHistory            `json:"history"`
+	LoadedModels      []LocalModelTelemetryLoadedModel      `json:"loaded_models"`
+
+	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ObservedAt     Timestamp                                `json:"observed_at"`
+	Provenance     LocalModelTelemetryProvenance            `json:"provenance"`
+	RecentRequests []LocalModelTelemetryRecentRequest       `json:"recent_requests"`
+	SchemaVersion  LocalModelTelemetrySnapshotSchemaVersion `json:"schema_version"`
+	SessionTotals  LocalModelTelemetrySessionTotals         `json:"session_totals"`
+	Speed          LocalModelTelemetrySpeed                 `json:"speed"`
+}
+
+// LocalModelTelemetrySnapshotSchemaVersion defines model for LocalModelTelemetrySnapshot.SchemaVersion.
+type LocalModelTelemetrySnapshotSchemaVersion string
+
+// LocalModelTelemetrySpeed defines model for LocalModelTelemetrySpeed.
+type LocalModelTelemetrySpeed struct {
+	BandwidthUtilizationPct   *float64 `json:"bandwidth_utilization_pct,omitempty"`
+	DecodeAvgTokS             *float64 `json:"decode_avg_tok_s,omitempty"`
+	DecodeMaxTokS             *float64 `json:"decode_max_tok_s,omitempty"`
+	DecodeMinTokS             *float64 `json:"decode_min_tok_s,omitempty"`
+	DecodeNowTokS             *float64 `json:"decode_now_tok_s,omitempty"`
+	EffectiveBandwidthGbS     *float64 `json:"effective_bandwidth_gb_s,omitempty"`
+	MemoryBandwidthCeilingGbS *float64 `json:"memory_bandwidth_ceiling_gb_s,omitempty"`
+	PrefillAvgTokS            *float64 `json:"prefill_avg_tok_s,omitempty"`
+	PrefillMaxTokS            *float64 `json:"prefill_max_tok_s,omitempty"`
+	PrefillMinTokS            *float64 `json:"prefill_min_tok_s,omitempty"`
+	PrefillNowTokS            *float64 `json:"prefill_now_tok_s,omitempty"`
+}
 
 // LocalModelsKitActionAck The Computer's immediate answer to a localmodels kit update command.
 type LocalModelsKitActionAck struct {
@@ -5419,6 +6092,12 @@ type ClientInterface interface {
 
 	ActOnLocalComputerModels(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetLocalComputerLocalModelTelemetry request
+	GetLocalComputerLocalModelTelemetry(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// StreamLocalComputerLocalModelTelemetry request
+	StreamLocalComputerLocalModelTelemetry(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ActOnLocalComputerModelsKitWithBody request with any body
 	ActOnLocalComputerModelsKitWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -6324,6 +7003,30 @@ func (c *Client) ActOnLocalComputerModelsWithBody(ctx context.Context, tenantId 
 
 func (c *Client) ActOnLocalComputerModels(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewActOnLocalComputerModelsRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetLocalComputerLocalModelTelemetry(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetLocalComputerLocalModelTelemetryRequest(c.Server, tenantId, ownerActorId, computerId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) StreamLocalComputerLocalModelTelemetry(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStreamLocalComputerLocalModelTelemetryRequest(c.Server, tenantId, ownerActorId, computerId)
 	if err != nil {
 		return nil, err
 	}
@@ -8620,6 +9323,102 @@ func NewActOnLocalComputerModelsRequestWithBody(server string, tenantId TenantId
 	return req, nil
 }
 
+// NewGetLocalComputerLocalModelTelemetryRequest generates requests for GetLocalComputerLocalModelTelemetry
+func NewGetLocalComputerLocalModelTelemetryRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-model-telemetry", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewStreamLocalComputerLocalModelTelemetryRequest generates requests for StreamLocalComputerLocalModelTelemetry
+func NewStreamLocalComputerLocalModelTelemetryRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-model-telemetry/stream", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewActOnLocalComputerModelsKitRequest calls the generic ActOnLocalComputerModelsKit builder with application/json body
 func NewActOnLocalComputerModelsKitRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -9636,6 +10435,12 @@ type ClientWithResponsesInterface interface {
 	ActOnLocalComputerModelsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsResponse, error)
 
 	ActOnLocalComputerModelsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsResponse, error)
+
+	// GetLocalComputerLocalModelTelemetryWithResponse request
+	GetLocalComputerLocalModelTelemetryWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*GetLocalComputerLocalModelTelemetryResponse, error)
+
+	// StreamLocalComputerLocalModelTelemetryWithResponse request
+	StreamLocalComputerLocalModelTelemetryWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*StreamLocalComputerLocalModelTelemetryResponse, error)
 
 	// ActOnLocalComputerModelsKitWithBodyWithResponse request with any body
 	ActOnLocalComputerModelsKitWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsKitResponse, error)
@@ -11180,6 +11985,74 @@ func (r ActOnLocalComputerModelsResponse) ContentType() string {
 	return ""
 }
 
+type GetLocalComputerLocalModelTelemetryResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalModelTelemetryEnvelope
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON503      *ServiceUnavailable
+	JSON504      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r GetLocalComputerLocalModelTelemetryResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetLocalComputerLocalModelTelemetryResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetLocalComputerLocalModelTelemetryResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type StreamLocalComputerLocalModelTelemetryResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r StreamLocalComputerLocalModelTelemetryResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r StreamLocalComputerLocalModelTelemetryResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r StreamLocalComputerLocalModelTelemetryResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ActOnLocalComputerModelsKitResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -12287,6 +13160,24 @@ func (c *ClientWithResponses) ActOnLocalComputerModelsWithResponse(ctx context.C
 		return nil, err
 	}
 	return ParseActOnLocalComputerModelsResponse(rsp)
+}
+
+// GetLocalComputerLocalModelTelemetryWithResponse request returning *GetLocalComputerLocalModelTelemetryResponse
+func (c *ClientWithResponses) GetLocalComputerLocalModelTelemetryWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*GetLocalComputerLocalModelTelemetryResponse, error) {
+	rsp, err := c.GetLocalComputerLocalModelTelemetry(ctx, tenantId, ownerActorId, computerId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetLocalComputerLocalModelTelemetryResponse(rsp)
+}
+
+// StreamLocalComputerLocalModelTelemetryWithResponse request returning *StreamLocalComputerLocalModelTelemetryResponse
+func (c *ClientWithResponses) StreamLocalComputerLocalModelTelemetryWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*StreamLocalComputerLocalModelTelemetryResponse, error) {
+	rsp, err := c.StreamLocalComputerLocalModelTelemetry(ctx, tenantId, ownerActorId, computerId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStreamLocalComputerLocalModelTelemetryResponse(rsp)
 }
 
 // ActOnLocalComputerModelsKitWithBodyWithResponse request with arbitrary body returning *ActOnLocalComputerModelsKitResponse
@@ -14707,6 +15598,114 @@ func ParseActOnLocalComputerModelsResponse(rsp *http.Response) (*ActOnLocalCompu
 			return nil, err
 		}
 		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetLocalComputerLocalModelTelemetryResponse parses an HTTP response from a GetLocalComputerLocalModelTelemetryWithResponse call
+func ParseGetLocalComputerLocalModelTelemetryResponse(rsp *http.Response) (*GetLocalComputerLocalModelTelemetryResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetLocalComputerLocalModelTelemetryResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalModelTelemetryEnvelope
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseStreamLocalComputerLocalModelTelemetryResponse parses an HTTP response from a StreamLocalComputerLocalModelTelemetryWithResponse call
+func ParseStreamLocalComputerLocalModelTelemetryResponse(rsp *http.Response) (*StreamLocalComputerLocalModelTelemetryResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &StreamLocalComputerLocalModelTelemetryResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
 		var dest ServiceUnavailable

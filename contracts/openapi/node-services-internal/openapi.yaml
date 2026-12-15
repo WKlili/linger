@@ -406,6 +406,70 @@ paths:
                 $ref: ../components/common.yaml#/components/schemas/ErrorResponse
       security:
         - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-model-telemetry:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    get:
+      summary: Read one live local model telemetry snapshot from an owned Local Computer
+      description: >-
+        Returns the latest cached snapshot when a telemetry lease is active on
+        the Computer, or acquires a brief lease to wait for one live tick.
+      operationId: getLocalComputerLocalModelTelemetry
+      responses:
+        "200":
+          description: Latest live local model telemetry snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/local-model-telemetry.yaml#/components/schemas/LocalModelTelemetryEnvelope
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+        "504":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-model-telemetry/stream:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    get:
+      summary: Stream live local model telemetry snapshots from an owned Local Computer via SSE
+      description: >-
+        Multiplexes concurrent viewers of the same Computer onto one renewable
+        Daemon subscription lease, coalescing to the latest snapshot per viewer
+        and unsubscribing immediately when the last viewer closes.
+      operationId: streamLocalComputerLocalModelTelemetry
+      responses:
+        "200":
+          description: Server-Sent Events stream of telemetry.snapshot and telemetry.status events.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              x-sse-events:
+                telemetry.snapshot:
+                  $ref: ../components/local-model-telemetry.yaml#/components/schemas/LocalModelTelemetryEnvelope
+                telemetry.status:
+                  $ref: ../components/local-model-telemetry.yaml#/components/schemas/LocalModelTelemetryStreamStatus
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
   /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/download-source:
     parameters:
       - $ref: "#/components/parameters/TenantId"

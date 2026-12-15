@@ -553,8 +553,14 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 	}
 	model := piQualifiedModel(message.Provider, message.Model)
 	response := ModelResponse{Model: model}
+	kvObs, hasKVObs := t.buildTurnKVCacheObservationLocked(message, fallbackModel, endpoints)
 	if usage := message.Usage; usage != nil {
 		count := usage.count()
+		if hasKVObs && count.CacheRead == 0 && count.CacheWrite == 0 && kvObs.cacheReadTokens > 0 {
+			count.CacheRead = kvObs.cacheReadTokens
+			count.Input = kvObs.inputTokens
+			count.CacheWrite = kvObs.cacheWriteTokens
+		}
 		response.Usage = count
 		t.lastUsage = map[string]TokenCount{model: count}
 		total := t.usage[model]
@@ -565,7 +571,6 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 		total.Reasoning += count.Reasoning
 		t.usage[model] = total
 	}
-	kvObs, hasKVObs := t.buildTurnKVCacheObservationLocked(message, fallbackModel, endpoints)
 	t.mu.Unlock()
 	if hasKVObs {
 		t.logTurnKVCache(kvObs)

@@ -21,36 +21,39 @@ const (
 
 // Message types.
 const (
-	TypeRunnerWelcome               = "runner.welcome"
-	TypeRunnerReconciled            = "runner.reconciled"
-	TypeRuntimeRegistrationSnapshot = "runtime.registration.snapshot"
-	TypeAgentRunnerEnsure           = "agent_runner.ensure"
-	TypeAgentRunnerRemove           = "agent_runner.remove"
-	TypeExecute                     = "execute"
-	TypePrepare                     = "prepare"
-	TypeOperationStart              = "operation.start"
-	TypeOperationInput              = "operation.input"
-	TypeCancel                      = "cancel"
-	TypeOperationAck                = "operation.ack"
-	TypeRunnerHello                 = "runner.hello"
-	TypeRunnerHeartbeat             = "runner.heartbeat"
-	TypeRunnerRuntimeDiagnostics    = "runner.runtime_diagnostics"
-	TypeRunnerLocalModels           = "runner.local_models"
-	TypeRunnerLocalModelsKit        = "runner.local_models_kit"
-	TypeRunnerLocalSpeech           = "runner.local_speech"
-	TypeRunnerLocalTts              = "runner.local_tts"
-	TypeRuntimeRegistrationObserved = "runtime.registration.observed"
-	TypeAgentRunnerState            = "agent_runner.state"
-	TypeExecuted                    = "executed"
-	TypeLocalTtsStreamChunk         = "local_tts.stream_chunk"
-	TypePrepared                    = "prepared"
-	TypeModelInvokeDelta            = "model_invoke.delta"
-	TypeOperationAccepted           = "operation.accepted"
-	TypeOperationEvent              = "operation.event"
-	TypeOperationInputResult        = "operation.input_result"
-	TypeOperationCompleted          = "operation.completed"
-	TypeOperationFailed             = "operation.failed"
-	TypeOperationCancelled          = "operation.cancelled"
+	TypeRunnerWelcome                        = "runner.welcome"
+	TypeRunnerReconciled                     = "runner.reconciled"
+	TypeRuntimeRegistrationSnapshot          = "runtime.registration.snapshot"
+	TypeAgentRunnerEnsure                    = "agent_runner.ensure"
+	TypeAgentRunnerRemove                    = "agent_runner.remove"
+	TypeExecute                              = "execute"
+	TypePrepare                              = "prepare"
+	TypeOperationStart                       = "operation.start"
+	TypeOperationInput                       = "operation.input"
+	TypeCancel                               = "cancel"
+	TypeOperationAck                         = "operation.ack"
+	TypeCapabilitySystemTelemetrySubscribe   = "capability.system_telemetry.subscribe"
+	TypeCapabilitySystemTelemetryUnsubscribe = "capability.system_telemetry.unsubscribe"
+	TypeRunnerHello                          = "runner.hello"
+	TypeRunnerHeartbeat                      = "runner.heartbeat"
+	TypeRunnerRuntimeDiagnostics             = "runner.runtime_diagnostics"
+	TypeRunnerLocalModels                    = "runner.local_models"
+	TypeRunnerLocalModelsKit                 = "runner.local_models_kit"
+	TypeRunnerLocalSpeech                    = "runner.local_speech"
+	TypeRunnerLocalTts                       = "runner.local_tts"
+	TypeRunnerSystemTelemetry                = "runner.system_telemetry"
+	TypeRuntimeRegistrationObserved          = "runtime.registration.observed"
+	TypeAgentRunnerState                     = "agent_runner.state"
+	TypeExecuted                             = "executed"
+	TypeLocalTtsStreamChunk                  = "local_tts.stream_chunk"
+	TypePrepared                             = "prepared"
+	TypeModelInvokeDelta                     = "model_invoke.delta"
+	TypeOperationAccepted                    = "operation.accepted"
+	TypeOperationEvent                       = "operation.event"
+	TypeOperationInputResult                 = "operation.input_result"
+	TypeOperationCompleted                   = "operation.completed"
+	TypeOperationFailed                      = "operation.failed"
+	TypeOperationCancelled                   = "operation.cancelled"
 )
 
 // Message discriminators within one type.
@@ -129,6 +132,8 @@ var AgentToDaemonMessages = []Message{
 	{Name: "LocalTtsStreamCancel", Type: "cancel", Match: map[string]string{"target": "local_tts_stream"}},
 	{Name: "OperationAck", Type: "operation.ack", Match: nil},
 	{Name: "ComputerToolCall", Type: "execute", Match: map[string]string{"kind": "computer_tool"}},
+	{Name: "CapabilitySystemTelemetrySubscribe", Type: "capability.system_telemetry.subscribe", Match: nil},
+	{Name: "CapabilitySystemTelemetryUnsubscribe", Type: "capability.system_telemetry.unsubscribe", Match: nil},
 }
 
 // DaemonToAgentMessages lists every frame the Daemon sends.
@@ -140,6 +145,7 @@ var DaemonToAgentMessages = []Message{
 	{Name: "RunnerLocalModelsKit", Type: "runner.local_models_kit", Match: nil},
 	{Name: "RunnerLocalSpeech", Type: "runner.local_speech", Match: nil},
 	{Name: "RunnerLocalTts", Type: "runner.local_tts", Match: nil},
+	{Name: "RunnerSystemTelemetry", Type: "runner.system_telemetry", Match: nil},
 	{Name: "RuntimeRegistrationObserved", Type: "runtime.registration.observed", Match: nil},
 	{Name: "AgentRunnerReady", Type: "agent_runner.state", Match: map[string]string{"state": "ready"}},
 	{Name: "AgentRunnerRemoved", Type: "agent_runner.state", Match: map[string]string{"state": "removed"}},
@@ -4554,6 +4560,496 @@ func (ComputerToolResult) FixedFields() map[string]string {
 // RequiredFields lists the keys a ComputerToolResult must carry.
 func (ComputerToolResult) RequiredFields() []string {
 	return []string{"type", "protocol_version", "command_id", "runner_id", "connection_epoch", "tenant_id", "owner_actor_id", "agent_id", "result", "kind"}
+}
+
+// LocalModelTelemetryProvenance mirrors the LocalModelTelemetryProvenance schema shape.
+type LocalModelTelemetryProvenance struct {
+	Engine      string `json:"engine"`
+	Speed       string `json:"speed"`
+	ContextFill string `json:"context_fill"`
+	Gpu         string `json:"gpu"`
+	Pcie        string `json:"pcie"`
+	Cpu         string `json:"cpu"`
+	Memory      string `json:"memory"`
+	Disk        string `json:"disk"`
+	Requests    string `json:"requests"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryProvenance.
+func (LocalModelTelemetryProvenance) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryProvenance must carry.
+func (LocalModelTelemetryProvenance) RequiredFields() []string {
+	return []string{"engine", "speed", "context_fill", "gpu", "pcie", "cpu", "memory", "disk", "requests"}
+}
+
+// LocalModelTelemetryComputer mirrors the LocalModelTelemetryComputer schema shape.
+type LocalModelTelemetryComputer struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Os         string `json:"os"`
+	Arch       string `json:"arch"`
+	Status     string `json:"status"`
+	LastSeenAt string `json:"last_seen_at,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryComputer.
+func (LocalModelTelemetryComputer) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryComputer must carry.
+func (LocalModelTelemetryComputer) RequiredFields() []string {
+	return []string{"id", "name", "os", "arch", "status"}
+}
+
+// LocalModelTelemetryActiveModel mirrors the LocalModelTelemetryActiveModel schema shape.
+type LocalModelTelemetryActiveModel struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	DisplayName     string   `json:"display_name,omitempty"`
+	Quant           string   `json:"quant,omitempty"`
+	Engine          string   `json:"engine"`
+	EngineVersion   string   `json:"engine_version,omitempty"`
+	ContextTokens   uint64   `json:"context_tokens"`
+	TotalSlots      *uint64  `json:"total_slots,omitempty"`
+	ActiveSlots     *uint64  `json:"active_slots,omitempty"`
+	QueuedRequests  uint64   `json:"queued_requests"`
+	Phase           string   `json:"phase,omitempty"`
+	PromptTokens    *uint64  `json:"prompt_tokens,omitempty"`
+	PromptRead      *uint64  `json:"prompt_read,omitempty"`
+	PromptTotal     *uint64  `json:"prompt_total,omitempty"`
+	GeneratedTokens *uint64  `json:"generated_tokens,omitempty"`
+	MaxTokens       *uint64  `json:"max_tokens,omitempty"`
+	ElapsedS        *float64 `json:"elapsed_s,omitempty"`
+	ReusedTokens    *uint64  `json:"reused_tokens,omitempty"`
+	ExpertSlots     *uint64  `json:"expert_slots,omitempty"`
+	ExpertCacheMib  *float64 `json:"expert_cache_mib,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryActiveModel.
+func (LocalModelTelemetryActiveModel) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryActiveModel must carry.
+func (LocalModelTelemetryActiveModel) RequiredFields() []string {
+	return []string{"id", "name", "engine", "context_tokens", "queued_requests"}
+}
+
+// LocalModelTelemetryLoadedModel mirrors the LocalModelTelemetryLoadedModel schema shape.
+type LocalModelTelemetryLoadedModel struct {
+	ID             string  `json:"id"`
+	Name           string  `json:"name"`
+	Role           string  `json:"role"`
+	Engine         string  `json:"engine,omitempty"`
+	State          string  `json:"state"`
+	MemoryBytes    *uint64 `json:"memory_bytes,omitempty"`
+	ActiveRequests *uint64 `json:"active_requests,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryLoadedModel.
+func (LocalModelTelemetryLoadedModel) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryLoadedModel must carry.
+func (LocalModelTelemetryLoadedModel) RequiredFields() []string {
+	return []string{"id", "name", "role", "state"}
+}
+
+// LocalModelTelemetrySpeed mirrors the LocalModelTelemetrySpeed schema shape.
+type LocalModelTelemetrySpeed struct {
+	DecodeNowTokS             *float64 `json:"decode_now_tok_s,omitempty"`
+	DecodeAvgTokS             *float64 `json:"decode_avg_tok_s,omitempty"`
+	DecodeMinTokS             *float64 `json:"decode_min_tok_s,omitempty"`
+	DecodeMaxTokS             *float64 `json:"decode_max_tok_s,omitempty"`
+	PrefillNowTokS            *float64 `json:"prefill_now_tok_s,omitempty"`
+	PrefillAvgTokS            *float64 `json:"prefill_avg_tok_s,omitempty"`
+	PrefillMinTokS            *float64 `json:"prefill_min_tok_s,omitempty"`
+	PrefillMaxTokS            *float64 `json:"prefill_max_tok_s,omitempty"`
+	EffectiveBandwidthGbS     *float64 `json:"effective_bandwidth_gb_s,omitempty"`
+	MemoryBandwidthCeilingGbS *float64 `json:"memory_bandwidth_ceiling_gb_s,omitempty"`
+	BandwidthUtilizationPct   *float64 `json:"bandwidth_utilization_pct,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetrySpeed.
+func (LocalModelTelemetrySpeed) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetrySpeed must carry.
+func (LocalModelTelemetrySpeed) RequiredFields() []string { return nil }
+
+// LocalModelTelemetrySessionTotals mirrors the LocalModelTelemetrySessionTotals schema shape.
+type LocalModelTelemetrySessionTotals struct {
+	SinceUnixMs         *uint64  `json:"since_unix_ms,omitempty"`
+	Requests            uint64   `json:"requests"`
+	PromptTokens        uint64   `json:"prompt_tokens"`
+	ReusedTokens        uint64   `json:"reused_tokens"`
+	OutputTokens        uint64   `json:"output_tokens"`
+	PromptMs            float64  `json:"prompt_ms"`
+	DecodeMs            float64  `json:"decode_ms"`
+	PromptReusedPct     *float64 `json:"prompt_reused_pct,omitempty"`
+	AvgPromptTokens     *float64 `json:"avg_prompt_tokens,omitempty"`
+	AvgOutputTokens     *float64 `json:"avg_output_tokens,omitempty"`
+	EstimatedTimeSavedS *float64 `json:"estimated_time_saved_s,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetrySessionTotals.
+func (LocalModelTelemetrySessionTotals) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetrySessionTotals must carry.
+func (LocalModelTelemetrySessionTotals) RequiredFields() []string {
+	return []string{"requests", "prompt_tokens", "reused_tokens", "output_tokens", "prompt_ms", "decode_ms"}
+}
+
+// LocalModelTelemetryContextFill mirrors the LocalModelTelemetryContextFill schema shape.
+type LocalModelTelemetryContextFill struct {
+	TotalTokens    uint64  `json:"total_tokens"`
+	CachedTokens   uint64  `json:"cached_tokens"`
+	ReadingTokens  uint64  `json:"reading_tokens"`
+	AnswerTokens   uint64  `json:"answer_tokens"`
+	FreeTokens     uint64  `json:"free_tokens"`
+	UtilizationPct float64 `json:"utilization_pct"`
+	Source         string  `json:"source"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryContextFill.
+func (LocalModelTelemetryContextFill) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryContextFill must carry.
+func (LocalModelTelemetryContextFill) RequiredFields() []string {
+	return []string{"total_tokens", "cached_tokens", "reading_tokens", "answer_tokens", "free_tokens", "utilization_pct", "source"}
+}
+
+// LocalModelTelemetryGpuDevice mirrors the LocalModelTelemetryGpuDevice schema shape.
+type LocalModelTelemetryGpuDevice struct {
+	Index         uint64   `json:"index"`
+	Name          string   `json:"name,omitempty"`
+	UtilPct       *float64 `json:"util_pct,omitempty"`
+	MemUsedBytes  *uint64  `json:"mem_used_bytes,omitempty"`
+	MemTotalBytes *uint64  `json:"mem_total_bytes,omitempty"`
+	TempC         *float64 `json:"temp_c,omitempty"`
+	PowerW        *float64 `json:"power_w,omitempty"`
+	PowerLimitW   *float64 `json:"power_limit_w,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryGpuDevice.
+func (LocalModelTelemetryGpuDevice) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryGpuDevice must carry.
+func (LocalModelTelemetryGpuDevice) RequiredFields() []string { return []string{"index"} }
+
+// LocalModelTelemetryGpu mirrors the LocalModelTelemetryGpu schema shape.
+type LocalModelTelemetryGpu struct {
+	Name                 string                         `json:"name,omitempty"`
+	Count                uint64                         `json:"count"`
+	UtilPct              *float64                       `json:"util_pct,omitempty"`
+	MemUsedBytes         *uint64                        `json:"mem_used_bytes,omitempty"`
+	MemTotalBytes        *uint64                        `json:"mem_total_bytes,omitempty"`
+	TempC                *float64                       `json:"temp_c,omitempty"`
+	TempWorkingAvgC      *float64                       `json:"temp_working_avg_c,omitempty"`
+	PowerW               *float64                       `json:"power_w,omitempty"`
+	PowerLimitW          *float64                       `json:"power_limit_w,omitempty"`
+	PowerWorkingAvgW     *float64                       `json:"power_working_avg_w,omitempty"`
+	ExpertsCached        *uint64                        `json:"experts_cached,omitempty"`
+	ExpertCacheBytes     *uint64                        `json:"expert_cache_bytes,omitempty"`
+	ExpertCacheHitPct    *float64                       `json:"expert_cache_hit_pct,omitempty"`
+	WddmSharedSpillBytes *uint64                        `json:"wddm_shared_spill_bytes,omitempty"`
+	Note                 string                         `json:"note,omitempty"`
+	Gpus                 []LocalModelTelemetryGpuDevice `json:"gpus,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryGpu.
+func (LocalModelTelemetryGpu) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryGpu must carry.
+func (LocalModelTelemetryGpu) RequiredFields() []string { return []string{"count"} }
+
+// LocalModelTelemetryPcie mirrors the LocalModelTelemetryPcie schema shape.
+type LocalModelTelemetryPcie struct {
+	Gen            *uint64  `json:"gen,omitempty"`
+	GenMax         *uint64  `json:"gen_max,omitempty"`
+	Width          *uint64  `json:"width,omitempty"`
+	WidthMax       *uint64  `json:"width_max,omitempty"`
+	RxMbS          *float64 `json:"rx_mb_s,omitempty"`
+	TxMbS          *float64 `json:"tx_mb_s,omitempty"`
+	PcieSharePct   *float64 `json:"pcie_share_pct,omitempty"`
+	BottleneckCard string   `json:"bottleneck_card,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryPcie.
+func (LocalModelTelemetryPcie) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryPcie must carry.
+func (LocalModelTelemetryPcie) RequiredFields() []string { return nil }
+
+// LocalModelTelemetryCpu mirrors the LocalModelTelemetryCpu schema shape.
+type LocalModelTelemetryCpu struct {
+	UtilPct        *float64 `json:"util_pct,omitempty"`
+	PhysicalCores  *uint64  `json:"physical_cores,omitempty"`
+	LogicalThreads *uint64  `json:"logical_threads,omitempty"`
+	Name           string   `json:"name,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryCpu.
+func (LocalModelTelemetryCpu) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryCpu must carry.
+func (LocalModelTelemetryCpu) RequiredFields() []string { return nil }
+
+// LocalModelTelemetryMemory mirrors the LocalModelTelemetryMemory schema shape.
+type LocalModelTelemetryMemory struct {
+	RamUsedBytes   *uint64 `json:"ram_used_bytes,omitempty"`
+	RamTotalBytes  *uint64 `json:"ram_total_bytes,omitempty"`
+	SwapUsedBytes  *uint64 `json:"swap_used_bytes,omitempty"`
+	SwapTotalBytes *uint64 `json:"swap_total_bytes,omitempty"`
+	Pressure       string  `json:"pressure"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryMemory.
+func (LocalModelTelemetryMemory) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryMemory must carry.
+func (LocalModelTelemetryMemory) RequiredFields() []string { return []string{"pressure"} }
+
+// LocalModelTelemetryDisk mirrors the LocalModelTelemetryDisk schema shape.
+type LocalModelTelemetryDisk struct {
+	ReadMbS  *float64 `json:"read_mb_s,omitempty"`
+	WriteMbS *float64 `json:"write_mb_s,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryDisk.
+func (LocalModelTelemetryDisk) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryDisk must carry.
+func (LocalModelTelemetryDisk) RequiredFields() []string { return nil }
+
+// LocalModelTelemetryHardware mirrors the LocalModelTelemetryHardware schema shape.
+type LocalModelTelemetryHardware struct {
+	UnifiedMemory bool                      `json:"unified_memory"`
+	Gpu           LocalModelTelemetryGpu    `json:"gpu"`
+	Pcie          *LocalModelTelemetryPcie  `json:"pcie,omitempty"`
+	Cpu           LocalModelTelemetryCpu    `json:"cpu"`
+	Memory        LocalModelTelemetryMemory `json:"memory"`
+	Disk          LocalModelTelemetryDisk   `json:"disk"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryHardware.
+func (LocalModelTelemetryHardware) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryHardware must carry.
+func (LocalModelTelemetryHardware) RequiredFields() []string {
+	return []string{"unified_memory", "gpu", "cpu", "memory", "disk"}
+}
+
+// LocalModelTelemetryBottleneckDetails mirrors the LocalModelTelemetryBottleneckDetails schema shape.
+type LocalModelTelemetryBottleneckDetails struct {
+	SwapGib        *float64 `json:"swap_gib,omitempty"`
+	RamPct         *float64 `json:"ram_pct,omitempty"`
+	MemoryPressure string   `json:"memory_pressure,omitempty"`
+	DiskReadMbS    *float64 `json:"disk_read_mb_s,omitempty"`
+	GpuUtilPct     *float64 `json:"gpu_util_pct,omitempty"`
+	TokS           *float64 `json:"tok_s,omitempty"`
+	PrefillTokS    *float64 `json:"prefill_tok_s,omitempty"`
+	PromptRead     *uint64  `json:"prompt_read,omitempty"`
+	PromptTotal    *uint64  `json:"prompt_total,omitempty"`
+	ReusedTokens   *uint64  `json:"reused_tokens,omitempty"`
+	QueuedRequests *uint64  `json:"queued_requests,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryBottleneckDetails.
+func (LocalModelTelemetryBottleneckDetails) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryBottleneckDetails must carry.
+func (LocalModelTelemetryBottleneckDetails) RequiredFields() []string { return nil }
+
+// LocalModelTelemetryBottleneck mirrors the LocalModelTelemetryBottleneck schema shape.
+type LocalModelTelemetryBottleneck struct {
+	Code     string                                `json:"code"`
+	Severity string                                `json:"severity"`
+	Summary  string                                `json:"summary"`
+	Details  *LocalModelTelemetryBottleneckDetails `json:"details,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryBottleneck.
+func (LocalModelTelemetryBottleneck) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryBottleneck must carry.
+func (LocalModelTelemetryBottleneck) RequiredFields() []string {
+	return []string{"code", "severity", "summary"}
+}
+
+// LocalModelTelemetryHistory mirrors the LocalModelTelemetryHistory schema shape.
+type LocalModelTelemetryHistory struct {
+	DecodeTokS    []json.RawMessage `json:"decode_tok_s"`
+	PrefillTokS   []json.RawMessage `json:"prefill_tok_s"`
+	GpuUtilPct    []json.RawMessage `json:"gpu_util_pct"`
+	VramUsedBytes []json.RawMessage `json:"vram_used_bytes"`
+	GpuTempC      []json.RawMessage `json:"gpu_temp_c"`
+	GpuPowerW     []json.RawMessage `json:"gpu_power_w"`
+	PcieRxMbS     []json.RawMessage `json:"pcie_rx_mb_s"`
+	CpuUtilPct    []json.RawMessage `json:"cpu_util_pct"`
+	DiskReadMbS   []json.RawMessage `json:"disk_read_mb_s"`
+	RamUsedBytes  []json.RawMessage `json:"ram_used_bytes"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryHistory.
+func (LocalModelTelemetryHistory) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryHistory must carry.
+func (LocalModelTelemetryHistory) RequiredFields() []string {
+	return []string{"decode_tok_s", "prefill_tok_s", "gpu_util_pct", "vram_used_bytes", "gpu_temp_c", "gpu_power_w", "pcie_rx_mb_s", "cpu_util_pct", "disk_read_mb_s", "ram_used_bytes"}
+}
+
+// LocalModelTelemetryRecentRequest mirrors the LocalModelTelemetryRecentRequest schema shape.
+type LocalModelTelemetryRecentRequest struct {
+	ID              string   `json:"id"`
+	StartedAtUnixMs uint64   `json:"started_at_unix_ms"`
+	DurationS       float64  `json:"duration_s"`
+	Status          string   `json:"status"`
+	Model           string   `json:"model,omitempty"`
+	Engine          string   `json:"engine,omitempty"`
+	PromptTokens    uint64   `json:"prompt_tokens"`
+	ReusedTokens    uint64   `json:"reused_tokens"`
+	OutputTokens    uint64   `json:"output_tokens"`
+	TtftMs          *float64 `json:"ttft_ms,omitempty"`
+	PrefillTokS     *float64 `json:"prefill_tok_s,omitempty"`
+	DecodeTokS      *float64 `json:"decode_tok_s,omitempty"`
+	VramHitRatePct  *float64 `json:"vram_hit_rate_pct,omitempty"`
+	PcieSharePct    *float64 `json:"pcie_share_pct,omitempty"`
+	AgentID         string   `json:"agent_id,omitempty"`
+	AgentName       string   `json:"agent_name,omitempty"`
+	RoomID          string   `json:"room_id,omitempty"`
+	RoomName        string   `json:"room_name,omitempty"`
+	SourceKind      string   `json:"source_kind,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryRecentRequest.
+func (LocalModelTelemetryRecentRequest) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryRecentRequest must carry.
+func (LocalModelTelemetryRecentRequest) RequiredFields() []string {
+	return []string{"id", "started_at_unix_ms", "duration_s", "status", "prompt_tokens", "reused_tokens", "output_tokens"}
+}
+
+// LocalModelTelemetryConversationCache mirrors the LocalModelTelemetryConversationCache schema shape.
+type LocalModelTelemetryConversationCache struct {
+	Enabled        bool     `json:"enabled"`
+	BudgetMib      *float64 `json:"budget_mib,omitempty"`
+	Slots          *uint64  `json:"slots,omitempty"`
+	Parked         uint64   `json:"parked"`
+	Bytes          uint64   `json:"bytes"`
+	Evictions      uint64   `json:"evictions"`
+	Parks          uint64   `json:"parks"`
+	Restores       uint64   `json:"restores"`
+	RequestsReused uint64   `json:"requests_reused"`
+	TotalRequests  uint64   `json:"total_requests"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetryConversationCache.
+func (LocalModelTelemetryConversationCache) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelTelemetryConversationCache must carry.
+func (LocalModelTelemetryConversationCache) RequiredFields() []string {
+	return []string{"enabled", "parked", "bytes", "evictions", "parks", "restores", "requests_reused", "total_requests"}
+}
+
+// LocalModelTelemetrySnapshot mirrors the LocalModelTelemetrySnapshot schema shape.
+type LocalModelTelemetrySnapshot struct {
+	SchemaVersion     string                                `json:"schema_version"`
+	ObservedAt        string                                `json:"observed_at"`
+	Computer          LocalModelTelemetryComputer           `json:"computer"`
+	EngineState       string                                `json:"engine_state"`
+	ActiveModel       *LocalModelTelemetryActiveModel       `json:"active_model,omitempty"`
+	LoadedModels      []LocalModelTelemetryLoadedModel      `json:"loaded_models"`
+	Speed             LocalModelTelemetrySpeed              `json:"speed"`
+	SessionTotals     LocalModelTelemetrySessionTotals      `json:"session_totals"`
+	ContextFill       LocalModelTelemetryContextFill        `json:"context_fill"`
+	Hardware          LocalModelTelemetryHardware           `json:"hardware"`
+	Bottleneck        LocalModelTelemetryBottleneck         `json:"bottleneck"`
+	History           LocalModelTelemetryHistory            `json:"history"`
+	RecentRequests    []LocalModelTelemetryRecentRequest    `json:"recent_requests"`
+	ConversationCache *LocalModelTelemetryConversationCache `json:"conversation_cache,omitempty"`
+	Provenance        LocalModelTelemetryProvenance         `json:"provenance"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelTelemetrySnapshot.
+func (LocalModelTelemetrySnapshot) FixedFields() map[string]string {
+	return map[string]string{"schema_version": "2.0"}
+}
+
+// RequiredFields lists the keys a LocalModelTelemetrySnapshot must carry.
+func (LocalModelTelemetrySnapshot) RequiredFields() []string {
+	return []string{"schema_version", "observed_at", "computer", "engine_state", "loaded_models", "speed", "session_totals", "context_fill", "hardware", "bottleneck", "history", "recent_requests", "provenance"}
+}
+
+// SystemTelemetryUnavailableReason mirrors the SystemTelemetryUnavailableReason schema shape.
+type SystemTelemetryUnavailableReason struct {
+	Code   string `json:"code"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a SystemTelemetryUnavailableReason.
+func (SystemTelemetryUnavailableReason) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a SystemTelemetryUnavailableReason must carry.
+func (SystemTelemetryUnavailableReason) RequiredFields() []string { return []string{"code"} }
+
+// CapabilitySystemTelemetrySubscribe mirrors the CapabilitySystemTelemetrySubscribe schema shape.
+type CapabilitySystemTelemetrySubscribe struct {
+	Type            string  `json:"type"`
+	ProtocolVersion string  `json:"protocol_version"`
+	CommandID       string  `json:"command_id"`
+	RunnerID        string  `json:"runner_id"`
+	ConnectionEpoch uint64  `json:"connection_epoch"`
+	LeaseTtlMs      uint64  `json:"lease_ttl_ms"`
+	IntervalMs      *uint64 `json:"interval_ms,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilitySystemTelemetrySubscribe.
+func (CapabilitySystemTelemetrySubscribe) FixedFields() map[string]string {
+	return map[string]string{"type": "capability.system_telemetry.subscribe", "protocol_version": "2"}
+}
+
+// RequiredFields lists the keys a CapabilitySystemTelemetrySubscribe must carry.
+func (CapabilitySystemTelemetrySubscribe) RequiredFields() []string {
+	return []string{"type", "protocol_version", "command_id", "runner_id", "connection_epoch", "lease_ttl_ms"}
+}
+
+// CapabilitySystemTelemetryUnsubscribe mirrors the CapabilitySystemTelemetryUnsubscribe schema shape.
+type CapabilitySystemTelemetryUnsubscribe struct {
+	Type            string `json:"type"`
+	ProtocolVersion string `json:"protocol_version"`
+	CommandID       string `json:"command_id"`
+	RunnerID        string `json:"runner_id"`
+	ConnectionEpoch uint64 `json:"connection_epoch"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilitySystemTelemetryUnsubscribe.
+func (CapabilitySystemTelemetryUnsubscribe) FixedFields() map[string]string {
+	return map[string]string{"type": "capability.system_telemetry.unsubscribe", "protocol_version": "2"}
+}
+
+// RequiredFields lists the keys a CapabilitySystemTelemetryUnsubscribe must carry.
+func (CapabilitySystemTelemetryUnsubscribe) RequiredFields() []string {
+	return []string{"type", "protocol_version", "command_id", "runner_id", "connection_epoch"}
+}
+
+// RunnerSystemTelemetry mirrors the RunnerSystemTelemetry schema shape.
+type RunnerSystemTelemetry struct {
+	Type            string                            `json:"type"`
+	ProtocolVersion string                            `json:"protocol_version"`
+	RunnerID        string                            `json:"runner_id"`
+	ConnectionEpoch uint64                            `json:"connection_epoch"`
+	SentAt          string                            `json:"sent_at"`
+	Revision        uint64                            `json:"revision"`
+	Status          string                            `json:"status"`
+	Snapshot        *LocalModelTelemetrySnapshot      `json:"snapshot,omitempty"`
+	Reason          *SystemTelemetryUnavailableReason `json:"reason,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a RunnerSystemTelemetry.
+func (RunnerSystemTelemetry) FixedFields() map[string]string {
+	return map[string]string{"type": "runner.system_telemetry", "protocol_version": "2"}
+}
+
+// RequiredFields lists the keys a RunnerSystemTelemetry must carry.
+func (RunnerSystemTelemetry) RequiredFields() []string {
+	return []string{"type", "protocol_version", "runner_id", "connection_epoch", "sent_at", "revision", "status"}
 }
 
 // Shape is a generated message shape.

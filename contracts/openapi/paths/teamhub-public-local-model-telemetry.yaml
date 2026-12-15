@@ -1,0 +1,70 @@
+snapshot:
+  parameters:
+    - $ref: "../teamhub-public/teamhub-api.openapi.yaml#/components/parameters/TenantId"
+    - $ref: "../teamhub-public/teamhub-api.openapi.yaml#/components/parameters/ComputerId"
+  get:
+    tags: [Local Computers]
+    operationId: getLocalComputerLocalModelTelemetry
+    summary: Read one live local model and hardware telemetry snapshot from an owned Local Computer.
+    description: >-
+      Returns the latest live LocalModelTelemetrySnapshot (schema version 2.0)
+      when a telemetry stream lease is active on the Computer, or acquires a
+      brief on-demand lease for one live tick. Only the Computer's owner may
+      read live telemetry. Older Daemons below 0.80.0 answer 409
+      LOCAL_MODEL_TELEMETRY_UNSUPPORTED.
+    responses:
+      "200":
+        description: Current live local model telemetry snapshot with Computer metadata.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/local-model-telemetry.yaml#/components/schemas/LocalModelTelemetryView"
+      "401":
+        $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+      "403":
+        $ref: "../components/local-model-telemetry.yaml#/components/responses/LocalModelTelemetryRefused"
+      "404":
+        $ref: "../components/common.yaml#/components/responses/NotFound"
+      "409":
+        $ref: "../components/local-model-telemetry.yaml#/components/responses/LocalModelTelemetryRefused"
+      "503":
+        $ref: "../components/local-model-telemetry.yaml#/components/responses/LocalModelTelemetryRefused"
+      "504":
+        $ref: "../components/local-model-telemetry.yaml#/components/responses/LocalModelTelemetryRefused"
+stream:
+  parameters:
+    - $ref: "../teamhub-public/teamhub-api.openapi.yaml#/components/parameters/TenantId"
+    - $ref: "../teamhub-public/teamhub-api.openapi.yaml#/components/parameters/ComputerId"
+  get:
+    tags: [Local Computers]
+    operationId: streamLocalComputerLocalModelTelemetry
+    summary: Stream live local model and hardware telemetry snapshots from an owned Local Computer via SSE.
+    description: >-
+      Opens an on-demand 1 Hz Server-Sent Events stream multiplexed onto a
+      single renewable Daemon lease per Computer. When the last viewer closes,
+      Agent Service unsubscribes immediately so the Computer has zero idle
+      telemetry overhead. Periodic keepalive comments keep idle proxies open.
+    responses:
+      "200":
+        description: Live telemetry snapshots, status transitions, keepalive comments, and session expiry notices.
+        content:
+          text/event-stream:
+            schema:
+              type: string
+            x-sse-events:
+              telemetry.snapshot:
+                $ref: "../components/local-model-telemetry.yaml#/components/schemas/LocalModelTelemetryView"
+              telemetry.status:
+                $ref: "../components/local-model-telemetry.yaml#/components/schemas/LocalModelTelemetryStreamStatus"
+              session.expired:
+                $ref: "../components/room-events.yaml#/components/schemas/SessionExpiredSseEvent"
+      "401":
+        $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+      "403":
+        $ref: "../components/local-model-telemetry.yaml#/components/responses/LocalModelTelemetryRefused"
+      "404":
+        $ref: "../components/common.yaml#/components/responses/NotFound"
+      "409":
+        $ref: "../components/local-model-telemetry.yaml#/components/responses/LocalModelTelemetryRefused"
+      "503":
+        $ref: "../components/local-model-telemetry.yaml#/components/responses/LocalModelTelemetryRefused"

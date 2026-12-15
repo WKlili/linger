@@ -34,7 +34,9 @@ export type AgentToDaemonEnvelope =
   | ModelInvokeCancel
   | LocalTtsStreamCancel
   | OperationAck
-  | ComputerToolCall;
+  | ComputerToolCall
+  | CapabilitySystemTelemetrySubscribe
+  | CapabilitySystemTelemetryUnsubscribe;
 export type ProtocolVersion = "2";
 export type Id = string;
 export type PositiveInteger = number;
@@ -81,7 +83,8 @@ export type ServiceFeature =
   | "byok_concurrency"
   | "model_invoke_delta"
   | "antigravity_model_source"
-  | "activity_progress";
+  | "activity_progress"
+  | "system_telemetry";
 export type JsonValue =
   | null
   | boolean
@@ -410,6 +413,7 @@ export type DaemonToAgentEnvelope =
   | RunnerLocalModelsKit
   | RunnerLocalSpeech
   | RunnerLocalTts
+  | RunnerSystemTelemetry
   | RuntimeRegistrationObserved
   | AgentRunnerReady
   | AgentRunnerRemoved
@@ -695,6 +699,16 @@ export type LocalTtsFallbackReason =
   | "yielded_to_llm"
   | "yielded_to_stt"
   | "no_supported_gpu";
+/**
+ * @minItems 0
+ * @maxItems 60
+ */
+export type LocalModelTelemetryNumberSeries = (number | null)[];
+export type LocalModelTelemetryProvenanceBasis =
+  | "live"
+  | "measured"
+  | "estimate"
+  | "unavailable";
 export type AgentRunnerReady = AgentRunnerWireIdentity & {
   type: "agent_runner.state";
   runner_pid: PositiveInteger;
@@ -1812,6 +1826,28 @@ export interface ComputerToolCall {
   arguments: OpaqueObject;
   deadline_ms: number;
   kind: "computer_tool";
+}
+/**
+ * Start or renew an on-demand local model telemetry collection lease on Computer 0.80.0 or later. The Daemon stops collecting immediately when the lease expires, when unsubscribed, or when the connection closes.
+ */
+export interface CapabilitySystemTelemetrySubscribe {
+  type: "capability.system_telemetry.subscribe";
+  protocol_version: ProtocolVersion;
+  command_id: Id;
+  runner_id: Id;
+  connection_epoch: PositiveInteger;
+  lease_ttl_ms: number;
+  interval_ms?: number;
+}
+/**
+ * Cancel the active local model telemetry lease on the Computer immediately so zero background collection runs when no viewer is attached.
+ */
+export interface CapabilitySystemTelemetryUnsubscribe {
+  type: "capability.system_telemetry.unsubscribe";
+  protocol_version: ProtocolVersion;
+  command_id: Id;
+  runner_id: Id;
+  connection_epoch: PositiveInteger;
 }
 export interface RunnerHello {
   type: "runner.hello";
@@ -3014,6 +3050,280 @@ export interface LocalTtsVoice {
   language?: string;
   gender?: string;
   is_clone?: boolean;
+}
+/**
+ * One revision-stamped live local model telemetry frame emitted by the Computer while a telemetry lease is active and runner.welcome service_features names system_telemetry.
+ */
+export interface RunnerSystemTelemetry {
+  type: "runner.system_telemetry";
+  protocol_version: ProtocolVersion;
+  runner_id: Id;
+  connection_epoch: PositiveInteger;
+  sent_at: Timestamp;
+  revision: PositiveInteger;
+  status: "ok" | "unsupported" | "unavailable";
+  snapshot?: LocalModelTelemetrySnapshot;
+  reason?: SystemTelemetryUnavailableReason;
+}
+/**
+ * Zero-Python 1 Hz local model and hardware telemetry snapshot (schema version 2.0).
+ */
+export interface LocalModelTelemetrySnapshot {
+  schema_version: "2.0";
+  observed_at: Timestamp;
+  computer: LocalModelTelemetryComputer;
+  engine_state: "unloaded" | "idle" | "reading" | "generating";
+  active_model?: LocalModelTelemetryActiveModel;
+  /**
+   * @maxItems 64
+   */
+  loaded_models: LocalModelTelemetryLoadedModel[];
+  speed: LocalModelTelemetrySpeed;
+  session_totals: LocalModelTelemetrySessionTotals;
+  context_fill: LocalModelTelemetryContextFill;
+  hardware: LocalModelTelemetryHardware;
+  bottleneck: LocalModelTelemetryBottleneck;
+  history: LocalModelTelemetryHistory;
+  /**
+   * @maxItems 50
+   */
+  recent_requests: LocalModelTelemetryRecentRequest[];
+  conversation_cache?: LocalModelTelemetryConversationCache;
+  provenance: LocalModelTelemetryProvenance;
+}
+export interface LocalModelTelemetryComputer {
+  id: Id;
+  name: string;
+  os: string;
+  arch: string;
+  status: "online" | "offline";
+  last_seen_at?: Timestamp;
+}
+export interface LocalModelTelemetryActiveModel {
+  id: string;
+  name: string;
+  display_name?: string;
+  quant?: string;
+  engine: "polystrata" | "llama.cpp" | "strata" | "splash" | "mlx" | "unknown";
+  engine_version?: string;
+  context_tokens: NonNegativeInteger;
+  total_slots?: NonNegativeInteger;
+  active_slots?: NonNegativeInteger;
+  queued_requests: NonNegativeInteger;
+  phase?: string;
+  prompt_tokens?: NonNegativeInteger;
+  prompt_read?: NonNegativeInteger;
+  prompt_total?: NonNegativeInteger;
+  generated_tokens?: NonNegativeInteger;
+  max_tokens?: NonNegativeInteger;
+  elapsed_s?: number;
+  reused_tokens?: NonNegativeInteger;
+  expert_slots?: NonNegativeInteger;
+  expert_cache_mib?: number;
+}
+export interface LocalModelTelemetryLoadedModel {
+  id: string;
+  name: string;
+  role: "llm" | "asr" | "tts" | "embedding" | "other";
+  engine?: string;
+  state: "loaded" | "loading" | "standby";
+  memory_bytes?: NonNegativeInteger;
+  active_requests?: NonNegativeInteger;
+}
+export interface LocalModelTelemetrySpeed {
+  decode_now_tok_s?: number;
+  decode_avg_tok_s?: number;
+  decode_min_tok_s?: number;
+  decode_max_tok_s?: number;
+  prefill_now_tok_s?: number;
+  prefill_avg_tok_s?: number;
+  prefill_min_tok_s?: number;
+  prefill_max_tok_s?: number;
+  effective_bandwidth_gb_s?: number;
+  memory_bandwidth_ceiling_gb_s?: number;
+  bandwidth_utilization_pct?: number;
+}
+export interface LocalModelTelemetrySessionTotals {
+  since_unix_ms?: NonNegativeInteger;
+  requests: NonNegativeInteger;
+  prompt_tokens: NonNegativeInteger;
+  reused_tokens: NonNegativeInteger;
+  output_tokens: NonNegativeInteger;
+  prompt_ms: number;
+  decode_ms: number;
+  prompt_reused_pct?: number;
+  avg_prompt_tokens?: number;
+  avg_output_tokens?: number;
+  estimated_time_saved_s?: number;
+}
+export interface LocalModelTelemetryContextFill {
+  total_tokens: NonNegativeInteger;
+  cached_tokens: NonNegativeInteger;
+  reading_tokens: NonNegativeInteger;
+  answer_tokens: NonNegativeInteger;
+  free_tokens: NonNegativeInteger;
+  utilization_pct: number;
+  source: "live" | "last_request" | "slots" | "none";
+}
+export interface LocalModelTelemetryHardware {
+  unified_memory: boolean;
+  gpu: LocalModelTelemetryGpu;
+  pcie?: LocalModelTelemetryPcie;
+  cpu: LocalModelTelemetryCpu;
+  memory: LocalModelTelemetryMemory;
+  disk: LocalModelTelemetryDisk;
+}
+export interface LocalModelTelemetryGpu {
+  name?: string;
+  count: NonNegativeInteger;
+  util_pct?: number;
+  mem_used_bytes?: NonNegativeInteger;
+  mem_total_bytes?: NonNegativeInteger;
+  temp_c?: number;
+  temp_working_avg_c?: number;
+  power_w?: number;
+  power_limit_w?: number;
+  power_working_avg_w?: number;
+  experts_cached?: NonNegativeInteger;
+  expert_cache_bytes?: NonNegativeInteger;
+  expert_cache_hit_pct?: number;
+  wddm_shared_spill_bytes?: NonNegativeInteger;
+  note?: string;
+  /**
+   * @maxItems 32
+   */
+  gpus?: LocalModelTelemetryGpuDevice[];
+}
+export interface LocalModelTelemetryGpuDevice {
+  index: NonNegativeInteger;
+  name?: string;
+  util_pct?: number;
+  mem_used_bytes?: NonNegativeInteger;
+  mem_total_bytes?: NonNegativeInteger;
+  temp_c?: number;
+  power_w?: number;
+  power_limit_w?: number;
+}
+export interface LocalModelTelemetryPcie {
+  gen?: NonNegativeInteger;
+  gen_max?: NonNegativeInteger;
+  width?: NonNegativeInteger;
+  width_max?: NonNegativeInteger;
+  rx_mb_s?: number;
+  tx_mb_s?: number;
+  pcie_share_pct?: number;
+  bottleneck_card?: string;
+}
+export interface LocalModelTelemetryCpu {
+  util_pct?: number;
+  physical_cores?: NonNegativeInteger;
+  logical_threads?: NonNegativeInteger;
+  name?: string;
+}
+export interface LocalModelTelemetryMemory {
+  ram_used_bytes?: NonNegativeInteger;
+  ram_total_bytes?: NonNegativeInteger;
+  swap_used_bytes?: NonNegativeInteger;
+  swap_total_bytes?: NonNegativeInteger;
+  pressure: "normal" | "warn" | "critical" | "unknown";
+}
+export interface LocalModelTelemetryDisk {
+  read_mb_s?: number;
+  write_mb_s?: number;
+}
+export interface LocalModelTelemetryBottleneck {
+  code:
+    | "unloaded"
+    | "swap_pressure"
+    | "queue_wait"
+    | "idle"
+    | "ssd_cold_experts"
+    | "cold_prefill"
+    | "healthy";
+  severity: "ok" | "warn" | "critical";
+  summary: string;
+  details?: LocalModelTelemetryBottleneckDetails;
+}
+export interface LocalModelTelemetryBottleneckDetails {
+  swap_gib?: number;
+  ram_pct?: number;
+  memory_pressure?: "normal" | "warn" | "critical" | "unknown";
+  disk_read_mb_s?: number;
+  gpu_util_pct?: number;
+  tok_s?: number;
+  prefill_tok_s?: number;
+  prompt_read?: NonNegativeInteger;
+  prompt_total?: NonNegativeInteger;
+  reused_tokens?: NonNegativeInteger;
+  queued_requests?: NonNegativeInteger;
+}
+export interface LocalModelTelemetryHistory {
+  decode_tok_s: LocalModelTelemetryNumberSeries;
+  prefill_tok_s: LocalModelTelemetryNumberSeries;
+  gpu_util_pct: LocalModelTelemetryNumberSeries;
+  vram_used_bytes: LocalModelTelemetryNumberSeries;
+  gpu_temp_c: LocalModelTelemetryNumberSeries;
+  gpu_power_w: LocalModelTelemetryNumberSeries;
+  pcie_rx_mb_s: LocalModelTelemetryNumberSeries;
+  cpu_util_pct: LocalModelTelemetryNumberSeries;
+  disk_read_mb_s: LocalModelTelemetryNumberSeries;
+  ram_used_bytes: LocalModelTelemetryNumberSeries;
+}
+export interface LocalModelTelemetryRecentRequest {
+  id: string;
+  started_at_unix_ms: NonNegativeInteger;
+  duration_s: number;
+  status:
+    | "streaming"
+    | "reading"
+    | "done"
+    | "max_tokens"
+    | "stopped"
+    | "closed"
+    | "error"
+    | "timeout";
+  model?: string;
+  engine?: string;
+  prompt_tokens: NonNegativeInteger;
+  reused_tokens: NonNegativeInteger;
+  output_tokens: NonNegativeInteger;
+  ttft_ms?: number;
+  prefill_tok_s?: number;
+  decode_tok_s?: number;
+  vram_hit_rate_pct?: number;
+  pcie_share_pct?: number;
+  agent_id?: Id;
+  agent_name?: string;
+  room_id?: Id;
+  room_name?: string;
+  source_kind?: "agent" | "voice" | "model_invoke" | "engine";
+}
+export interface LocalModelTelemetryConversationCache {
+  enabled: boolean;
+  budget_mib?: number;
+  slots?: NonNegativeInteger;
+  parked: NonNegativeInteger;
+  bytes: NonNegativeInteger;
+  evictions: NonNegativeInteger;
+  parks: NonNegativeInteger;
+  restores: NonNegativeInteger;
+  requests_reused: NonNegativeInteger;
+  total_requests: NonNegativeInteger;
+}
+export interface LocalModelTelemetryProvenance {
+  engine: LocalModelTelemetryProvenanceBasis;
+  speed: LocalModelTelemetryProvenanceBasis;
+  context_fill: LocalModelTelemetryProvenanceBasis;
+  gpu: LocalModelTelemetryProvenanceBasis;
+  pcie: LocalModelTelemetryProvenanceBasis;
+  cpu: LocalModelTelemetryProvenanceBasis;
+  memory: LocalModelTelemetryProvenanceBasis;
+  disk: LocalModelTelemetryProvenanceBasis;
+  requests: LocalModelTelemetryProvenanceBasis;
+}
+export interface SystemTelemetryUnavailableReason {
+  code: "TELEMETRY_UNSUPPORTED" | "COLLECTOR_FAILED" | "ENGINE_UNREACHABLE";
+  detail?: string;
 }
 export interface RuntimeRegistrationObserved {
   type: "runtime.registration.observed";

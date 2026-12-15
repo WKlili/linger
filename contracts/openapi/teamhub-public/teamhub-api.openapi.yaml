@@ -1390,6 +1390,10 @@ paths:
           $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
         '504':
           $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-model-telemetry:
+    $ref: '../paths/teamhub-public-local-model-telemetry.yaml#/snapshot'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-model-telemetry/stream:
+    $ref: '../paths/teamhub-public-local-model-telemetry.yaml#/stream'
   /v0/tenants/{tenantId}/local-computers/{computerId}/model-source:
     parameters:
       - $ref: '#/components/parameters/TenantId'

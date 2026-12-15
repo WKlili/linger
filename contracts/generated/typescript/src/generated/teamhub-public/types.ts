@@ -962,6 +962,52 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-model-telemetry": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * Read one live local model and hardware telemetry snapshot from an owned Local Computer.
+     * @description Returns the latest live LocalModelTelemetrySnapshot (schema version 2.0) when a telemetry stream lease is active on the Computer, or acquires a brief on-demand lease for one live tick. Only the Computer's owner may read live telemetry. Older Daemons below 0.80.0 answer 409 LOCAL_MODEL_TELEMETRY_UNSUPPORTED.
+     */
+    get: operations["getLocalComputerLocalModelTelemetry"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-model-telemetry/stream": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * Stream live local model and hardware telemetry snapshots from an owned Local Computer via SSE.
+     * @description Opens an on-demand 1 Hz Server-Sent Events stream multiplexed onto a single renewable Daemon lease per Computer. When the last viewer closes, Agent Service unsubscribes immediately so the Computer has zero idle telemetry overhead. Periodic keepalive comments keep idle proxies open.
+     */
+    get: operations["streamLocalComputerLocalModelTelemetry"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source": {
     parameters: {
       query?: never;
@@ -6525,6 +6571,447 @@ export interface components {
       effective_device?: components["schemas"]["LocalSpeechEffectiveDevice"];
       fallback_reason?: components["schemas"]["LocalTtsFallbackReason"];
     };
+    /** @enum {string} */
+    LocalModelTelemetryComputerStatus: "online" | "offline";
+    LocalModelTelemetryComputer: {
+      id: components["schemas"]["Id"];
+      name: string;
+      os: string;
+      arch: string;
+      status: components["schemas"]["LocalModelTelemetryComputerStatus"];
+      last_seen_at?: components["schemas"]["Timestamp"];
+    };
+    /** @enum {string} */
+    LocalModelTelemetryEngineState:
+      | "unloaded"
+      | "idle"
+      | "reading"
+      | "generating";
+    /** @enum {string} */
+    LocalModelTelemetryEngineKind:
+      | "polystrata"
+      | "llama.cpp"
+      | "strata"
+      | "splash"
+      | "mlx"
+      | "unknown";
+    LocalModelTelemetryActiveModel: {
+      id: string;
+      name: string;
+      display_name?: string | null;
+      quant?: string | null;
+      engine: components["schemas"]["LocalModelTelemetryEngineKind"];
+      engine_version?: string | null;
+      /** Format: int64 */
+      context_tokens: number;
+      /** Format: int64 */
+      total_slots?: number | null;
+      /** Format: int64 */
+      active_slots?: number | null;
+      /** Format: int64 */
+      queued_requests: number;
+      phase?: string | null;
+      /** Format: int64 */
+      prompt_tokens?: number | null;
+      /** Format: int64 */
+      prompt_read?: number | null;
+      /** Format: int64 */
+      prompt_total?: number | null;
+      /** Format: int64 */
+      generated_tokens?: number | null;
+      /** Format: int64 */
+      max_tokens?: number | null;
+      /** Format: double */
+      elapsed_s?: number | null;
+      /** Format: int64 */
+      reused_tokens?: number | null;
+      /** Format: int64 */
+      expert_slots?: number | null;
+      /** Format: double */
+      expert_cache_mib?: number | null;
+    };
+    /** @enum {string} */
+    LocalModelTelemetryLoadedModelRole:
+      | "llm"
+      | "asr"
+      | "tts"
+      | "embedding"
+      | "other";
+    /** @enum {string} */
+    LocalModelTelemetryLoadedModelState: "loaded" | "loading" | "standby";
+    LocalModelTelemetryLoadedModel: {
+      id: string;
+      name: string;
+      role: components["schemas"]["LocalModelTelemetryLoadedModelRole"];
+      engine?: string | null;
+      state: components["schemas"]["LocalModelTelemetryLoadedModelState"];
+      /** Format: int64 */
+      memory_bytes?: number | null;
+      /** Format: int64 */
+      active_requests?: number | null;
+    };
+    LocalModelTelemetrySpeed: {
+      /** Format: double */
+      decode_now_tok_s?: number | null;
+      /** Format: double */
+      decode_avg_tok_s?: number | null;
+      /** Format: double */
+      decode_min_tok_s?: number | null;
+      /** Format: double */
+      decode_max_tok_s?: number | null;
+      /** Format: double */
+      prefill_now_tok_s?: number | null;
+      /** Format: double */
+      prefill_avg_tok_s?: number | null;
+      /** Format: double */
+      prefill_min_tok_s?: number | null;
+      /** Format: double */
+      prefill_max_tok_s?: number | null;
+      /** Format: double */
+      effective_bandwidth_gb_s?: number | null;
+      /** Format: double */
+      memory_bandwidth_ceiling_gb_s?: number | null;
+      /** Format: double */
+      bandwidth_utilization_pct?: number | null;
+    };
+    LocalModelTelemetrySessionTotals: {
+      /** Format: int64 */
+      since_unix_ms?: number | null;
+      /** Format: int64 */
+      requests: number;
+      /** Format: int64 */
+      prompt_tokens: number;
+      /** Format: int64 */
+      reused_tokens: number;
+      /** Format: int64 */
+      output_tokens: number;
+      /** Format: double */
+      prompt_ms: number;
+      /** Format: double */
+      decode_ms: number;
+      /** Format: double */
+      prompt_reused_pct?: number | null;
+      /** Format: double */
+      avg_prompt_tokens?: number | null;
+      /** Format: double */
+      avg_output_tokens?: number | null;
+      /** Format: double */
+      estimated_time_saved_s?: number | null;
+    };
+    /** @enum {string} */
+    LocalModelTelemetryContextFillSource:
+      | "live"
+      | "last_request"
+      | "slots"
+      | "none";
+    LocalModelTelemetryContextFill: {
+      /** Format: int64 */
+      total_tokens: number;
+      /** Format: int64 */
+      cached_tokens: number;
+      /** Format: int64 */
+      reading_tokens: number;
+      /** Format: int64 */
+      answer_tokens: number;
+      /** Format: int64 */
+      free_tokens: number;
+      /** Format: double */
+      utilization_pct: number;
+      source: components["schemas"]["LocalModelTelemetryContextFillSource"];
+    };
+    LocalModelTelemetryGpuDevice: {
+      /** Format: int64 */
+      index: number;
+      name?: string | null;
+      /** Format: double */
+      util_pct?: number | null;
+      /** Format: int64 */
+      mem_used_bytes?: number | null;
+      /** Format: int64 */
+      mem_total_bytes?: number | null;
+      /** Format: double */
+      temp_c?: number | null;
+      /** Format: double */
+      power_w?: number | null;
+      /** Format: double */
+      power_limit_w?: number | null;
+    };
+    LocalModelTelemetryGpu: {
+      name?: string | null;
+      /** Format: int64 */
+      count: number;
+      /** Format: double */
+      util_pct?: number | null;
+      /** Format: int64 */
+      mem_used_bytes?: number | null;
+      /** Format: int64 */
+      mem_total_bytes?: number | null;
+      /** Format: double */
+      temp_c?: number | null;
+      /** Format: double */
+      temp_working_avg_c?: number | null;
+      /** Format: double */
+      power_w?: number | null;
+      /** Format: double */
+      power_limit_w?: number | null;
+      /** Format: double */
+      power_working_avg_w?: number | null;
+      /** Format: int64 */
+      experts_cached?: number | null;
+      /** Format: int64 */
+      expert_cache_bytes?: number | null;
+      /** Format: double */
+      expert_cache_hit_pct?: number | null;
+      /** Format: int64 */
+      wddm_shared_spill_bytes?: number | null;
+      note?: string | null;
+      gpus?: components["schemas"]["LocalModelTelemetryGpuDevice"][];
+    };
+    LocalModelTelemetryPcie: {
+      /** Format: int64 */
+      gen?: number | null;
+      /** Format: int64 */
+      gen_max?: number | null;
+      /** Format: int64 */
+      width?: number | null;
+      /** Format: int64 */
+      width_max?: number | null;
+      /** Format: double */
+      rx_mb_s?: number | null;
+      /** Format: double */
+      tx_mb_s?: number | null;
+      /** Format: double */
+      pcie_share_pct?: number | null;
+      bottleneck_card?: string | null;
+    };
+    LocalModelTelemetryCpu: {
+      /** Format: double */
+      util_pct?: number | null;
+      /** Format: int64 */
+      physical_cores?: number | null;
+      /** Format: int64 */
+      logical_threads?: number | null;
+      name?: string | null;
+    };
+    /** @enum {string} */
+    LocalModelTelemetryMemoryPressure:
+      | "normal"
+      | "warn"
+      | "critical"
+      | "unknown";
+    LocalModelTelemetryMemory: {
+      /** Format: int64 */
+      ram_used_bytes?: number | null;
+      /** Format: int64 */
+      ram_total_bytes?: number | null;
+      /** Format: int64 */
+      swap_used_bytes?: number | null;
+      /** Format: int64 */
+      swap_total_bytes?: number | null;
+      pressure: components["schemas"]["LocalModelTelemetryMemoryPressure"];
+    };
+    LocalModelTelemetryDisk: {
+      /** Format: double */
+      read_mb_s?: number | null;
+      /** Format: double */
+      write_mb_s?: number | null;
+    };
+    LocalModelTelemetryHardware: {
+      unified_memory: boolean;
+      gpu: components["schemas"]["LocalModelTelemetryGpu"];
+      pcie?: components["schemas"]["LocalModelTelemetryPcie"];
+      cpu: components["schemas"]["LocalModelTelemetryCpu"];
+      memory: components["schemas"]["LocalModelTelemetryMemory"];
+      disk: components["schemas"]["LocalModelTelemetryDisk"];
+    };
+    /** @enum {string} */
+    LocalModelTelemetryBottleneckCode:
+      | "unloaded"
+      | "swap_pressure"
+      | "queue_wait"
+      | "idle"
+      | "ssd_cold_experts"
+      | "cold_prefill"
+      | "healthy";
+    /** @enum {string} */
+    LocalModelTelemetryBottleneckSeverity: "ok" | "warn" | "critical";
+    LocalModelTelemetryBottleneckDetails: {
+      /** Format: double */
+      swap_gib?: number | null;
+      /** Format: double */
+      ram_pct?: number | null;
+      memory_pressure?: components["schemas"]["LocalModelTelemetryMemoryPressure"];
+      /** Format: double */
+      disk_read_mb_s?: number | null;
+      /** Format: double */
+      gpu_util_pct?: number | null;
+      /** Format: double */
+      tok_s?: number | null;
+      /** Format: double */
+      prefill_tok_s?: number | null;
+      /** Format: int64 */
+      prompt_read?: number | null;
+      /** Format: int64 */
+      prompt_total?: number | null;
+      /** Format: int64 */
+      reused_tokens?: number | null;
+      /** Format: int64 */
+      queued_requests?: number | null;
+    };
+    LocalModelTelemetryBottleneck: {
+      code: components["schemas"]["LocalModelTelemetryBottleneckCode"];
+      severity: components["schemas"]["LocalModelTelemetryBottleneckSeverity"];
+      summary: string;
+      details?: components["schemas"]["LocalModelTelemetryBottleneckDetails"];
+    };
+    /** @description Rolling 1 Hz sparkline series (up to 60 samples); null entries preserve missing ticks without fabricating zeros. */
+    LocalModelTelemetryNumberSeries: (number | null)[];
+    LocalModelTelemetryHistory: {
+      decode_tok_s: components["schemas"]["LocalModelTelemetryNumberSeries"];
+      prefill_tok_s: components["schemas"]["LocalModelTelemetryNumberSeries"];
+      gpu_util_pct: components["schemas"]["LocalModelTelemetryNumberSeries"];
+      vram_used_bytes: components["schemas"]["LocalModelTelemetryNumberSeries"];
+      gpu_temp_c: components["schemas"]["LocalModelTelemetryNumberSeries"];
+      gpu_power_w: components["schemas"]["LocalModelTelemetryNumberSeries"];
+      pcie_rx_mb_s: components["schemas"]["LocalModelTelemetryNumberSeries"];
+      cpu_util_pct: components["schemas"]["LocalModelTelemetryNumberSeries"];
+      disk_read_mb_s: components["schemas"]["LocalModelTelemetryNumberSeries"];
+      ram_used_bytes: components["schemas"]["LocalModelTelemetryNumberSeries"];
+    };
+    /** @enum {string} */
+    LocalModelTelemetryRequestStatus:
+      | "streaming"
+      | "reading"
+      | "done"
+      | "max_tokens"
+      | "stopped"
+      | "closed"
+      | "error"
+      | "timeout";
+    /** @enum {string} */
+    LocalModelTelemetryRequestSourceKind:
+      | "agent"
+      | "voice"
+      | "model_invoke"
+      | "engine";
+    LocalModelTelemetryRecentRequest: {
+      id: string;
+      /** Format: int64 */
+      started_at_unix_ms: number;
+      /** Format: double */
+      duration_s: number;
+      status: components["schemas"]["LocalModelTelemetryRequestStatus"];
+      model?: string | null;
+      engine?: string | null;
+      /** Format: int64 */
+      prompt_tokens: number;
+      /** Format: int64 */
+      reused_tokens: number;
+      /** Format: int64 */
+      output_tokens: number;
+      /** Format: double */
+      ttft_ms?: number | null;
+      /** Format: double */
+      prefill_tok_s?: number | null;
+      /** Format: double */
+      decode_tok_s?: number | null;
+      /** Format: double */
+      vram_hit_rate_pct?: number | null;
+      /** Format: double */
+      pcie_share_pct?: number | null;
+      agent_id?: components["schemas"]["Id"];
+      agent_name?: string | null;
+      room_id?: components["schemas"]["Id"];
+      room_name?: string | null;
+      source_kind?: components["schemas"]["LocalModelTelemetryRequestSourceKind"];
+    };
+    LocalModelTelemetryConversationCache: {
+      enabled: boolean;
+      /** Format: double */
+      budget_mib?: number | null;
+      /** Format: int64 */
+      slots?: number | null;
+      /** Format: int64 */
+      parked: number;
+      /** Format: int64 */
+      bytes: number;
+      /** Format: int64 */
+      evictions: number;
+      /** Format: int64 */
+      parks: number;
+      /** Format: int64 */
+      restores: number;
+      /** Format: int64 */
+      requests_reused: number;
+      /** Format: int64 */
+      total_requests: number;
+    };
+    /** @enum {string} */
+    LocalModelTelemetryProvenanceBasis:
+      | "live"
+      | "measured"
+      | "estimate"
+      | "unavailable";
+    LocalModelTelemetryProvenance: {
+      engine: components["schemas"]["LocalModelTelemetryProvenanceBasis"];
+      speed: components["schemas"]["LocalModelTelemetryProvenanceBasis"];
+      context_fill: components["schemas"]["LocalModelTelemetryProvenanceBasis"];
+      gpu: components["schemas"]["LocalModelTelemetryProvenanceBasis"];
+      pcie: components["schemas"]["LocalModelTelemetryProvenanceBasis"];
+      cpu: components["schemas"]["LocalModelTelemetryProvenanceBasis"];
+      memory: components["schemas"]["LocalModelTelemetryProvenanceBasis"];
+      disk: components["schemas"]["LocalModelTelemetryProvenanceBasis"];
+      requests: components["schemas"]["LocalModelTelemetryProvenanceBasis"];
+    };
+    /** @description Zero-Python 1 Hz local model inference and hardware telemetry snapshot (schema version 2.0). Prompt text, completion text, tool outputs, and raw API keys are never included. */
+    LocalModelTelemetrySnapshot: {
+      /** @enum {string} */
+      schema_version: "2.0";
+      observed_at: components["schemas"]["Timestamp"];
+      computer: components["schemas"]["LocalModelTelemetryComputer"];
+      engine_state: components["schemas"]["LocalModelTelemetryEngineState"];
+      active_model?: components["schemas"]["LocalModelTelemetryActiveModel"];
+      loaded_models: components["schemas"]["LocalModelTelemetryLoadedModel"][];
+      speed: components["schemas"]["LocalModelTelemetrySpeed"];
+      session_totals: components["schemas"]["LocalModelTelemetrySessionTotals"];
+      context_fill: components["schemas"]["LocalModelTelemetryContextFill"];
+      hardware: components["schemas"]["LocalModelTelemetryHardware"];
+      bottleneck: components["schemas"]["LocalModelTelemetryBottleneck"];
+      history: components["schemas"]["LocalModelTelemetryHistory"];
+      recent_requests: components["schemas"]["LocalModelTelemetryRecentRequest"][];
+      conversation_cache?: components["schemas"]["LocalModelTelemetryConversationCache"];
+      provenance: components["schemas"]["LocalModelTelemetryProvenance"];
+    };
+    /** @description One live local model telemetry snapshot paired with TeamHub's authoritative Computer metadata for GET .../local-model-telemetry and SSE telemetry.snapshot events. */
+    LocalModelTelemetryView: {
+      computer: components["schemas"]["LocalModelTelemetryComputer"];
+      viewer_is_owner: boolean;
+      /** Format: int64 */
+      revision: number;
+      observed_at: components["schemas"]["Timestamp"];
+      snapshot: components["schemas"]["LocalModelTelemetrySnapshot"];
+    };
+    /**
+     * @description Closed error code set for local model telemetry endpoints. LOCAL_COMPUTER_OFFLINE: the Computer is not connected (503). LOCAL_MODEL_TELEMETRY_UNSUPPORTED: the Computer Daemon does not support live local model telemetry (409). LOCAL_MODEL_TELEMETRY_FORBIDDEN: only the Computer's owner can read live local model telemetry (403). LOCAL_MODEL_TELEMETRY_TIMEOUT: the Computer did not emit a live snapshot before the request deadline (504). LOCAL_MODEL_TELEMETRY_UNAVAILABLE: Agent Service or collector is temporarily unavailable (503).
+     * @enum {string}
+     */
+    LocalModelTelemetryErrorCode:
+      | "LOCAL_COMPUTER_OFFLINE"
+      | "LOCAL_MODEL_TELEMETRY_UNSUPPORTED"
+      | "LOCAL_MODEL_TELEMETRY_UNAVAILABLE"
+      | "LOCAL_MODEL_TELEMETRY_TIMEOUT"
+      | "LOCAL_MODEL_TELEMETRY_FORBIDDEN";
+    LocalModelTelemetryError: {
+      code: components["schemas"]["LocalModelTelemetryErrorCode"];
+      message: string;
+      request_id: string;
+      details?: components["schemas"]["ErrorDetail"][];
+      /** @default false */
+      retryable: boolean;
+    };
+    LocalModelTelemetryErrorResponse: {
+      error: components["schemas"]["LocalModelTelemetryError"];
+    };
     /**
      * @description Active model source mode on a Local Computer.
      * @enum {string}
@@ -10384,6 +10871,15 @@ export interface components {
         "application/json": components["schemas"]["LocalTtsErrorResponse"];
       };
     };
+    /** @description The Computer, Agent Service, or TeamHub refused or could not serve the local model telemetry request; error.code is one of LocalModelTelemetryErrorCode. */
+    LocalModelTelemetryRefused: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["LocalModelTelemetryErrorResponse"];
+      };
+    };
     /** @description The Computer or TeamHub refused the model-source request; error.code is one of ModelSourceErrorCode. */
     ModelSourceRefused: {
       headers: {
@@ -12143,6 +12639,63 @@ export interface operations {
       502: components["responses"]["LocalTtsRefused"];
       503: components["responses"]["LocalTtsRefused"];
       504: components["responses"]["LocalTtsRefused"];
+    };
+  };
+  getLocalComputerLocalModelTelemetry: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current live local model telemetry snapshot with Computer metadata. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelTelemetryView"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["LocalModelTelemetryRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["LocalModelTelemetryRefused"];
+      503: components["responses"]["LocalModelTelemetryRefused"];
+      504: components["responses"]["LocalModelTelemetryRefused"];
+    };
+  };
+  streamLocalComputerLocalModelTelemetry: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Live telemetry snapshots, status transitions, keepalive comments, and session expiry notices. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/event-stream": string;
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["LocalModelTelemetryRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["LocalModelTelemetryRefused"];
+      503: components["responses"]["LocalModelTelemetryRefused"];
     };
   };
   getLocalComputerModelSource: {
