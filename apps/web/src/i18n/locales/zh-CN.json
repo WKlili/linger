@@ -1752,6 +1752,8 @@
       "other": "请求 {count} 个应用退出"
     },
     "freeUpMemoryClosing": "正在关闭…",
+    "freeUpMemoryChecking": "正在重新检查模型可用内存…",
+    "freeUpMemoryExpired": "应用列表已过期。请重新检测内存以更新列表。",
     "freeUpMemoryStatusClosed": "已关闭",
     "freeUpMemoryStatusStillRunning": "仍在运行",
     "freeUpMemoryStatusAccessDenied": "权限不足",

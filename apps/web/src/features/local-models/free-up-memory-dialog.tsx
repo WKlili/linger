@@ -3,7 +3,7 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
@@ -48,7 +48,7 @@ const statusMessages = {
 interface AppOutcome {
   app: ExternalMemoryApp;
   status: LocalModelsCloseAppResult["status"];
-  snapshotId: string;
+  gracefulSnapshotId: string;
 }
 
 interface CloseBatch {
@@ -200,49 +200,44 @@ function AppRow({
   );
 }
 
-function availableMemory(view: LocalModelsView, target: MemoryTarget) {
-  const pool = poolOf(view, target.poolId);
-  return pool &&
-    (view.observed_at !== target.observedAt ||
-      view.snapshot_id !== target.snapshotId)
-    ? poolFreeBytes(pool)
-    : target.haveBytes;
+function useSnapshotExpired(expiresAt: string | undefined) {
+  const [now, setNow] = useState(Date.now);
+  const deadline = expiresAt ? Date.parse(expiresAt) : undefined;
+  useEffect(() => {
+    if (deadline === undefined || !Number.isFinite(deadline)) return;
+    const timer = window.setTimeout(
+      () => setNow(Date.now()),
+      Math.max(0, deadline - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [deadline]);
+  return deadline !== undefined && now >= deadline;
 }
 
 function forceCloseBatch(
   view: LocalModelsView,
   outcomes: AppOutcome[],
 ): CloseBatch | undefined {
-  const current = new Map<string, boolean>();
+  const protectedApps = new Set<string>();
   for (const pool of view.pools) {
     for (const holder of pool.external_holders ?? []) {
-      if (holder.app_id) {
-        current.set(
-          holder.app_id,
-          holder.can_close === true && current.get(holder.app_id) !== false,
-        );
-      }
+      if (holder.app_id && !holder.can_close) protectedApps.add(holder.app_id);
     }
   }
   const survivors = outcomes.filter(
     ({ app, status }) =>
-      status === "still_running" && current.get(app.key) !== false,
+      status === "still_running" && !protectedApps.has(app.key),
   );
   const first = survivors[0];
   if (!first) return undefined;
 
-  // A survivor can fall out of the refreshed list. Only send IDs from
-  // one snapshot, preferring the latest when it covers the whole batch.
-  const latest = survivors.every(({ app }) => current.has(app.key))
-    ? view.snapshot_id
-    : undefined;
-  const apps: ExternalMemoryApp[] = [];
-  for (const survivor of survivors) {
-    if (latest || survivor.snapshotId === first.snapshotId)
-      apps.push(survivor.app);
-    if (apps.length === 32) break;
-  }
-  return { apps, mode: "force", snapshotId: latest ?? first.snapshotId };
+  // A newer snapshot can bind the same app ID to newly launched processes.
+  const snapshotId = first.gracefulSnapshotId;
+  const apps = survivors
+    .filter((item) => item.gracefulSnapshotId === snapshotId)
+    .slice(0, 32)
+    .map((item) => item.app);
+  return { apps, mode: "force", snapshotId };
 }
 
 function ForceCloseConfirmation({
@@ -351,7 +346,9 @@ export function FreeUpMemoryDialog({
         ...previous.filter((item) => !updates.has(item.app.key)),
         ...batch.apps.flatMap((app) => {
           const status = updates.get(app.key);
-          return status ? [{ app, status, snapshotId: batch.snapshotId }] : [];
+          return status
+            ? [{ app, status, gracefulSnapshotId: batch.snapshotId }]
+            : [];
         }),
       ]);
       setSelection(new Set());
@@ -398,17 +395,21 @@ export function FreeUpMemoryDialog({
   const selectedBytes = legacy
     ? 0
     : selected.reduce((sum, app) => sum + app.bytes, 0);
-  // A synchronous close can finish before the new snapshot reaches TeamHub.
-  const measured =
+  // Only a fresh planner snapshot accounts for reserved OS headroom.
+  const awaitingPlanner =
+    target &&
     close.data &&
-    close.data.snapshotId === view.snapshot_id &&
-    close.data.observedAt === view.observed_at
-      ? close.data.result.pools?.find((pool) => pool.id === target?.poolId)
-          ?.available_bytes
-      : undefined;
-  const have = target ? (measured ?? availableMemory(view, target)) : 0;
+    (close.data.observedAt
+      ? !view.observed_at ||
+        Date.parse(view.observed_at) <= Date.parse(close.data.observedAt)
+      : view.snapshot_id === close.data.snapshotId);
+  const pool = poolOf(view, target?.poolId);
+  const have = pool ? poolFreeBytes(pool) : (target?.haveBytes ?? 0);
   const need = target?.needBytes ?? 0;
-  const ready = Boolean(target && need > 0 && have >= need && onStart);
+  const ready = Boolean(
+    pool && !awaitingPlanner && need > 0 && have >= need && onStart,
+  );
+  const expired = useSnapshotExpired(view.snapshot_expires_at);
   const forceBatch = forceCloseBatch(view, outcomes);
   const forceApps = forceBatch?.apps ?? [];
   const count = forceApps.length;
@@ -463,9 +464,18 @@ export function FreeUpMemoryDialog({
           ) : !legacy && apps.some((app) => app.canClose) ? (
             <Button
               data-voice-risk="never"
-              disabled={!selected.length || rechecking || pending || stale}
+              disabled={
+                !selected.length || rechecking || pending || stale || expired
+              }
               loading={close.isPending}
               onClick={() => {
+                if (
+                  view.snapshot_expires_at &&
+                  Date.parse(view.snapshot_expires_at) <= Date.now()
+                ) {
+                  onRefresh();
+                  return;
+                }
                 if (view.snapshot_id && selected.length)
                   close.mutate({
                     mode: "graceful",
@@ -502,6 +512,11 @@ export function FreeUpMemoryDialog({
               computer: view.computer.display_name,
             })}
           </p>
+        ) : null}
+        {expired && !legacy && !pending && !canForce && !ready && !stale ? (
+          <FormFeedback tone="info">{t(m.freeUpMemoryExpired)}</FormFeedback>
+        ) : awaitingPlanner ? (
+          <FormFeedback tone="info">{t(m.freeUpMemoryChecking)}</FormFeedback>
         ) : null}
         {close.error ? (
           <FormFeedback

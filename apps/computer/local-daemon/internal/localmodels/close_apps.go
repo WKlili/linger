@@ -13,9 +13,7 @@ import (
 )
 
 const (
-	// closeAppsCommandTimeout caps one localmodels close-apps invocation so
-	// the Daemon still has headroom inside the 30-second Runner Gateway RPC
-	// budget to refresh the library snapshot before answering.
+	// Leave time to deliver the result within the 30-second gateway deadline.
 	closeAppsCommandTimeout = 25 * time.Second
 	maxCloseAppsOutputBytes = 1 << 20
 	maxCloseAppsBatchSize   = 32
@@ -107,9 +105,8 @@ type closeAppsToolAppResult struct {
 	ReclaimedVramBytesEstimate *float64 `json:"reclaimed_vram_bytes_estimate"`
 }
 
-// CloseApps runs `localmodels close-apps` synchronously without a shell,
-// refreshes the library snapshot before returning on success, and strips any
-// process IDs from the returned wire result.
+// CloseApps returns per-app results without process IDs and queues a background
+// refresh of the planner's memory budget after a successful batch.
 func (l *Library) CloseApps(ctx context.Context, req CloseAppsRequest, deadline time.Time) (wire.LocalModelsCloseAppsResult, error) {
 	if l == nil || l.isStoppingOrClosed() {
 		return wire.LocalModelsCloseAppsResult{}, &CloseAppsError{
@@ -181,9 +178,8 @@ func (l *Library) CloseApps(ctx context.Context, req CloseAppsRequest, deadline 
 			Message: "The Computer returned an invalid close-apps response.",
 		}
 	}
-	// Publish a fresh library snapshot before replying so TeamHub and Web see
-	// the updated available memory alongside the close response.
-	l.Refresh(l.ctx)
+	// A status read can outlast the close RPC's deadline.
+	l.RefreshAsync()
 	return result, nil
 }
 

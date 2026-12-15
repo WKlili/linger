@@ -168,8 +168,9 @@
     `local_models_kit_current_engines` is advertised.
   - Memory reclaim (`internal/localmodels/close_apps.go`) accepts owner
     requests for a snapshot and up to 32 opaque app IDs. The Daemon runs
-    `localmodels close-apps` with a 25-second limit and refreshes the library
-    before replying. Process IDs stay on the Computer. An Agent Service must
+    `localmodels close-apps` for up to 25 seconds or the remaining request time,
+    whichever is shorter. It publishes refreshed planner capacity in the
+    background. Process IDs stay on the Computer. An Agent Service must
     advertise `local_models_memory_reclaim` to receive the snapshot token
     and extended external holder metadata.
   - In-place inference engine upgrades (`internal/localmodels/library_engine_upgrade.go`,

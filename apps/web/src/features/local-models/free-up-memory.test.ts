@@ -80,7 +80,7 @@ describe("Free up memory", () => {
     ]);
   });
 
-  it("prefers the refusal and distinguishes a RAM shortfall from model placement on a GPU", () => {
+  it("uses live capacity from the requested pool and falls back to the refusal when absent", () => {
     const model = localModel({
       id: "small",
       name: "Small",
@@ -95,23 +95,32 @@ describe("Free up memory", () => {
         },
       },
     });
-    expect(memoryTarget(labView(), model)).toMatchObject({
-      haveBytes: gb(1),
+    const view = labView({
+      pools: [memoryPool("system", 12), gpuPool(0, 16), gpuPool(1, 8)],
+    });
+    expect(memoryTarget(view, model)).toMatchObject({
+      haveBytes: gb(12),
       needBytes: gb(5),
       poolId: "system",
     });
     expect(
       memoryTarget(
-        labView(),
+        view,
         model,
         { pool: "gpu:1", freeBytes: 0, needBytes: gb(3) },
         true,
       ),
     ).toMatchObject({
-      haveBytes: 0,
+      haveBytes: gb(8),
       needBytes: gb(3),
       poolId: "gpu:1",
       switchSource: true,
+    });
+    expect(
+      memoryTarget(view, model, { pool: "gpu:2", freeBytes: gb(2) }),
+    ).toMatchObject({
+      haveBytes: gb(2),
+      poolId: "gpu:2",
     });
   });
 });

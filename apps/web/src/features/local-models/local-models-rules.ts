@@ -1024,8 +1024,6 @@ export interface MemoryTarget {
   haveBytes: number;
   poolId?: string;
   switchSource?: boolean;
-  observedAt?: string;
-  snapshotId?: string;
 }
 
 /** A refusal can name a different pool and minimum than the catalog estimate. */
@@ -1055,11 +1053,12 @@ export function memoryTarget(
   if (kind && !candidates.length) {
     candidates.push(...view.pools.filter((pool) => pool.kind === "unified"));
   }
-  const pool =
-    poolOf(view, refusal?.pool ?? error?.pool) ??
-    candidates.find((pool) => pool.id === model.pool) ??
-    candidates.find((pool) => poolFreeBytes(pool) === have) ??
-    candidates.sort((a, b) => poolFreeBytes(b) - poolFreeBytes(a))[0];
+  const requestedPool = refusal?.pool ?? error?.pool;
+  const pool = requestedPool
+    ? poolOf(view, requestedPool)
+    : (candidates.find((pool) => pool.id === model.pool) ??
+      candidates.find((pool) => poolFreeBytes(pool) === have) ??
+      candidates.sort((a, b) => poolFreeBytes(b) - poolFreeBytes(a))[0]);
   return {
     modelId: model.id,
     modelName: modelBaseName(model),
@@ -1068,11 +1067,9 @@ export function memoryTarget(
       error?.need_bytes ??
       reason?.need_bytes ??
       requiredLoadBytes(model),
-    haveBytes: have ?? (pool ? poolFreeBytes(pool) : 0),
-    poolId: pool?.id,
+    haveBytes: pool ? poolFreeBytes(pool) : (have ?? 0),
+    poolId: requestedPool ?? pool?.id,
     switchSource,
-    observedAt: view.observed_at,
-    snapshotId: view.snapshot_id,
   };
 }
 

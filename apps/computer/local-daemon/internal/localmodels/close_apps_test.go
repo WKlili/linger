@@ -8,11 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
-
-	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 func runFakeCloseAppsTool(state string, args []string) int {
@@ -36,7 +33,7 @@ func runFakeCloseAppsTool(state string, args []string) int {
 	return 0
 }
 
-func newFakeCloseAppsLibrary(t *testing.T) (*Library, string, *[]wire.LocalModelsSnapshot, *sync.Mutex) {
+func newFakeCloseAppsLibrary(t *testing.T) (*Library, string, *recorder) {
 	t.Helper()
 	root := t.TempDir()
 	state := filepath.Join(root, "state")
@@ -51,8 +48,7 @@ func newFakeCloseAppsLibrary(t *testing.T) (*Library, string, *[]wire.LocalModel
 	if err != nil {
 		t.Fatal(err)
 	}
-	var mu sync.Mutex
-	var published []wire.LocalModelsSnapshot
+	published := &recorder{}
 	lib := New(Options{
 		Tool: &Tool{
 			Python:          exe,
@@ -62,18 +58,14 @@ func newFakeCloseAppsLibrary(t *testing.T) (*Library, string, *[]wire.LocalModel
 		},
 		Environment:  map[string]string{"LOCALMODELS_FAKE_TOOL": "1"},
 		JobDirectory: filepath.Join(root, "jobs"),
-		Publish: func(s wire.LocalModelsSnapshot) {
-			mu.Lock()
-			published = append(published, s)
-			mu.Unlock()
-		},
+		Publish:      published.publish,
 	})
 	t.Cleanup(lib.Close)
-	return lib, state, &published, &mu
+	return lib, state, published
 }
 
 func TestLibraryCloseAppsSuccessRefreshesSnapshotAndStripsPIDs(t *testing.T) {
-	lib, state, published, mu := newFakeCloseAppsLibrary(t)
+	lib, state, published := newFakeCloseAppsLibrary(t)
 	snapID := "0123456789abcdef0123456789abcdef"
 	refreshedStatus := `{"schema":"localmodels.library-status/v1","tool_version":"0.1.0.dev120","observed_at":"2026-12-15T10:00:05Z","snapshot_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","ram_total_bytes":34359738368,"disk_free_bytes":10737418240,"gpus":[]},"pools":[{"id":"system","total_bytes":34359738368,"used_bytes":1073741824,"holders":[],"external_holders":[]}],"models":[]}`
 	if err := os.WriteFile(filepath.Join(state, "close-apps-status-after.json"), []byte(refreshedStatus), 0o600); err != nil {
@@ -125,12 +117,9 @@ func TestLibraryCloseAppsSuccessRefreshesSnapshotAndStripsPIDs(t *testing.T) {
 	if strings.Contains(string(encoded), "remaining_pids") || strings.Contains(string(encoded), "9999") {
 		t.Fatalf("remaining_pids leaked into wire result: %s", encoded)
 	}
-	mu.Lock()
-	gotPublished := append([]wire.LocalModelsSnapshot(nil), (*published)...)
-	mu.Unlock()
-	if len(gotPublished) == 0 || gotPublished[len(gotPublished)-1].SnapshotID != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
-		t.Fatalf("expected post-close Refresh before return, published = %+v", gotPublished)
-	}
+	waitFor(t, "post-close snapshot", func() bool {
+		return published.last().SnapshotID == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	})
 	calls, err := os.ReadFile(filepath.Join(state, "calls.log"))
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +127,47 @@ func TestLibraryCloseAppsSuccessRefreshesSnapshotAndStripsPIDs(t *testing.T) {
 	if !strings.Contains(string(calls), "close-apps --snapshot "+snapID+" --app app_0123456789abcdef --app app_fedcba9876543210 --mode graceful --json") {
 		t.Fatalf("unexpected CLI args in calls.log: %s", calls)
 	}
+}
+
+func TestLibraryCloseAppsRepliesWhileStatusIsBlocked(t *testing.T) {
+	lib, state, published := newFakeCloseAppsLibrary(t)
+	response := `{"schema":"localmodels.close-apps/v1","ok":true,"snapshot_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mode":"graceful","all_closed":true,"results":[{"app_id":"app_0123456789abcdef","status":"closed"}]}`
+	if err := os.WriteFile(filepath.Join(state, "close-apps.json"), []byte(response), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gate := filepath.Join(state, "status-wait")
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(gate) })
+	done := make(chan error, 1)
+	go func() {
+		result, err := lib.CloseApps(t.Context(), CloseAppsRequest{
+			SnapshotID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			AppIDs:     []string{"app_0123456789abcdef"},
+			Mode:       "graceful",
+		}, soon())
+		if err == nil && !result.AllClosed {
+			err = errors.New("missing close result")
+		}
+		done <- err
+	}()
+	waitFor(t, "status read to start", func() bool {
+		_, err := os.Stat(filepath.Join(state, "status-entered"))
+		return err == nil
+	})
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("close-apps reply blocked on the status read")
+	}
+	if err := os.Remove(gate); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "background refresh to publish", func() bool { return published.last().Available })
 }
 
 func TestLibraryCloseAppsErrorMappingsAndLegacyFallback(t *testing.T) {
@@ -189,7 +219,7 @@ func TestLibraryCloseAppsErrorMappingsAndLegacyFallback(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			lib, state, _, _ := newFakeCloseAppsLibrary(t)
+			lib, state, _ := newFakeCloseAppsLibrary(t)
 			if tc.stdout != "" {
 				if err := os.WriteFile(filepath.Join(state, "close-apps.json"), []byte(tc.stdout), 0o600); err != nil {
 					t.Fatal(err)
@@ -217,7 +247,7 @@ func TestLibraryCloseAppsErrorMappingsAndLegacyFallback(t *testing.T) {
 }
 
 func TestCloseAppsRejectsInvalidOrUnsupportedRequestsBeforeInvocation(t *testing.T) {
-	lib, state, _, _ := newFakeCloseAppsLibrary(t)
+	lib, state, _ := newFakeCloseAppsLibrary(t)
 	req := CloseAppsRequest{SnapshotID: "0123456789abcdef0123456789abcdef", AppIDs: []string{"app_0123456789abcdef"}, Mode: "graceful"}
 	for _, bad := range []CloseAppsRequest{
 		{SnapshotID: "--help", AppIDs: req.AppIDs, Mode: req.Mode},

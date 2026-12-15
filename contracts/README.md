@@ -134,8 +134,10 @@ Progress and outcomes travel back only as snapshots:
    Computer 0.80.0 and later (`FIRST_LOCAL_MODELS_CLOSE_APPS_COMPUTER_VERSION`);
    an older Computer or an older `localmodels` tool without `close-apps`
    refuses with `CLOSE_APPS_UNSUPPORTED`. The Daemon runs
-   `localmodels close-apps`, refreshes the library snapshot before replying,
-   and answers `executed` with `LocalModelsCloseAppsResult`.
+   `localmodels close-apps`, answers `executed` with `LocalModelsCloseAppsResult`,
+   and refreshes the library snapshot asynchronously. Force requests use the
+   original graceful snapshot to limit them to the same processes. Web uses
+   the refreshed planner budget to decide when the model can start.
    `service_features` also declares `local_model_unavailable`,
    `model_gateway_unavailable`, `byok_authentication_failed`,
    `dynamic_reasoning_efforts`, `byok_concurrency`, `runtime_available_version`,

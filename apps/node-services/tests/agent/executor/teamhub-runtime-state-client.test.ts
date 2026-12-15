@@ -1,7 +1,8 @@
+import { requestUrlText } from "@linger/service-kit";
 import { describe, expect, it, vi, type Mock } from "vitest";
 
 import { createTeamHubRuntimeStateClient } from "../../../src/agent/executor/teamhub-runtime-state-client.js";
-import { requestUrlText } from "@linger/service-kit";
+import { createTeamHubLocalComputerRegistry } from "../../../src/agent/runner-gateway/local-computer-registry.js";
 
 describe("TeamHubRuntimeStateClient retries", () => {
   it.each([
@@ -231,6 +232,100 @@ describe("TeamHubRuntimeStateClient retries", () => {
     expect(init?.method).toBe("POST");
     expect(JSON.parse(init?.body as string)).toEqual(body);
   });
+
+  it.each(["all", "holder only", "snapshot only"])(
+    "retries a 400 from an older TeamHub without memory reclaim fields (%s)",
+    async (fields) => {
+      const fetchRequest = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(jsonResponse({}, 400))
+        .mockResolvedValueOnce(jsonResponse({}, 200));
+      const registry = createTeamHubLocalComputerRegistry(
+        runtimeStateClient(fetchRequest),
+      );
+      const holder = { name: "Browser", bytes: 4096 };
+      const pool = {
+        id: "system",
+        kind: "system" as const,
+        total_bytes: 8192,
+        used_bytes: 4096,
+        holders: [],
+        external_holders: [holder],
+      };
+      const legacy = {
+        available: true,
+        observed_at: "2026-11-13T10:00:00.000Z",
+        pools: [pool],
+        models: [],
+      };
+      const extended = {
+        ...legacy,
+        ...(fields === "holder only"
+          ? {}
+          : {
+              snapshot_id: "a".repeat(32),
+              snapshot_expires_at: "2026-11-13T10:01:00.000Z",
+            }),
+        pools: [
+          {
+            ...pool,
+            external_holders: [
+              fields === "snapshot only"
+                ? holder
+                : {
+                    ...holder,
+                    app_id: "app_0000000000000001",
+                    ram_bytes: 4096,
+                    vram_bytes: 0,
+                    process_count: 2,
+                    can_close: false,
+                    block_reason: "other_user",
+                    category: "browser",
+                  },
+            ],
+          },
+        ],
+      };
+      const original = structuredClone(extended);
+      await registry.recordLocalModels("runner-local", extended);
+      expect(extended).toEqual(original);
+      expect(
+        fetchRequest.mock.calls.map(([, init]) =>
+          JSON.parse(init?.body as string),
+        ),
+      ).toEqual([
+        { computer_id: "runner-local", snapshot: original },
+        { computer_id: "runner-local", snapshot: legacy },
+      ]);
+    },
+  );
+
+  it.each([
+    { status: 400, extended: false, attempts: 1 },
+    { status: 403, extended: true, attempts: 1 },
+    { status: 400, extended: true, attempts: 2 },
+  ])(
+    "propagates HTTP $status after $attempts attempts (extended: $extended)",
+    async ({ status, extended, attempts }) => {
+      const fetchRequest = vi
+        .fn<typeof fetch>()
+        .mockImplementation(async () => jsonResponse({}, status));
+      const registry = createTeamHubLocalComputerRegistry(
+        runtimeStateClient(fetchRequest),
+      );
+      const snapshot = {
+        available: true,
+        observed_at: "2026-11-13T10:00:00.000Z",
+        pools: [],
+        models: [],
+        ...(extended ? { snapshot_id: "a".repeat(32) } : {}),
+      };
+      await expect(
+        registry.recordLocalModels("runner-local", snapshot),
+      ).rejects.toMatchObject({ status });
+      expect(fetchRequest).toHaveBeenCalledTimes(attempts);
+    },
+  );
 
   it("posts a bounded Context reconciliation page", async () => {
     const fetchRequest = vi.fn().mockResolvedValue(

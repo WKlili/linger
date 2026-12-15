@@ -131,6 +131,22 @@ export const createTeamHubLocalComputerRegistry = (
 ): LocalComputerRegistry =>
   buildTeamHubLocalComputerRegistry(client, createMonotonicSeenAt());
 
+// Older TeamHub releases reject unknown properties on both the snapshot and
+// external holders. Retry only when that projection changes the payload.
+function legacyLocalModelsSnapshot(snapshot: LocalModelsSnapshot) {
+  const { snapshot_id, snapshot_expires_at, ...legacy } = snapshot;
+  let changed = snapshot_id !== undefined || snapshot_expires_at !== undefined;
+  legacy.pools = snapshot.pools.map((pool) => {
+    if (!pool.external_holders) return pool;
+    const holders = pool.external_holders.map(({ name, bytes, ...extra }) => {
+      if (Object.keys(extra).length) changed = true;
+      return { name, bytes };
+    });
+    return { ...pool, external_holders: holders };
+  });
+  return changed ? legacy : undefined;
+}
+
 const buildTeamHubLocalComputerRegistry = (
   client: TeamHubLocalComputerClient,
   seenAt: ReturnType<typeof createMonotonicSeenAt>,
@@ -236,10 +252,22 @@ const buildTeamHubLocalComputerRegistry = (
     });
   },
   async recordLocalModels(computerId, snapshot) {
-    await client.recordLocalModels({
+    const body = {
       computer_id: computerId,
       snapshot: structuredClone(snapshot),
-    });
+    };
+    try {
+      await client.recordLocalModels(body);
+    } catch (error) {
+      if (!(error instanceof TeamHubRuntimeStateError) || error.status !== 400)
+        throw error;
+      const legacy = legacyLocalModelsSnapshot(body.snapshot);
+      if (!legacy) throw error;
+      await client.recordLocalModels({
+        computer_id: computerId,
+        snapshot: legacy,
+      });
+    }
   },
   async recordLocalModelsKit(computerId, report) {
     await client.recordLocalModelsKit?.({

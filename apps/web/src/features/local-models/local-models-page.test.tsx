@@ -337,7 +337,7 @@ describe("Free up memory", () => {
   });
   const pool = {
     ...gpuPool(0, 16),
-    used_bytes: gb(11),
+    used_bytes: gb(12),
     external_holders: [browser, editor, blocked],
   };
   const view = labView({
@@ -346,17 +346,31 @@ describe("Free up memory", () => {
     snapshot_id: snapshot,
   });
 
-  it.each([true, false])(
-    "confirms force only for survivors and starts from refreshed memory (still listed: %s)",
-    async (listed) => {
+  it.each([
+    { listed: true, expired: false },
+    { listed: false, expired: false },
+    { listed: true, expired: true },
+  ])(
+    "pins force to the graceful snapshot (still listed: $listed, original snapshot expired: $expired)",
+    async ({ listed, expired }) => {
       const fixture = setup([view]);
       const calls: unknown[] = [];
       fixture.runtime.server.on("POST", path, ({ body }) => {
         calls.push(body);
         const first = calls.length === 1;
+        if (!first && expired) {
+          fixture.views["computer-lab"] = {
+            ...view,
+            snapshot_id: "c".repeat(32),
+          };
+          return teamHubErrorResponse(409, "CLOSE_APPS_SNAPSHOT_STALE");
+        }
         fixture.views["computer-lab"] = {
           ...view,
           snapshot_id: first ? refreshed : "c".repeat(32),
+          observed_at: first
+            ? "2026-11-13T10:00:05.000Z"
+            : "2026-11-13T10:00:10.000Z",
           pools: [
             {
               ...pool,
@@ -368,7 +382,7 @@ describe("Free up memory", () => {
         };
         return Response.json({
           computer_id: "computer-lab",
-          snapshot_id: first || !listed ? snapshot : refreshed,
+          snapshot_id: snapshot,
           mode: first ? "graceful" : "force",
           all_closed: !first,
           results: first
@@ -423,6 +437,7 @@ describe("Free up memory", () => {
       ).toBeVisible();
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(calls).toHaveLength(1);
+      const refreshes = fixture.refreshes.length;
       fireEvent.click(screen.getByRole("button", { name: "Force close…" }));
       fireEvent.click(
         screen.getByRole("button", { name: "Force close 1 app" }),
@@ -431,7 +446,7 @@ describe("Free up memory", () => {
         expect(calls[1]).toEqual({
           app_ids: [editor.app_id],
           mode: "force",
-          snapshot_id: listed ? refreshed : snapshot,
+          snapshot_id: snapshot,
         }),
       );
       const updated = within(
@@ -439,6 +454,16 @@ describe("Free up memory", () => {
           name: "Free up memory for Test model",
         }),
       );
+      if (expired) {
+        expect(await updated.findByText(/App list refreshed/)).toBeVisible();
+        expect(updated.queryByText("Force close…")).toBeNull();
+        expect(
+          await updated.findByRole("checkbox", { name: "Editor" }),
+        ).not.toBeChecked();
+        expect(fixture.refreshes.length).toBeGreaterThan(refreshes);
+        expect(calls).toHaveLength(2);
+        return;
+      }
       const start = await updated.findByRole("button", {
         name: "Start Test model",
       });
@@ -456,6 +481,174 @@ describe("Free up memory", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     },
   );
+
+  it("reopens a refusal with the live 11 GB budget instead of the original 4 GB", async () => {
+    const refused = withModel(view, model.id, {
+      fit: "none",
+      pool: undefined,
+      note: { code: "NO_ROOM_TO_LOAD" },
+    });
+    const fixture = setup([refused]);
+    fixture.runtime.server.on("POST", actionPath, () =>
+      Response.json(
+        {
+          error: {
+            code: "LOCAL_MODEL_MEMORY_INSUFFICIENT",
+            details: [
+              { field: "pool", reason: pool.id },
+              { field: "need_bytes", reason: String(gb(10)) },
+              { field: "free_bytes", reason: String(gb(4)) },
+            ],
+            message: "Insufficient memory",
+            request_id: "memory-refusal",
+          },
+        },
+        { status: 409 },
+      ),
+    );
+    await renderPage(fixture);
+    await findModels();
+    fireEvent.click(
+      within(card(model.name)).getByRole("button", {
+        name: "Start Test model",
+      }),
+    );
+    const banner = within(await screen.findByRole("alert"));
+    fireEvent.click(banner.getByRole("button", { name: "Free up memory" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText("4 GB / 10 GB available")).toBeVisible();
+    fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+
+    publishSnapshot(fixture, {
+      ...withModel(view, model.id, { name: "Updated model" }),
+      observed_at: "2026-11-13T10:00:05.000Z",
+      snapshot_id: refreshed,
+      pools: [{ ...pool, used_bytes: gb(5) }],
+    });
+    await screen.findByRole("button", { name: "Start Updated model" });
+    fireEvent.click(banner.getByRole("button", { name: "Free up memory" }));
+    const reopened = within(screen.getByRole("dialog"));
+    expect(reopened.getByText("11 GB / 10 GB available")).toBeVisible();
+    expect(
+      reopened.getByRole("button", { name: "Start Updated model" }),
+    ).toBeEnabled();
+  });
+
+  it("waits for planner capacity even when close-apps reports plenty of OS memory", async () => {
+    const initial = {
+      ...withModel(view, model.id, {
+        memory_bytes: gb(9),
+        availability: {
+          downloadable: true,
+          reason: {
+            code: "MEMORY_INSUFFICIENT",
+            need_bytes: gb(9),
+            have_bytes: gb(6.8),
+            memory_kind: "vram",
+          },
+        },
+      }),
+      pools: [{ ...pool, used_bytes: gb(9.2) }],
+    };
+    const fixture = setup([initial]);
+    fixture.runtime.server.on("POST", path, () =>
+      Response.json({
+        computer_id: "computer-lab",
+        snapshot_id: snapshot,
+        mode: "graceful",
+        all_closed: true,
+        available_bytes: gb(10),
+        pools: [{ id: pool.id, available_bytes: gb(10) }],
+        results: [{ app_id: browser.app_id, status: "closed" }],
+      }),
+    );
+    await renderPage(fixture);
+    await findModels();
+    fireEvent.click(
+      within(card(model.name)).getByRole("button", { name: "Free up memory" }),
+    );
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.click(dialog.getByRole("checkbox", { name: "Browser" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Ask 1 app to close" }));
+    await dialog.findByText("Closed");
+    expect(
+      dialog.queryByRole("button", { name: "Start Test model" }),
+    ).toBeNull();
+    expect(dialog.getByText("6.8 GB / 9 GB available")).toBeVisible();
+    expect(dialog.getByText("Checking updated model capacity…")).toBeVisible();
+    publishSnapshot(fixture, {
+      ...initial,
+      snapshot_id: refreshed,
+      observed_at: "2026-11-13T10:00:05.000Z",
+      pools: [{ ...pool, used_bytes: gb(7) }],
+    });
+    expect(
+      await dialog.findByRole("button", { name: "Start Test model" }),
+    ).toBeEnabled();
+    expect(dialog.queryByText("Checking updated model capacity…")).toBeNull();
+  });
+
+  it("pauses graceful close on expiry and keeps the surviving selection on recheck", async () => {
+    const fixture = setup([
+      {
+        ...view,
+        snapshot_expires_at: new Date(Date.now() + 60_000).toISOString(),
+      },
+    ]);
+    const calls: unknown[] = [];
+    fixture.runtime.server.on("POST", path, ({ body }) => {
+      calls.push(body);
+      return Response.json({
+        computer_id: "computer-lab",
+        snapshot_id: refreshed,
+        mode: "graceful",
+        all_closed: true,
+        results: [{ app_id: browser.app_id, status: "closed" }],
+      });
+    });
+    await renderPage(fixture);
+    await findModels();
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(
+        within(card(model.name)).getByRole("button", {
+          name: "Free up memory",
+        }),
+      );
+      const dialog = within(screen.getByRole("dialog"));
+      fireEvent.click(dialog.getByRole("checkbox", { name: "Browser" }));
+      fireEvent.click(dialog.getByRole("checkbox", { name: "Editor" }));
+      const submit = dialog.getByRole("button", {
+        name: "Ask 2 apps to close",
+      });
+      expect(submit).toBeEnabled();
+      await reactAct(() => vi.advanceTimersByTimeAsync(60_001));
+      expect(submit).toBeDisabled();
+      expect(dialog.getByText(/App list expired/)).toBeVisible();
+      expect(calls).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    fixture.views["computer-lab"] = {
+      ...view,
+      snapshot_id: refreshed,
+      snapshot_expires_at: new Date(Date.now() + 120_000).toISOString(),
+      observed_at: "2026-11-13T10:01:05.000Z",
+      pools: [{ ...pool, external_holders: [browser] }],
+    };
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "Recheck memory" }));
+    const submit = await dialog.findByRole("button", {
+      name: "Ask 1 app to close",
+    });
+    expect(dialog.queryByText(/App list expired/)).toBeNull();
+    expect(dialog.getByRole("checkbox", { name: "Browser" })).toBeChecked();
+    fireEvent.click(submit);
+    await dialog.findByText("Closed");
+    expect(calls).toEqual([
+      { mode: "graceful", app_ids: [browser.app_id], snapshot_id: refreshed },
+    ]);
+  });
 
   it("clears stale selection and requests a new snapshot from Make room", async () => {
     const fixture = setup([view]);
