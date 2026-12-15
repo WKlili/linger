@@ -323,6 +323,20 @@ function libraryPoolGpuIndex(
   return null;
 }
 
+function candidateRamUnlockBytes(option: SetupModelOption): number | undefined {
+  if (option.ramUnlockBytes !== undefined && option.ramUnlockBytes > 0) {
+    return option.ramUnlockBytes;
+  }
+  if (
+    option.fit !== "gpu" &&
+    option.needsMemoryBytes !== undefined &&
+    option.needsMemoryBytes > 0
+  ) {
+    return option.needsMemoryBytes;
+  }
+  return undefined;
+}
+
 function findMatchingLibraryModel(
   models: readonly SetupModelOption[],
   libraryId: string | undefined,
@@ -769,37 +783,41 @@ export function resolveSetupLocalModels({
     const hasGpuMemoryBlocker = rawReasons.some(
       (reason) => reason.code === "gpu-memory-required",
     );
-    const smallestCapableRamModel = !hasGpuMemoryBlocker
-      ? [...capableUnfitting]
-          .filter(
-            (option) =>
-              option.fit !== "gpu" &&
-              option.needsMemoryBytes !== undefined &&
-              option.needsMemoryBytes > 0,
-          )
-          .sort(
-            (a, b) =>
-              (a.needsMemoryBytes ?? Number.POSITIVE_INFINITY) -
-              (b.needsMemoryBytes ?? Number.POSITIVE_INFINITY),
-          )[0]
-      : undefined;
     const freeReason = rawReasons.find(
       (reason) => reason.code === "free-memory-required",
     );
+    const positiveBytes = (value: number | undefined): number | undefined =>
+      value !== undefined && value > 0 ? value : undefined;
     const stackRamRequired =
-      freeReason?.requiredBytes ??
-      rawMemory?.ramRequiredBytes ??
-      plan?.budget.ram_needed_bytes;
+      positiveBytes(freeReason?.requiredBytes) ??
+      positiveBytes(rawMemory?.ramRequiredBytes) ??
+      positiveBytes(plan?.budget.ram_needed_bytes);
     const availableRam =
       choices.availableMemoryBytes ??
       freeReason?.freeBytes ??
       rawMemory?.ramAvailableBytes;
-    const needed = smallestCapableRamModel?.needsMemoryBytes;
+    const smallestCapableRamCandidate = !hasGpuMemoryBlocker
+      ? capableUnfitting
+          .flatMap((option) => {
+            const needed = candidateRamUnlockBytes(option);
+            if (needed === undefined) return [];
+            // Filter below-available legacy floors before picking [0] so one
+            // bare minimum_memory_bytes row cannot abort the rewrite for all.
+            if (availableRam !== undefined && needed <= availableRam) {
+              return [];
+            }
+            return [{ option, needed }];
+          })
+          .sort((a, b) => a.needed - b.needed)[0]
+      : undefined;
+    const smallestCapableRamModel = smallestCapableRamCandidate?.option;
+    const needed = smallestCapableRamCandidate?.needed;
     if (
       smallestCapableRamModel &&
       needed !== undefined &&
-      (availableRam === undefined || needed > availableRam) &&
-      (stackRamRequired === undefined || needed < stackRamRequired)
+      (stackRamRequired === undefined ||
+        needed < stackRamRequired ||
+        (!plan && needed <= stackRamRequired))
     ) {
       const blockedName =
         smallestCapableRamModel.displayName ?? smallestCapableRamModel.name;

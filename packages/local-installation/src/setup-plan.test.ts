@@ -1959,3 +1959,890 @@ it("requires non-empty memory reasons in isBlockedOnlyByMemoryOrPlan and guards 
     expect.objectContaining({ code: "plan-unavailable" }),
   ]);
 });
+
+it("rewrites 4.9 GiB dead-zone and 4.5 GiB Mac holds to Spark-X2.6 4B live OS-RAM unlock across old and new kits", async () => {
+  const GIB = 1024 ** 3;
+  const free49 = Math.round(4.9 * GIB);
+  const free45 = Math.round(4.5 * GIB);
+  const qwenReq = Math.round(11.1 * GIB);
+  const sparkFloor = Math.round(4.79 * GIB);
+  const sparkLoadNeed = Math.round(5.92 * GIB);
+
+  const runMacScenario = (opts: {
+    freeRam: number;
+    sparkModel: Record<string, unknown>;
+  }) =>
+    inspectWithoutDaemon({
+      runDaemon: vi.fn(async () => ({
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "linger.localmodels-setup-inspect/v1",
+          ok: true,
+          forks: 1,
+          include_models: true,
+          report: {
+            schema: "localmodels.setup-report/v1",
+            facts: {
+              platform: "darwin",
+              arch: "arm64",
+              ram: { total_bytes: 16 * GIB },
+              disk: { free_bytes: 186 * GIB },
+              gpus: [],
+            },
+            stack: {
+              available: false,
+              state: "blocked-now",
+              hardwareCapable: true,
+              basis: "capacity",
+              memory: {
+                ramAvailableBytes: opts.freeRam,
+                ramRequiredBytes: qwenReq,
+              },
+              reasons: [
+                {
+                  code: "free-memory-required",
+                  message: "Not enough free memory.",
+                  freeBytes: opts.freeRam,
+                  requiredBytes: qwenReq,
+                },
+              ],
+              plan: {
+                llm: {
+                  model: {
+                    id: "qwen4-35b-a3b-gsq-iq3xxs-poly",
+                    quant: "GSQ-RCO-IQ3_XXS",
+                  },
+                  placement: { gpus: [] },
+                },
+                budget: {
+                  download_bytes: Math.round(10.3 * GIB),
+                  disk_needed_bytes: Math.round(10.8 * GIB),
+                  ram_needed_bytes: qwenReq,
+                },
+              },
+            },
+          },
+          library: {
+            schema: "localmodels.library-status/v1",
+            host: {
+              platform: "darwin",
+              arch: "arm64",
+              ram_total_bytes: 16 * GIB,
+              ram_available_bytes: opts.freeRam,
+            },
+            models: [
+              {
+                id: "qwen4-35b-a3b-gsq-iq3xxs-poly:GSQ-RCO-IQ3_XXS",
+                name: "Qwen4 35B-A3B (GSQ-RCO-IQ3_XXS)",
+                display_name: "Qwen4 35B-A3B",
+                quant: "GSQ-RCO-IQ3_XXS",
+                fit: "unified",
+                fits_now: false,
+                recommended: true,
+                download_bytes: Math.round(10.3 * GIB),
+                memory_bytes: Math.round(10.3 * GIB),
+                minimum_memory_bytes: Math.round(10.3 * GIB),
+                load_need_bytes: Math.round(9.6 * GIB),
+                load_free_bytes: Math.max(
+                  0,
+                  opts.freeRam - Math.round(1.5 * GIB),
+                ),
+                availability: { downloadable: true },
+              },
+              opts.sparkModel,
+            ],
+          },
+        }),
+        stderr: "",
+      })),
+    });
+
+  // 1. Old 0.2.0 / 0.2.1rc1 kit at 4.9 GiB free (p=1): derives exact 7.42 GiB
+  //    unlock threshold and rewrites to Spark-X2.6 4B instead of Qwen4 35B-A3B.
+  const oldKit49 = await runMacScenario({
+    freeRam: free49,
+    sparkModel: {
+      id: "spark-x2.6-4b-q4km:Q4_K_M",
+      name: "Spark-X2.6 4B (Q4_K_M)",
+      display_name: "Spark-X2.6 4B",
+      quant: "Q4_K_M",
+      fit: "unified",
+      fits_now: false,
+      download_bytes: Math.round(2.8 * GIB),
+      memory_bytes: Math.round(4.8 * GIB),
+      minimum_memory_bytes: sparkFloor,
+      load_need_bytes: sparkLoadNeed,
+      load_free_bytes: Math.round(3.4 * GIB),
+      availability: { downloadable: true },
+    },
+  });
+  const expectedUnlock49 = free49 + (sparkLoadNeed - Math.round(3.4 * GIB));
+  expect(oldKit49.localModels).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    basis: "capacity",
+    libraryModel: "spark-x2.6-4b-q4km:Q4_K_M",
+    estimate: {
+      model: "Spark-X2.6 4B",
+      memoryBytes: expectedUnlock49,
+    },
+    memory: {
+      ramAvailableBytes: free49,
+      ramRequiredBytes: expectedUnlock49,
+    },
+    reasons: [
+      {
+        code: "free-memory-required",
+        freeBytes: free49,
+        requiredBytes: expectedUnlock49,
+      },
+    ],
+  });
+
+  // 2. Old kit at 4.5 GiB free: reports truthful 7.42 GiB instead of 4.79 GiB.
+  const oldKit45 = await runMacScenario({
+    freeRam: free45,
+    sparkModel: {
+      id: "spark-x2.6-4b-q4km:Q4_K_M",
+      name: "Spark-X2.6 4B (Q4_K_M)",
+      display_name: "Spark-X2.6 4B",
+      quant: "Q4_K_M",
+      fit: "unified",
+      fits_now: false,
+      download_bytes: Math.round(2.8 * GIB),
+      memory_bytes: Math.round(4.8 * GIB),
+      minimum_memory_bytes: sparkFloor,
+      load_need_bytes: sparkLoadNeed,
+      load_free_bytes: Math.round(3.0 * GIB),
+      availability: { downloadable: true },
+    },
+  });
+  const expectedUnlock45 = free45 + (sparkLoadNeed - Math.round(3.0 * GIB));
+  expect(oldKit45.localModels).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    libraryModel: "spark-x2.6-4b-q4km:Q4_K_M",
+    estimate: { model: "Spark-X2.6 4B", memoryBytes: expectedUnlock45 },
+    reasons: [
+      {
+        code: "free-memory-required",
+        freeBytes: free45,
+        requiredBytes: expectedUnlock45,
+      },
+    ],
+  });
+
+  // 3. New kit at 4.9 GiB free under p=2 warn pressure: uses minimum_unlock_bytes
+  //    authoritatively (incorporating pressure scaling).
+  const warnUnlock = Math.round(9.89 * GIB);
+  const newKitP2 = await runMacScenario({
+    freeRam: free49,
+    sparkModel: {
+      id: "spark-x2.6-4b-q4km:Q4_K_M",
+      name: "Spark-X2.6 4B (Q4_K_M)",
+      display_name: "Spark-X2.6 4B",
+      quant: "Q4_K_M",
+      fit: "unified",
+      fits_now: false,
+      download_bytes: Math.round(2.8 * GIB),
+      memory_bytes: Math.round(4.8 * GIB),
+      minimum_memory_bytes: sparkFloor,
+      load_need_bytes: sparkLoadNeed,
+      load_free_bytes: Math.round(2.18 * GIB),
+      minimum_unlock_bytes: warnUnlock,
+      availability: { downloadable: true },
+    },
+  });
+  expect(newKitP2.localModels).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    libraryModel: "spark-x2.6-4b-q4km:Q4_K_M",
+    estimate: { model: "Spark-X2.6 4B", memoryBytes: warnUnlock },
+    memory: { ramAvailableBytes: free49, ramRequiredBytes: warnUnlock },
+    reasons: [
+      {
+        code: "free-memory-required",
+        freeBytes: free49,
+        requiredBytes: warnUnlock,
+      },
+    ],
+  });
+
+  // 4. New kit at 4.9 GiB free (p=1) where compact Spark 4B fits_now: true:
+  //    promotes directly to ready/eligible.
+  const newKitFits = await runMacScenario({
+    freeRam: free49,
+    sparkModel: {
+      id: "spark-x2.6-4b-q4km:Q4_K_M",
+      name: "Spark-X2.6 4B (Q4_K_M)",
+      display_name: "Spark-X2.6 4B",
+      quant: "Q4_K_M",
+      fit: "unified",
+      fits_now: true,
+      quality_score: 44,
+      suitability_rank: 1,
+      download_bytes: Math.round(2.8 * GIB),
+      memory_bytes: Math.round(4.8 * GIB),
+      availability: { downloadable: true },
+    },
+  });
+  expect(newKitFits.localModels).toMatchObject({
+    eligible: true,
+    state: "ready",
+    libraryModel: "spark-x2.6-4b-q4km:Q4_K_M",
+    estimate: { model: "Spark-X2.6 4B" },
+    reasons: [],
+  });
+  expect(newKitFits.recommendation).toBe("local-models");
+
+  // 5. load_free_bytes === 0 (available RAM below OS keep reserve): still
+  //    derives truthful unlock bytes rather than falling back to 4.79 GiB.
+  const free10 = Math.round(1.0 * GIB);
+  const zeroLoadFree = await runMacScenario({
+    freeRam: free10,
+    sparkModel: {
+      id: "spark-x2.6-4b-q4km:Q4_K_M",
+      name: "Spark-X2.6 4B (Q4_K_M)",
+      display_name: "Spark-X2.6 4B",
+      quant: "Q4_K_M",
+      fit: "unified",
+      fits_now: false,
+      download_bytes: Math.round(2.8 * GIB),
+      memory_bytes: Math.round(4.8 * GIB),
+      minimum_memory_bytes: sparkFloor,
+      load_need_bytes: sparkLoadNeed,
+      load_free_bytes: 0,
+      availability: { downloadable: true },
+    },
+  });
+  const expectedZeroFree = free10 + sparkLoadNeed;
+  expect(zeroLoadFree.localModels).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    libraryModel: "spark-x2.6-4b-q4km:Q4_K_M",
+    estimate: { model: "Spark-X2.6 4B", memoryBytes: expectedZeroFree },
+    reasons: [
+      {
+        code: "free-memory-required",
+        freeBytes: free10,
+        requiredBytes: expectedZeroFree,
+      },
+    ],
+  });
+});
+
+it("pre-filters legacy below-available floors before selecting the smallest capable model", async () => {
+  const GIB = 1024 ** 3;
+  const free49 = Math.round(4.9 * GIB);
+  const qwenReq = Math.round(11.1 * GIB);
+  const floor479 = Math.round(4.79 * GIB);
+  const floor558 = Math.round(5.58 * GIB);
+
+  const report = await inspectWithoutDaemon({
+    runDaemon: vi.fn(async () => ({
+      code: 0,
+      stdout: JSON.stringify({
+        schema: "linger.localmodels-setup-inspect/v1",
+        ok: true,
+        forks: 1,
+        include_models: true,
+        report: {
+          schema: "localmodels.setup-report/v1",
+          facts: {
+            platform: "darwin",
+            arch: "arm64",
+            ram: { total_bytes: 16 * GIB },
+            disk: { free_bytes: 186 * GIB },
+            gpus: [],
+          },
+          stack: {
+            available: false,
+            state: "blocked-now",
+            hardwareCapable: true,
+            basis: "capacity",
+            memory: {
+              ramAvailableBytes: free49,
+              ramRequiredBytes: qwenReq,
+            },
+            reasons: [
+              {
+                code: "free-memory-required",
+                message: "Not enough free memory.",
+                freeBytes: free49,
+                requiredBytes: qwenReq,
+              },
+            ],
+            plan: {
+              llm: {
+                model: { id: "qwen4-35b-a3b", quant: "Q4_K_M" },
+                placement: { gpus: [] },
+              },
+              budget: {
+                download_bytes: Math.round(10.3 * GIB),
+                disk_needed_bytes: Math.round(10.8 * GIB),
+                ram_needed_bytes: qwenReq,
+              },
+            },
+          },
+        },
+        library: {
+          schema: "localmodels.library-status/v1",
+          host: {
+            platform: "darwin",
+            arch: "arm64",
+            ram_total_bytes: 16 * GIB,
+            ram_available_bytes: free49,
+          },
+          models: [
+            {
+              id: "spark-x2.6-4b-q4km:Q4_K_M",
+              name: "Spark-X2.6 4B (Q4_K_M)",
+              display_name: "Spark-X2.6 4B",
+              quant: "Q4_K_M",
+              fit: "unified",
+              fits_now: false,
+              download_bytes: Math.round(2.8 * GIB),
+              memory_bytes: Math.round(4.8 * GIB),
+              minimum_memory_bytes: floor479,
+              availability: { downloadable: true },
+            },
+            {
+              id: "gemma-4-e4b:Q4_K_M",
+              name: "Gemma 4 E4B (Q4_K_M)",
+              display_name: "Gemma 4 E4B",
+              quant: "Q4_K_M",
+              fit: "unified",
+              fits_now: false,
+              download_bytes: Math.round(3.4 * GIB),
+              memory_bytes: Math.round(5.6 * GIB),
+              minimum_memory_bytes: floor558,
+              availability: { downloadable: true },
+            },
+          ],
+        },
+      }),
+      stderr: "",
+    })),
+  });
+
+  expect(report.localModels).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    libraryModel: "gemma-4-e4b:Q4_K_M",
+    estimate: { model: "Gemma 4 E4B", memoryBytes: floor558 },
+    memory: { ramAvailableBytes: free49, ramRequiredBytes: floor558 },
+    reasons: [
+      {
+        code: "free-memory-required",
+        freeBytes: free49,
+        requiredBytes: floor558,
+      },
+    ],
+  });
+});
+
+it("handles discrete GPU hosts blocked solely on host RAM without touching VRAM blockers or using VRAM floors", async () => {
+  const GIB = 1024 ** 3;
+  const freeRam49 = Math.round(4.9 * GIB);
+  const qwenReq = Math.round(11.8 * GIB);
+  const nanbeigeUnlock = Math.round(7.9 * GIB);
+  const sparkUnlock = Math.round(9.65 * GIB);
+  const gpuFacts = {
+    platform: "linux",
+    arch: "x64",
+    ram: { total_bytes: 48 * GIB },
+    disk: { free_bytes: 200 * GIB },
+    gpus: [
+      {
+        index: 0,
+        name: "NVIDIA RTX 4090",
+        total_bytes: 24 * GIB,
+        free_bytes: 22 * GIB,
+      },
+    ],
+  };
+
+  const runGpuScenario = (opts: {
+    reasons: {
+      code: string;
+      message: string;
+      gpuIndex?: number;
+      freeBytes?: number;
+      requiredBytes?: number;
+    }[];
+    libraryModels: Record<string, unknown>[];
+  }) =>
+    inspectWithoutDaemon({
+      runDaemon: vi.fn(async () => ({
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "linger.localmodels-setup-inspect/v1",
+          ok: true,
+          forks: 1,
+          include_models: true,
+          report: {
+            schema: "localmodels.setup-report/v1",
+            facts: gpuFacts,
+            stack: {
+              available: false,
+              state: "blocked-now",
+              hardwareCapable: true,
+              basis: "capacity",
+              memory: {
+                ramAvailableBytes: freeRam49,
+                ramRequiredBytes: qwenReq,
+              },
+              reasons: opts.reasons,
+              plan: {
+                llm: {
+                  model: { id: "qwen4-35b-a3b", quant: "UD-IQ3_XXS" },
+                  placement: { gpus: [{ index: 0 }] },
+                },
+                budget: {
+                  download_bytes: Math.round(10.5 * GIB),
+                  disk_needed_bytes: Math.round(11.0 * GIB),
+                  ram_needed_bytes: qwenReq,
+                },
+              },
+            },
+          },
+          library: {
+            schema: "localmodels.library-status/v1",
+            host: {
+              platform: "linux",
+              arch: "x64",
+              ram_total_bytes: 48 * GIB,
+              ram_available_bytes: freeRam49,
+            },
+            models: opts.libraryModels,
+          },
+        }),
+        stderr: "",
+      })),
+    });
+
+  // 1. Blocked solely on host RAM (old kit with load_free_bytes === ram_available_bytes):
+  //    picks Nanbeige 4.3 3B (7.9 GiB) over Spark 4B (9.65 GiB), and NEVER uses
+  //    a GPU row's VRAM minimum_memory_bytes (3.96 GiB or 5.2 GiB).
+  const hostRamOnlyOldKit = await runGpuScenario({
+    reasons: [
+      {
+        code: "free-memory-required",
+        message: "Not enough free system RAM.",
+        freeBytes: freeRam49,
+        requiredBytes: qwenReq,
+      },
+    ],
+    libraryModels: [
+      {
+        id: "qwen4-35b-a3b:UD-IQ3_XXS",
+        name: "Qwen4 35B-A3B (UD-IQ3_XXS)",
+        display_name: "Qwen4 35B-A3B",
+        quant: "UD-IQ3_XXS",
+        fit: "gpu",
+        fits_now: false,
+        download_bytes: Math.round(10.5 * GIB),
+        memory_bytes: Math.round(11.8 * GIB),
+        minimum_memory_bytes: Math.round(10.0 * GIB),
+        load_need_bytes: qwenReq,
+        load_free_bytes: freeRam49,
+        availability: { downloadable: true },
+      },
+      {
+        id: "vram-only-row:Q4_K_M",
+        name: "VRAM Row (Q4_K_M)",
+        display_name: "VRAM Row",
+        quant: "Q4_K_M",
+        fit: "gpu",
+        fits_now: false,
+        download_bytes: Math.round(3.0 * GIB),
+        memory_bytes: Math.round(5.2 * GIB),
+        minimum_memory_bytes: Math.round(5.2 * GIB),
+        load_need_bytes: Math.round(6.0 * GIB),
+        load_free_bytes: Math.round(4.0 * GIB),
+        availability: { downloadable: true },
+      },
+      {
+        id: "spark-x2.6-4b-q4km:Q4_K_M",
+        name: "Spark-X2.6 4B (Q4_K_M)",
+        display_name: "Spark-X2.6 4B",
+        quant: "Q4_K_M",
+        fit: "gpu",
+        fits_now: false,
+        download_bytes: Math.round(2.8 * GIB),
+        memory_bytes: Math.round(4.2 * GIB),
+        minimum_memory_bytes: Math.round(3.96 * GIB),
+        load_need_bytes: sparkUnlock,
+        load_free_bytes: freeRam49,
+        availability: { downloadable: true },
+      },
+      {
+        id: "nanbeige4.3-3b:Q4_K_M",
+        name: "Nanbeige 4.3 3B (Q4_K_M)",
+        display_name: "Nanbeige 4.3 3B",
+        quant: "Q4_K_M",
+        fit: "gpu",
+        fits_now: false,
+        download_bytes: Math.round(2.1 * GIB),
+        memory_bytes: Math.round(3.1 * GIB),
+        minimum_memory_bytes: Math.round(2.6 * GIB),
+        load_need_bytes: nanbeigeUnlock,
+        load_free_bytes: freeRam49,
+        availability: { downloadable: true },
+      },
+    ],
+  });
+  expect(hostRamOnlyOldKit.localModels).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    libraryModel: "nanbeige4.3-3b:Q4_K_M",
+    estimate: { model: "Nanbeige 4.3 3B", memoryBytes: nanbeigeUnlock },
+    memory: { ramAvailableBytes: freeRam49, ramRequiredBytes: nanbeigeUnlock },
+    reasons: [
+      {
+        code: "free-memory-required",
+        freeBytes: freeRam49,
+        requiredBytes: nanbeigeUnlock,
+      },
+    ],
+  });
+
+  // 2. Blocked solely on host RAM (new kit emitting minimum_unlock_bytes):
+  const hostRamOnlyNewKit = await runGpuScenario({
+    reasons: [
+      {
+        code: "free-memory-required",
+        message: "Not enough free system RAM.",
+        freeBytes: freeRam49,
+        requiredBytes: qwenReq,
+      },
+    ],
+    libraryModels: [
+      {
+        id: "spark-x2.6-4b-q4km:Q4_K_M",
+        name: "Spark-X2.6 4B (Q4_K_M)",
+        display_name: "Spark-X2.6 4B",
+        quant: "Q4_K_M",
+        fit: "gpu",
+        fits_now: false,
+        download_bytes: Math.round(2.8 * GIB),
+        memory_bytes: Math.round(4.2 * GIB),
+        minimum_memory_bytes: Math.round(3.96 * GIB),
+        minimum_unlock_bytes: sparkUnlock,
+        availability: { downloadable: true },
+      },
+    ],
+  });
+  expect(hostRamOnlyNewKit.localModels).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    libraryModel: "spark-x2.6-4b-q4km:Q4_K_M",
+    estimate: { model: "Spark-X2.6 4B", memoryBytes: sparkUnlock },
+    reasons: [
+      {
+        code: "free-memory-required",
+        freeBytes: freeRam49,
+        requiredBytes: sparkUnlock,
+      },
+    ],
+  });
+
+  // 3. Blocked on VRAM (gpu-memory-required): never overwritten with a RAM figure.
+  const vramBlocked = await runGpuScenario({
+    reasons: [
+      {
+        code: "gpu-memory-required",
+        message: "Other programs are using GPU 0 memory.",
+        gpuIndex: 0,
+        freeBytes: Math.round(3.0 * GIB),
+        requiredBytes: Math.round(10.0 * GIB),
+      },
+    ],
+    libraryModels: [
+      {
+        id: "qwen4-35b-a3b:UD-IQ3_XXS",
+        name: "Qwen4 35B-A3B (UD-IQ3_XXS)",
+        display_name: "Qwen4 35B-A3B",
+        quant: "UD-IQ3_XXS",
+        fit: "gpu",
+        fits_now: false,
+        download_bytes: Math.round(10.5 * GIB),
+        memory_bytes: Math.round(11.8 * GIB),
+        availability: { downloadable: true },
+      },
+      {
+        id: "nanbeige4.3-3b:Q4_K_M",
+        name: "Nanbeige 4.3 3B (Q4_K_M)",
+        display_name: "Nanbeige 4.3 3B",
+        quant: "Q4_K_M",
+        fit: "gpu",
+        fits_now: false,
+        download_bytes: Math.round(2.1 * GIB),
+        memory_bytes: Math.round(3.1 * GIB),
+        minimum_memory_bytes: Math.round(2.6 * GIB),
+        minimum_unlock_bytes: nanbeigeUnlock,
+        availability: { downloadable: true },
+      },
+    ],
+  });
+  expect(vramBlocked.localModels).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    libraryModel: "qwen4-35b-a3b:UD-IQ3_XXS",
+    estimate: { model: "Qwen4 35B-A3B" },
+    reasons: [
+      {
+        code: "gpu-memory-required",
+        gpuIndex: 0,
+        freeBytes: Math.round(3.0 * GIB),
+        requiredBytes: Math.round(10.0 * GIB),
+      },
+    ],
+  });
+
+  // 4. Combined VRAM + RAM blockers: still untouched because VRAM is blocking.
+  const mixedVramAndRam = await runGpuScenario({
+    reasons: [
+      {
+        code: "gpu-memory-required",
+        message: "Other programs are using GPU 0 memory.",
+        gpuIndex: 0,
+        freeBytes: Math.round(3.0 * GIB),
+        requiredBytes: Math.round(10.0 * GIB),
+      },
+      {
+        code: "free-memory-required",
+        message: "Not enough free system RAM.",
+        freeBytes: freeRam49,
+        requiredBytes: qwenReq,
+      },
+    ],
+    libraryModels: [
+      {
+        id: "qwen4-35b-a3b:UD-IQ3_XXS",
+        name: "Qwen4 35B-A3B (UD-IQ3_XXS)",
+        display_name: "Qwen4 35B-A3B",
+        quant: "UD-IQ3_XXS",
+        fit: "gpu",
+        fits_now: false,
+        download_bytes: Math.round(10.5 * GIB),
+        memory_bytes: Math.round(11.8 * GIB),
+        availability: { downloadable: true },
+      },
+      {
+        id: "nanbeige4.3-3b:Q4_K_M",
+        name: "Nanbeige 4.3 3B (Q4_K_M)",
+        display_name: "Nanbeige 4.3 3B",
+        quant: "Q4_K_M",
+        fit: "gpu",
+        fits_now: false,
+        download_bytes: Math.round(2.1 * GIB),
+        memory_bytes: Math.round(3.1 * GIB),
+        minimum_unlock_bytes: nanbeigeUnlock,
+        availability: { downloadable: true },
+      },
+    ],
+  });
+  expect(mixedVramAndRam.localModels).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    libraryModel: "qwen4-35b-a3b:UD-IQ3_XXS",
+    estimate: { model: "Qwen4 35B-A3B" },
+    reasons: [
+      expect.objectContaining({
+        code: "gpu-memory-required",
+        requiredBytes: Math.round(10.0 * GIB),
+      }),
+      expect.objectContaining({
+        code: "free-memory-required",
+        requiredBytes: qwenReq,
+      }),
+    ],
+  });
+});
+
+it("handles unknown available RAM and plan-less equal-threshold holds in resolveSetupLocalModels", () => {
+  const GIB = 1024 ** 3;
+  const baseFacts = {
+    platform: "darwin",
+    arch: "arm64",
+    ram: { total_bytes: 16 * GIB },
+    disk: { free_bytes: 200 * GIB },
+    gpus: [],
+  };
+
+  // availableRam === undefined: still picks smallest positive candidate < stackRamRequired.
+  const unknownAvail = resolveSetupLocalModels({
+    facts: baseFacts,
+    stack: {
+      available: false,
+      state: "blocked-now",
+      hardwareCapable: true,
+      basis: "capacity",
+      reasons: [
+        {
+          code: "free-memory-required",
+          message: "Not enough free memory.",
+          requiredBytes: Math.round(11.1 * GIB),
+        },
+      ],
+      plan: {
+        llm: {
+          model: { id: "qwen4-35b-a3b", quant: "Q4_K_M" },
+          placement: { gpus: [] },
+        },
+        budget: {
+          download_bytes: Math.round(10.3 * GIB),
+          disk_needed_bytes: Math.round(10.8 * GIB),
+          ram_needed_bytes: Math.round(11.1 * GIB),
+        },
+      },
+    },
+    choices: {
+      totalMemoryBytes: 16 * GIB,
+      models: [
+        {
+          library: "spark-x2.6-4b-q4km:Q4_K_M",
+          name: "Spark-X2.6 4B (Q4_K_M)",
+          displayName: "Spark-X2.6 4B",
+          quant: "Q4_K_M",
+          fit: "unified",
+          downloadBytes: Math.round(2.8 * GIB),
+          memoryBytes: Math.round(4.8 * GIB),
+          ramUnlockBytes: Math.round(7.42 * GIB),
+          needsMemoryBytes: Math.round(7.42 * GIB),
+          fits: false,
+        },
+      ],
+    },
+  });
+  expect(unknownAvail).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    libraryModel: "spark-x2.6-4b-q4km:Q4_K_M",
+    estimate: {
+      model: "Spark-X2.6 4B",
+      memoryBytes: Math.round(7.42 * GIB),
+    },
+    reasons: [
+      {
+        code: "free-memory-required",
+        requiredBytes: Math.round(7.42 * GIB),
+      },
+    ],
+  });
+
+  // plan === null with equal requiredBytes still fills in the smallest model name.
+  const planlessEqual = resolveSetupLocalModels({
+    facts: baseFacts,
+    stack: {
+      available: false,
+      state: "blocked-now",
+      hardwareCapable: true,
+      basis: "capacity",
+      memory: {
+        ramAvailableBytes: Math.round(4.9 * GIB),
+        ramRequiredBytes: Math.round(7.42 * GIB),
+      },
+      reasons: [
+        {
+          code: "free-memory-required",
+          message: "Not enough free memory.",
+          freeBytes: Math.round(4.9 * GIB),
+          requiredBytes: Math.round(7.42 * GIB),
+        },
+      ],
+      plan: null,
+    },
+    choices: {
+      totalMemoryBytes: 16 * GIB,
+      availableMemoryBytes: Math.round(4.9 * GIB),
+      models: [
+        {
+          library: "spark-x2.6-4b-q4km:Q4_K_M",
+          name: "Spark-X2.6 4B (Q4_K_M)",
+          displayName: "Spark-X2.6 4B",
+          quant: "Q4_K_M",
+          fit: "unified",
+          downloadBytes: Math.round(2.8 * GIB),
+          memoryBytes: Math.round(4.8 * GIB),
+          ramUnlockBytes: Math.round(7.42 * GIB),
+          needsMemoryBytes: Math.round(7.42 * GIB),
+          fits: false,
+        },
+      ],
+    },
+  });
+  expect(planlessEqual).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    libraryModel: "spark-x2.6-4b-q4km:Q4_K_M",
+    estimate: {
+      model: "Spark-X2.6 4B",
+      memoryBytes: Math.round(7.42 * GIB),
+    },
+  });
+
+  // When stack.plan already matches the smallest unlock threshold, keep plan's
+  // exact budget and resolve the library display name.
+  const alreadySmallestPlan = resolveSetupLocalModels({
+    facts: baseFacts,
+    stack: {
+      available: false,
+      state: "blocked-now",
+      hardwareCapable: true,
+      basis: "capacity",
+      memory: {
+        ramAvailableBytes: Math.round(4.9 * GIB),
+        ramRequiredBytes: Math.round(7.42 * GIB),
+      },
+      reasons: [
+        {
+          code: "free-memory-required",
+          message: "Not enough free memory.",
+          freeBytes: Math.round(4.9 * GIB),
+          requiredBytes: Math.round(7.42 * GIB),
+        },
+      ],
+      plan: {
+        llm: {
+          model: { id: "spark-x2.6-4b-q4km", quant: "Q4_K_M" },
+          placement: { gpus: [] },
+        },
+        budget: {
+          download_bytes: Math.round(2.8 * GIB),
+          disk_needed_bytes: Math.round(3.1 * GIB),
+          ram_needed_bytes: Math.round(7.42 * GIB),
+        },
+      },
+    },
+    choices: {
+      totalMemoryBytes: 16 * GIB,
+      availableMemoryBytes: Math.round(4.9 * GIB),
+      models: [
+        {
+          library: "spark-x2.6-4b-q4km:Q4_K_M",
+          name: "Spark-X2.6 4B (Q4_K_M)",
+          displayName: "Spark-X2.6 4B",
+          quant: "Q4_K_M",
+          fit: "unified",
+          downloadBytes: Math.round(2.8 * GIB),
+          memoryBytes: Math.round(4.8 * GIB),
+          ramUnlockBytes: Math.round(7.42 * GIB),
+          needsMemoryBytes: Math.round(7.42 * GIB),
+          fits: false,
+        },
+      ],
+    },
+  });
+  expect(alreadySmallestPlan).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    libraryModel: "spark-x2.6-4b-q4km:Q4_K_M",
+    estimate: {
+      model: "Spark-X2.6 4B",
+      diskBytes: Math.round(3.1 * GIB),
+      memoryBytes: Math.round(7.42 * GIB),
+    },
+  });
+});

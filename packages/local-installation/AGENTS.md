@@ -452,7 +452,18 @@ best fitting library model (`pickBestFittingSetupModel`) to `state: "ready"`
 same ranking in `buildPlanFromLibrary`); pre-`fits_now` kits that omit `fits_now`
 are not promoted over a `stack` hold unless already `loaded`. When zero models
 fit on capable hardware, it preserves `state: "blocked-now"` with the target
-model name and memory counts. `checkSetupModel` prices one picked model by
+model name and memory counts. For unfitting hardware-capable rows,
+`setupModelsFromDocuments` derives the live OS available RAM unlock threshold
+(`ramUnlockBytes`) from `minimum_unlock_bytes` when present, else
+`host.ram_available_bytes + max(0, load_need_bytes - load_free_bytes)` for
+non-GPU rows, or `load_need_bytes` on discrete GPU rows only when
+`load_free_bytes === host.ram_available_bytes` (never using VRAM
+`minimum_memory_bytes` as host RAM), falling back to `reason.need_bytes` or
+`minimum_memory_bytes` on older kits. When blocked solely on host RAM (no
+`gpu-memory-required` reason), `resolveSetupLocalModels` filters candidates to
+`needed > availableRam` before selecting the smallest capable model so a legacy
+floor below `availableRam` cannot abort the rewrite, and includes discrete GPU
+rows carrying a verified `ramUnlockBytes`. `checkSetupModel` prices one picked model by
 calling `linger-computer-daemon localmodels setup-check`, which validates the id
 with Go `ValidModelID` and prefers `localmodels library status --json`
 (matching `prepareLocalModels`), falling back to offline `stack plan` when

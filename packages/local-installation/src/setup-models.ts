@@ -138,6 +138,12 @@ export interface SetupModelOption {
   fits: boolean;
   /** For a model that does not fit: the memory it needs. */
   needsMemoryBytes?: number;
+  /**
+   * For a hardware-capable model that does not fit now: the verified host or
+   * unified OS available RAM threshold required for `fits_now` to flip true.
+   * Omitted for `tooLarge` models and discrete GPU models blocked only on VRAM.
+   */
+  ramUnlockBytes?: number;
   /** Whether it can never fit this computer, rather than not fitting now. */
   tooLarge?: boolean;
   recommended?: boolean;
@@ -164,6 +170,8 @@ interface ModelsOptions {
 
 const byteCount = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0;
+const positiveByteCount = (value: unknown): value is number =>
+  byteCount(value) && value > 0;
 const text = (value: unknown, max = 120): string | undefined =>
   typeof value === "string" && value.trim() && value.trim().length <= max
     ? value.trim()
@@ -315,6 +323,41 @@ const huggingFaceOrg = (value: unknown): string | undefined => {
   }
 };
 
+function resolveRamUnlockBytes(
+  model: Record<string, unknown>,
+  fit: SetupModelFit | undefined,
+  hostAvailableRamBytes: number | undefined,
+): number | undefined {
+  if (positiveByteCount(model.minimum_unlock_bytes)) {
+    return model.minimum_unlock_bytes;
+  }
+  const loadNeedBytes = positiveByteCount(model.load_need_bytes)
+    ? model.load_need_bytes
+    : undefined;
+  const loadFreeBytes = byteCount(model.load_free_bytes)
+    ? model.load_free_bytes
+    : undefined;
+  if (
+    loadNeedBytes === undefined ||
+    loadFreeBytes === undefined ||
+    hostAvailableRamBytes === undefined
+  ) {
+    return undefined;
+  }
+  if (fit !== "gpu") {
+    return hostAvailableRamBytes + Math.max(0, loadNeedBytes - loadFreeBytes);
+  }
+  // On discrete GPU rows, load_free_bytes matches host.ram_available_bytes only
+  // for host-RAM shortfalls; VRAM refusals report free VRAM instead.
+  if (
+    loadFreeBytes === hostAvailableRamBytes &&
+    loadNeedBytes > loadFreeBytes
+  ) {
+    return loadNeedBytes;
+  }
+  return undefined;
+}
+
 /**
  * Every model in the kit's catalog for this computer, fitting or not. Reads
  * only; a missing or failing report leaves the list empty, and the page then
@@ -372,6 +415,9 @@ export function setupModelsFromDocuments(
       roles.set(`${id}:${quant}`, pick.role);
   }
   const host = record(library.host);
+  const hostAvailableRamBytes = positiveByteCount(host?.ram_available_bytes)
+    ? host.ram_available_bytes
+    : undefined;
   const models: SetupModelOption[] = [];
   for (const raw of Array.isArray(library.models) ? library.models : []) {
     const model = record(raw);
@@ -381,18 +427,24 @@ export function setupModelsFromDocuments(
     if (!byteCount(model.download_bytes)) continue;
     const availability = record(model.availability);
     const reason = record(availability?.reason);
+    const fit = parseSetupModelEnum(model.fit, SETUP_FITS);
     const loaded = model.state === "loaded";
     const tooLarge =
-      !loaded && (model.fit === "none" || availability?.downloadable === false);
+      !loaded && (fit === "none" || availability?.downloadable === false);
     const fits = loaded || (!tooLarge && model.fits_now !== false);
-    const needs = byteCount(reason?.need_bytes)
+    const fallbackNeeds = byteCount(reason?.need_bytes)
       ? reason.need_bytes
       : byteCount(model.minimum_memory_bytes)
         ? model.minimum_memory_bytes
         : undefined;
+    const ramUnlockBytes =
+      !tooLarge && !fits
+        ? resolveRamUnlockBytes(model, fit, hostAvailableRamBytes)
+        : undefined;
+    const needs = ramUnlockBytes ?? fallbackNeeds;
     const memoryBytes = byteCount(model.memory_bytes)
       ? model.memory_bytes
-      : (needs ?? 0);
+      : (fallbackNeeds ?? needs ?? 0);
     const name = text(model.name) ?? library;
     const displayName = text(model.display_name, 120);
     const rawGroupId = text(model.group_id, 120);
@@ -417,7 +469,6 @@ export function setupModelsFromDocuments(
       byteCount(model.context_tokens) && model.context_tokens > 0
         ? model.context_tokens
         : undefined;
-    const fit = parseSetupModelEnum(model.fit, SETUP_FITS);
     const offloadMode = parseSetupModelEnum(
       model.offload_mode,
       SETUP_OFFLOAD_MODES,
@@ -498,6 +549,7 @@ export function setupModelsFromDocuments(
       memoryBytes,
       fits,
       ...(!fits && needs !== undefined ? { needsMemoryBytes: needs } : {}),
+      ...(ramUnlockBytes !== undefined ? { ramUnlockBytes } : {}),
       ...(tooLarge ? { tooLarge: true } : {}),
       ...(model.recommended === true ? { recommended: true } : {}),
       ...(role ? { role } : {}),

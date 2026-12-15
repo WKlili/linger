@@ -572,3 +572,272 @@ it("treats a loaded library model as fitting even if fits_now is false", async (
   ]);
   expect(listing.models[0]).not.toHaveProperty("tooLarge");
 });
+
+it("computes live OS-RAM unlock thresholds across minimum_unlock_bytes, load_need/load_free, GPU rows, and zero load_free_bytes", async () => {
+  const GIB = 1024 ** 3;
+  const avail49 = Math.round(4.9 * GIB);
+  const avail45 = Math.round(4.5 * GIB);
+  const avail10 = Math.round(1.0 * GIB);
+
+  // 1. Unified host at 4.9 GiB free: minimum_unlock_bytes wins over load_need/load_free,
+  //    load_need/load_free derives exact OS-RAM unlock when minimum_unlock_bytes is absent,
+  //    tooLarge and fitting models never get ramUnlockBytes, and malformed values fall back.
+  const unifiedDoc = {
+    schema: "localmodels.library-status/v1",
+    host: {
+      platform: "darwin",
+      arch: "arm64",
+      ram_total_bytes: 16 * GIB,
+      ram_available_bytes: avail49,
+    },
+    models: [
+      {
+        id: "spark-p2:Q4_K_M",
+        name: "Spark P2 (Q4_K_M)",
+        quant: "Q4_K_M",
+        fit: "unified",
+        fits_now: false,
+        download_bytes: Math.round(2.8 * GIB),
+        memory_bytes: Math.round(4.8 * GIB),
+        minimum_memory_bytes: Math.round(4.79 * GIB),
+        load_need_bytes: Math.round(5.92 * GIB),
+        load_free_bytes: Math.round(2.18 * GIB),
+        minimum_unlock_bytes: Math.round(9.89 * GIB),
+        availability: { downloadable: true },
+      },
+      {
+        id: "spark-x2.6-4b-q4km:Q4_K_M",
+        name: "Spark-X2.6 4B (Q4_K_M)",
+        quant: "Q4_K_M",
+        fit: "unified",
+        fits_now: false,
+        download_bytes: Math.round(2.8 * GIB),
+        memory_bytes: Math.round(4.8 * GIB),
+        minimum_memory_bytes: Math.round(4.79 * GIB),
+        load_need_bytes: Math.round(5.92 * GIB),
+        load_free_bytes: Math.round(3.4 * GIB),
+        availability: { downloadable: true },
+      },
+      {
+        id: "legacy-cpu:Q4_K_M",
+        name: "Legacy CPU (Q4_K_M)",
+        quant: "Q4_K_M",
+        fit: "system",
+        fits_now: false,
+        download_bytes: Math.round(3.0 * GIB),
+        memory_bytes: Math.round(6.0 * GIB),
+        minimum_memory_bytes: Math.round(5.5 * GIB),
+        minimum_unlock_bytes: 0,
+        load_need_bytes: -1,
+        availability: { downloadable: true },
+      },
+      {
+        id: "too-large:Q4_K_M",
+        name: "Too Large (Q4_K_M)",
+        quant: "Q4_K_M",
+        fit: "none",
+        fits_now: false,
+        download_bytes: Math.round(30 * GIB),
+        memory_bytes: Math.round(35 * GIB),
+        minimum_unlock_bytes: Math.round(40 * GIB),
+        availability: {
+          downloadable: false,
+          reason: { code: "MEMORY_INSUFFICIENT", need_bytes: 36 * GIB },
+        },
+      },
+      {
+        id: "fitting-model:Q4_K_M",
+        name: "Fitting Model (Q4_K_M)",
+        quant: "Q4_K_M",
+        fit: "unified",
+        fits_now: true,
+        download_bytes: Math.round(2.0 * GIB),
+        memory_bytes: Math.round(3.0 * GIB),
+        minimum_unlock_bytes: Math.round(4.0 * GIB),
+        availability: { downloadable: true },
+      },
+    ],
+  };
+  const unifiedListing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments(unifiedDoc),
+  });
+  expect(unifiedListing.models[0]).toMatchObject({
+    library: "spark-p2:Q4_K_M",
+    ramUnlockBytes: Math.round(9.89 * GIB),
+    needsMemoryBytes: Math.round(9.89 * GIB),
+  });
+  const expectedDerived49 =
+    avail49 + (Math.round(5.92 * GIB) - Math.round(3.4 * GIB));
+  expect(unifiedListing.models[1]).toMatchObject({
+    library: "spark-x2.6-4b-q4km:Q4_K_M",
+    ramUnlockBytes: expectedDerived49,
+    needsMemoryBytes: expectedDerived49,
+  });
+  expect(unifiedListing.models[2]).toMatchObject({
+    library: "legacy-cpu:Q4_K_M",
+    needsMemoryBytes: Math.round(5.5 * GIB),
+  });
+  expect(unifiedListing.models[2]?.ramUnlockBytes).toBeUndefined();
+  expect(unifiedListing.models[3]).toMatchObject({
+    library: "too-large:Q4_K_M",
+    tooLarge: true,
+    needsMemoryBytes: 36 * GIB,
+  });
+  expect(unifiedListing.models[3]?.ramUnlockBytes).toBeUndefined();
+  expect(unifiedListing.models[4]?.ramUnlockBytes).toBeUndefined();
+  expect(unifiedListing.models[4]?.needsMemoryBytes).toBeUndefined();
+
+  // 2. Unified host at 4.5 GiB free: truthful 7.42 GiB instead of 4.79 GiB floor.
+  const unified45 = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments({
+      schema: "localmodels.library-status/v1",
+      host: {
+        platform: "darwin",
+        arch: "arm64",
+        ram_total_bytes: 16 * GIB,
+        ram_available_bytes: avail45,
+      },
+      models: [
+        {
+          id: "spark-x2.6-4b-q4km:Q4_K_M",
+          name: "Spark-X2.6 4B (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "unified",
+          fits_now: false,
+          download_bytes: Math.round(2.8 * GIB),
+          memory_bytes: Math.round(4.8 * GIB),
+          minimum_memory_bytes: Math.round(4.79 * GIB),
+          load_need_bytes: Math.round(5.92 * GIB),
+          load_free_bytes: Math.round(3.0 * GIB),
+          availability: { downloadable: true },
+        },
+      ],
+    }),
+  });
+  const expectedDerived45 =
+    avail45 + (Math.round(5.92 * GIB) - Math.round(3.0 * GIB));
+  expect(unified45.models[0]).toMatchObject({
+    ramUnlockBytes: expectedDerived45,
+    needsMemoryBytes: expectedDerived45,
+  });
+
+  // 3. load_free_bytes === 0 is valid (not falsy) on unified/system rows.
+  const zeroFreeListing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments({
+      schema: "localmodels.library-status/v1",
+      host: {
+        platform: "darwin",
+        arch: "arm64",
+        ram_total_bytes: 16 * GIB,
+        ram_available_bytes: avail10,
+      },
+      models: [
+        {
+          id: "spark-x2.6-4b-q4km:Q4_K_M",
+          name: "Spark-X2.6 4B (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "unified",
+          fits_now: false,
+          download_bytes: Math.round(2.8 * GIB),
+          memory_bytes: Math.round(4.8 * GIB),
+          minimum_memory_bytes: Math.round(4.79 * GIB),
+          load_need_bytes: Math.round(5.92 * GIB),
+          load_free_bytes: 0,
+          availability: { downloadable: true },
+        },
+      ],
+    }),
+  });
+  expect(zeroFreeListing.models[0]).toMatchObject({
+    ramUnlockBytes: avail10 + Math.round(5.92 * GIB),
+    needsMemoryBytes: avail10 + Math.round(5.92 * GIB),
+  });
+
+  // 4. Discrete GPU host: host-RAM shortfall (minimum_unlock_bytes or
+  //    load_free_bytes === host.ram_available_bytes) records ramUnlockBytes,
+  //    while VRAM shortfalls leave ramUnlockBytes undefined and keep VRAM needs.
+  const gpuListing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments({
+      schema: "localmodels.library-status/v1",
+      host: {
+        platform: "win32",
+        arch: "x64",
+        ram_total_bytes: 32 * GIB,
+        ram_available_bytes: avail49,
+      },
+      models: [
+        {
+          id: "nanbeige4.3-3b:Q4_K_M",
+          name: "Nanbeige 4.3 3B (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "gpu",
+          fits_now: false,
+          download_bytes: Math.round(2.2 * GIB),
+          memory_bytes: Math.round(3.1 * GIB),
+          minimum_memory_bytes: Math.round(2.6 * GIB),
+          minimum_unlock_bytes: Math.round(7.9 * GIB),
+          availability: { downloadable: true },
+        },
+        {
+          id: "spark-x2.6-4b-q4km:Q4_K_M",
+          name: "Spark-X2.6 4B (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "gpu",
+          fits_now: false,
+          download_bytes: Math.round(2.8 * GIB),
+          memory_bytes: Math.round(4.2 * GIB),
+          minimum_memory_bytes: Math.round(3.96 * GIB),
+          load_need_bytes: Math.round(9.65 * GIB),
+          load_free_bytes: avail49,
+          availability: { downloadable: true },
+        },
+        {
+          id: "vram-blocked:Q4_K_M",
+          name: "VRAM Blocked (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "gpu",
+          fits_now: false,
+          download_bytes: Math.round(5.0 * GIB),
+          memory_bytes: Math.round(8.0 * GIB),
+          minimum_memory_bytes: Math.round(6.0 * GIB),
+          load_need_bytes: Math.round(7.5 * GIB),
+          load_free_bytes: Math.round(4.0 * GIB),
+          availability: { downloadable: true },
+        },
+        {
+          id: "vram-zero-free:Q4_K_M",
+          name: "VRAM Zero Free (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "gpu",
+          fits_now: false,
+          download_bytes: Math.round(5.0 * GIB),
+          memory_bytes: Math.round(8.0 * GIB),
+          minimum_memory_bytes: Math.round(6.0 * GIB),
+          load_need_bytes: Math.round(7.5 * GIB),
+          load_free_bytes: 0,
+          availability: { downloadable: true },
+        },
+      ],
+    }),
+  });
+  expect(gpuListing.models[0]).toMatchObject({
+    library: "nanbeige4.3-3b:Q4_K_M",
+    ramUnlockBytes: Math.round(7.9 * GIB),
+    needsMemoryBytes: Math.round(7.9 * GIB),
+  });
+  expect(gpuListing.models[1]).toMatchObject({
+    library: "spark-x2.6-4b-q4km:Q4_K_M",
+    ramUnlockBytes: Math.round(9.65 * GIB),
+    needsMemoryBytes: Math.round(9.65 * GIB),
+  });
+  expect(gpuListing.models[2]).toMatchObject({
+    library: "vram-blocked:Q4_K_M",
+    needsMemoryBytes: Math.round(6.0 * GIB),
+  });
+  expect(gpuListing.models[2]?.ramUnlockBytes).toBeUndefined();
+  expect(gpuListing.models[3]).toMatchObject({
+    library: "vram-zero-free:Q4_K_M",
+    needsMemoryBytes: Math.round(6.0 * GIB),
+  });
+  expect(gpuListing.models[3]?.ramUnlockBytes).toBeUndefined();
+});
