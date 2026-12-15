@@ -146,18 +146,29 @@ describe("stopLocalmodelsWithDaemon", () => {
     }));
     stopLookup.options.length = 0;
 
-    await stopLocalmodelsWithDaemon(
-      home,
-      {
-        signal: new AbortController().signal,
-        daemonExecutable: "/bin/linger-computer-daemon",
-        env: { PATH: "/usr/bin" },
-        log: () => {},
-      },
-      { run },
-    );
+    const prevAmbientLingerVersion = process.env.LINGER_APP_VERSION;
+    process.env.LINGER_APP_VERSION = "0.0.1";
+    try {
+      await stopLocalmodelsWithDaemon(
+        home,
+        {
+          signal: new AbortController().signal,
+          daemonExecutable: "/bin/linger-computer-daemon",
+          env: { PATH: "/usr/bin" },
+          log: () => {},
+        },
+        { run },
+      );
+    } finally {
+      if (prevAmbientLingerVersion === undefined) {
+        delete process.env.LINGER_APP_VERSION;
+      } else {
+        process.env.LINGER_APP_VERSION = prevAmbientLingerVersion;
+      }
+    }
 
     expect(stopLookup.options[0]).toMatchObject({
+      lingerVersion: "",
       allowMissingLingerVersion: true,
     });
     const [, args] = run.mock.calls[0] as unknown as [string, string[]];

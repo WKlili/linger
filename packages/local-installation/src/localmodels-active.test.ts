@@ -603,6 +603,23 @@ describe("localmodels Schema v2 shared manifest vectors", () => {
     );
     expect(deferred.origin).toBe("active");
 
+    // Passing explicit allowMissingDaemonVersion: false overrides the default
+    // deferral and fails closed without retiring active.json when daemonVersion is missing.
+    const strictMissingDaemon = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        allowMissingDaemonVersion: false,
+        retireStale: true,
+      },
+    );
+    expect(strictMissingDaemon.origin).toBe("bundled");
+    expect(strictMissingDaemon.retiredStale).toBe(false);
+    expect(strictMissingDaemon.reason).toBe("active_incompatible");
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+
     // With explicit daemonVersion below minDaemonVersion, TS rejects and retires it.
     const rejected = await resolveEffectiveToolSource(
       home,

@@ -222,8 +222,12 @@ func TestActiveKitWriteReadAndTamperRejection(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(kitDir, "tool.json"), []byte(`{"tampered":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadVerifiedActiveKit(toolsRoot, VerifyKitManifestOptions{PublicKeys: signer.publicKeys()}); err == nil {
-		t.Fatal("expected ReadVerifiedActiveKit to reject tampered tool.json")
+	if _, err := ReadVerifiedActiveKit(toolsRoot, VerifyKitManifestOptions{
+		PublicKeys:    signer.publicKeys(),
+		LingerVersion: "0.2.5",
+		DaemonVersion: "0.79.0",
+	}); err == nil || IsCompatibilityError(err) || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("expected ReadVerifiedActiveKit to reject tampered tool.json with checksum error, got %v", err)
 	}
 }
 
@@ -259,8 +263,12 @@ func TestActiveKitSymlinkRejection(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("WriteActiveKitRecord failed: %v", err)
 	}
-	if _, err := ReadVerifiedActiveKit(toolsRoot, VerifyKitManifestOptions{PublicKeys: signer.publicKeys()}); err == nil {
-		t.Fatal("expected symlinked kitDir to be rejected")
+	if _, err := ReadVerifiedActiveKit(toolsRoot, VerifyKitManifestOptions{
+		PublicKeys:    signer.publicKeys(),
+		LingerVersion: "0.2.5",
+		DaemonVersion: "0.79.0",
+	}); err == nil || IsCompatibilityError(err) || (!strings.Contains(err.Error(), "symlink") && !strings.Contains(err.Error(), "symbolic link")) {
+		t.Fatalf("expected symlinked kitDir to be rejected with symlink error, got %v", err)
 	}
 }
 

@@ -95,11 +95,10 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 	flags := flag.NewFlagSet("model-source "+verb, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var stateDir, mode, runtimeName, modelID string
-	var pythonPath, moduleDir, baseDir, daemonStateDir string
+	var pythonPath, moduleDir, baseDir string
 	var claudePath, codexPath, piPath, antigravityPath, bundledPiPath string
 	var configStdin, asJSON bool
 	flags.StringVar(&stateDir, "state-dir", "", "localmodels state directory")
-	flags.StringVar(&daemonStateDir, "daemon-state-dir", "", "Computer state directory holding localmodels-host-compat.json")
 	flags.StringVar(&mode, "mode", "", "target model source mode (local, subscription, byok)")
 	flags.StringVar(&runtimeName, "runtime", "", "target runtime (claude, codex, pi, antigravity)")
 	flags.StringVar(&modelID, "model", "", "local model ID for local mode")
@@ -130,11 +129,6 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 		writeModelSourceCLIError(stdout, "MODEL_SOURCE_INVALID", "--state-dir must be an absolute path.")
 		return 2
 	}
-	daemonStateDir = strings.TrimSpace(daemonStateDir)
-	if daemonStateDir != "" && !filepath.IsAbs(daemonStateDir) {
-		writeModelSourceCLIError(stdout, "MODEL_SOURCE_INVALID", "--daemon-state-dir must be an absolute path.")
-		return 2
-	}
 
 	var toolHandle *localmodels.ToolHandle
 	if pythonPath != "" && moduleDir != "" && baseDir != "" && stateDir != "" {
@@ -144,10 +138,9 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 			StateDirectory:  stateDir,
 			BaseDirectory:   baseDir,
 		}
-		// The stateless CLI has no Desktop shell to compare against. Prefer the
-		// Shell version recorded by the Daemon when --daemon-state-dir is known
-		// and otherwise let the Daemon enforce the kit's own compatibility.
-		lingerVersion, allowMissingLinger := resolveHeadlessLocalModelsCompat(environment, false, false, daemonStateDir)
+		// The stateless CLI has no Desktop shell to compare against; resolve the
+		// active kit and let the Daemon enforce the kit's own compatibility.
+		lingerVersion, allowMissingLinger := resolveHeadlessLocalModelsCompat(environment, false, false, "")
 		toolHandle, _ = resolveStartupLocalModelsTool(configured, environment, startupLocalModelsOptions{
 			allowMissingLingerVersion: allowMissingLinger,
 			lingerVersionOverride:     lingerVersion,

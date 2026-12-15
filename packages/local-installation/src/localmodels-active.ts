@@ -2097,7 +2097,7 @@ export async function resolveEffectiveToolSource(
       ...options,
       lingerVersion,
       daemonVersion,
-      allowMissingDaemonVersion: true,
+      allowMissingDaemonVersion: options.allowMissingDaemonVersion ?? true,
     });
   } catch (error) {
     if (isKitCompatibilityError(error)) {
