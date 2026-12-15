@@ -641,6 +641,19 @@ describe("BundleUpdaterModule", () => {
         changed: ["backend"],
       });
 
+      // Rolling back an earlier release also clears staged 0.2.16 back to idle
+      // so dismissing rollback never strands merged state in checking; the next
+      // poll re-stages 0.2.16 from cache and emits bundle.staged again.
+      bus.emit("release.rolled_back", "0.2.15", "0.2.14", "watchdog crash");
+      expect(updater.state()).toEqual({ kind: "idle" });
+      await updater.check();
+      expect(updater.state()).toEqual({
+        kind: "staged",
+        version: "0.2.16",
+        changedModules: [],
+      });
+      expect(stagedEvents).toHaveLength(4);
+
       // Committing 0.2.16 resets updater state back to idle.
       bus.emit("release.committed", "0.2.16");
       expect(updater.state()).toEqual({ kind: "idle" });

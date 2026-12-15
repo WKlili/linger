@@ -8,6 +8,8 @@ import {
   evaluateShellCompatibility,
   isInRolloutBucket,
   rolloutBucketFor,
+  shellArchivePackageFor,
+  shellPackageFor,
   verifyAnyManifest,
   verifyAppManifestV3,
   type AppManifestV3,
@@ -116,18 +118,68 @@ describe("Schema 3 update manifest & compatibility gates", () => {
     ).toThrow(ManifestError);
   });
 
-  it("resolves channel feed URLs for both CDN and GitHub Releases feeds", () => {
+  it("resolves channel feed URLs for CDN and GitHub Releases (native releases/latest for stable)", () => {
     const cdn = channelFeedUrls("https://cdn.example.com/linger", "canary");
     expect(cdn.manifest.toString()).toBe(
       "https://cdn.example.com/linger/channels/canary/app-manifest.json",
     );
-    const gh = channelFeedUrls(
+    const cdnStable = channelFeedUrls(
+      "https://cdn.example.com/linger",
+      "stable",
+    );
+    expect(cdnStable.manifest.toString()).toBe(
+      "https://cdn.example.com/linger/channels/stable/app-manifest.json",
+    );
+    const ghStable = channelFeedUrls(
       "https://github.com/simplexai-labs/linger/releases",
       "stable",
     );
-    expect(gh.manifest.toString()).toBe(
-      "https://github.com/simplexai-labs/linger/releases/download/channel-stable/app-manifest.json",
+    expect(ghStable.manifest.toString()).toBe(
+      "https://github.com/simplexai-labs/linger/releases/latest/download/app-manifest.json",
     );
+    expect(ghStable.signature.toString()).toBe(
+      "https://github.com/simplexai-labs/linger/releases/latest/download/app-manifest.json.sig",
+    );
+    const ghBeta = channelFeedUrls(
+      "https://github.com/simplexai-labs/linger/releases",
+      "beta",
+    );
+    expect(ghBeta.manifest.toString()).toBe(
+      "https://github.com/simplexai-labs/linger/releases/download/channel-beta/app-manifest.json",
+    );
+  });
+
+  it("selects platform and archive shell packages from Schema 3 shell block", () => {
+    const shell = {
+      version: "0.2.6",
+      packages: {
+        "darwin-arm64": {
+          file: "Linger-0.2.6-macos-arm64.app.tar.gz",
+          url: "https://github.com/simplexai-labs/linger/releases/download/desktop-v0.2.6/Linger-0.2.6-macos-arm64.app.tar.gz",
+          sha256: "a".repeat(64),
+          size: 1024,
+        },
+        "win32-x64": {
+          file: "Linger-0.2.6-windows-x64-setup.exe",
+          url: "https://github.com/simplexai-labs/linger/releases/download/desktop-v0.2.6/Linger-0.2.6-windows-x64-setup.exe",
+          sha256: "b".repeat(64),
+          size: 2048,
+        },
+        "win32-x64-archive": {
+          file: "Linger-0.2.6-windows-x64-portable.zip",
+          url: "https://github.com/simplexai-labs/linger/releases/download/desktop-v0.2.6/Linger-0.2.6-windows-x64-portable.zip",
+          sha256: "c".repeat(64),
+          size: 3072,
+        },
+      },
+    };
+    expect(shellPackageFor(shell, "darwin", "arm64")?.file).toBe(
+      "Linger-0.2.6-macos-arm64.app.tar.gz",
+    );
+    expect(shellArchivePackageFor(shell, "win32", "x64")?.file).toBe(
+      "Linger-0.2.6-windows-x64-portable.zip",
+    );
+    expect(shellArchivePackageFor(shell, "darwin", "arm64")).toBeUndefined();
   });
 
   it("evaluates minShellVersion and picks highest matching compatIndex fallback for older shells", () => {

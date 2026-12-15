@@ -100,7 +100,31 @@ export function mergeDesktopUpdateState({
       },
     };
   }
+  if (bundleState?.kind === "staged") {
+    if (!orchestratorState) {
+      const onlyWeb =
+        bundleState.changedModules.length > 0 &&
+        bundleState.changedModules.every((m) => m === "web");
+      return {
+        kind: "ready",
+        version: bundleState.version,
+        scope: onlyWeb ? "web" : "backend",
+        action: onlyWeb ? "reload-page" : "restart-services",
+      };
+    }
+    // Bridge the brief async handoff while ReleaseOrchestrator.onBundleStaged
+    // reads the staged descriptor from disk so we never flash a transient
+    // `idle` ("up to date") or expose `ready` before `applyStaged()` can run.
+    // Only bridge from `idle` so a `rolled_back` state (e.g. manual recovery)
+    // is never masked behind `checking`.
+    if (orchestratorState.kind === "idle") {
+      return { kind: "checking" };
+    }
+  }
   if (bundleState?.kind === "shell-required") {
+    if (shellState.kind === "failed") {
+      return shellState;
+    }
     return {
       kind: "available",
       version: bundleState.minShellVersion,
@@ -127,6 +151,37 @@ export function mergeDesktopUpdateState({
     return { kind: "failed", error: bundleState.error };
   }
   return { kind: "idle" };
+}
+
+/**
+ * Coordinates an update check through a single decision source. When
+ * `bundleUpdater` actively manages local V2 updates, it inspects signed
+ * `app-manifest.json` first and triggers `updater` only if a full Shell
+ * upgrade is required or no Schema 3 manifest exists on the stable feed.
+ * Otherwise falls back directly to `updater.check()`.
+ */
+export async function checkDesktopUpdates({
+  updater,
+  bundleUpdater,
+}: {
+  readonly updater: {
+    check(): Promise<void>;
+  };
+  readonly bundleUpdater?: {
+    shouldManageUpdates?(): Promise<boolean> | boolean;
+    check(): Promise<void>;
+  };
+}): Promise<void> {
+  if (bundleUpdater) {
+    const managed = bundleUpdater.shouldManageUpdates
+      ? await bundleUpdater.shouldManageUpdates()
+      : false;
+    if (managed) {
+      await bundleUpdater.check();
+      return;
+    }
+  }
+  await updater.check();
 }
 
 /** Dispatches an update-install action across shell updater, V2 orchestrator, and shell-required download fallback. */

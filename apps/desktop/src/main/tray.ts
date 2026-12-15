@@ -44,6 +44,7 @@ import {
 import { probeLinuxStatusNotifierHost } from "./linux-tray-probe.js";
 import { trayMessages } from "./tray.messages.js";
 import {
+  checkDesktopUpdates,
   installDesktopUpdate,
   mergeDesktopUpdateState,
   shellUpdateView,
@@ -363,8 +364,10 @@ export class TrayModule implements Module {
         break;
       }
       case "check-update":
-        void ctx.get<UpdaterModule>("Updater").check();
-        void this.#optional<BundleUpdaterModule>("BundleUpdater")?.check();
+        void checkDesktopUpdates({
+          updater: ctx.get<UpdaterModule>("Updater"),
+          bundleUpdater: this.#optional<BundleUpdaterModule>("BundleUpdater"),
+        });
         break;
       case "show-logs":
       case "save-diagnostics": {

@@ -38,6 +38,7 @@ import {
 } from "./system-permissions.js";
 import { DEFAULT_FEED_URL } from "./update-manifest.js";
 import {
+  checkDesktopUpdates,
   installDesktopUpdate,
   mergeDesktopUpdateState,
   shellUpdateView,
@@ -444,7 +445,7 @@ export class DesktopIpcModule implements Module {
       await installDesktopUpdate({ updater, orchestrator, bundleUpdater });
     });
     handle(IPC.updateCheck, async () => {
-      await Promise.all([updater.check(), bundleUpdater?.check()]);
+      await checkDesktopUpdates({ updater, bundleUpdater });
     });
     handle(IPC.updateInfo, () => versionInfo());
     handle(IPC.updateSetChannel, async (channel) => {
