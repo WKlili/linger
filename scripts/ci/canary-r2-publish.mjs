@@ -617,6 +617,24 @@ export function renderCanaryIndexHtml(metadata) {
         <p class="meta">Published ${escapeHtml(publishedAt)} &middot; Commit ${commitMetaHtml}${branchMetaHtml}${baseMetaHtml}</p>
       </header>
       <section class="grid" aria-label="Installers">${cardsHtml}</section>
+      <section class="panel" id="mobile-canary-downloads" aria-label="Mobile Canary apps">
+        <div class="panel-head">
+          <h2>Linger Mobile (Canary) <span class="count" id="mobile-canary-meta">Internal preview &middot; iOS TestFlight &middot; Android APK</span></h2>
+          <a class="compare-link" href="./mobile/canary.json">mobile/canary.json</a>
+        </div>
+        <div class="grid" style="margin:12px 0 0">
+          <article class="card">
+            <div class="card-head"><div><p class="platform">iOS (TestFlight Canary)</p><h3>iOS Canary</h3></div><span class="size" id="mobile-canary-ios-build">TestFlight</span></div>
+            <a class="btn btn-primary" id="mobile-canary-ios-link" href="https://testflight.apple.com/join/3xDCePBx" target="_blank" rel="noopener">Join TestFlight Canary</a>
+            <div class="sha"><span>Distribution</span><code id="mobile-canary-ios-note">Internal preview via Apple TestFlight (Canary)</code></div>
+          </article>
+          <article class="card">
+            <div class="card-head"><div><p class="platform">Android (Canary APK)</p><h3>Android Canary</h3></div><span class="size" id="mobile-canary-android-size">Canary APK</span></div>
+            <a class="btn btn-primary" id="mobile-canary-android-link" href="./mobile/canary/Linger-Canary-android-latest.apk" download>Download Linger-Canary-android-latest.apk</a>
+            <div class="sha"><span>SHA-256 &middot; <a class="compare-link" id="mobile-canary-android-checksums" href="./mobile/canary/SHA256SUMS.txt">SHA256SUMS.txt</a></span><code id="mobile-canary-android-sha">No Canary mobile build published yet.</code></div>
+          </article>
+        </div>
+      </section>
       <section class="panel" id="mobile-downloads" aria-label="Mobile apps">
         <div class="panel-head">
           <h2>Linger Mobile (Beta) <span class="count" id="mobile-meta">iOS TestFlight &middot; Android APK</span></h2>
@@ -649,6 +667,7 @@ export function renderCanaryIndexHtml(metadata) {
           <a href="./changelog.json">changelog.json</a>
           <a href="./releases.json">releases.json</a>
           <a href="./mobile/latest.json">mobile/latest.json</a>
+          <a href="./mobile/canary.json">mobile/canary.json</a>
         </div>
       </footer>
     </main>
@@ -667,43 +686,48 @@ export function renderCanaryIndexHtml(metadata) {
           if (typeof bytes !== "number" || !isFinite(bytes) || bytes <= 0) return "";
           return (bytes / (1024 * 1024)).toFixed(1) + " MB";
         }
+        function applyMobileData(prefix, fallbackApkName, data) {
+          if (!data || typeof data !== "object") return;
+          var metaParts = [];
+          if (data.version) metaParts.push("v" + String(data.version));
+          if (data.iosBuild) metaParts.push("iOS build " + String(data.iosBuild));
+          if (data.androidBuild) metaParts.push("Android build " + String(data.androidBuild));
+          var metaEl = document.getElementById(prefix + "-meta");
+          if (metaEl && metaParts.length) metaEl.textContent = metaParts.join(" · ");
+          var iosBuildEl = document.getElementById(prefix + "-ios-build");
+          if (iosBuildEl && data.iosBuild) iosBuildEl.textContent = "Build " + String(data.iosBuild);
+          var iosUrl = safeUrl(data.testflightUrl);
+          var iosLink = document.getElementById(prefix + "-ios-link");
+          if (iosLink && iosUrl) iosLink.href = iosUrl;
+          var apkUrl = safeUrl(data.apkPath);
+          var apkName = typeof data.apkFilename === "string" && data.apkFilename ? data.apkFilename : fallbackApkName;
+          var androidLink = document.getElementById(prefix + "-android-link");
+          if (androidLink && apkUrl) {
+            androidLink.href = apkUrl;
+            androidLink.setAttribute("download", apkName);
+            androidLink.textContent = "Download " + apkName;
+          }
+          var sizeParts = [];
+          var sizeStr = fmtSize(data.apkSize);
+          if (sizeStr) sizeParts.push(sizeStr);
+          if (data.androidBuild) sizeParts.push("Build " + String(data.androidBuild));
+          var androidSizeEl = document.getElementById(prefix + "-android-size");
+          if (androidSizeEl && sizeParts.length) androidSizeEl.textContent = sizeParts.join(" · ");
+          var shaEl = document.getElementById(prefix + "-android-sha");
+          if (shaEl && typeof data.apkSha256 === "string" && data.apkSha256) {
+            shaEl.textContent = data.apkSha256;
+          }
+          var sumsUrl = safeUrl(data.checksumsPath);
+          var sumsEl = document.getElementById(prefix + "-android-checksums");
+          if (sumsEl && sumsUrl) sumsEl.href = sumsUrl;
+        }
         fetch("./mobile/latest.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (data) {
-            if (!data || typeof data !== "object") return;
-            var metaParts = [];
-            if (data.version) metaParts.push("v" + String(data.version));
-            if (data.iosBuild) metaParts.push("iOS build " + String(data.iosBuild));
-            if (data.androidBuild) metaParts.push("Android build " + String(data.androidBuild));
-            var metaEl = document.getElementById("mobile-meta");
-            if (metaEl && metaParts.length) metaEl.textContent = metaParts.join(" · ");
-            var iosBuildEl = document.getElementById("mobile-ios-build");
-            if (iosBuildEl && data.iosBuild) iosBuildEl.textContent = "Build " + String(data.iosBuild);
-            var iosUrl = safeUrl(data.testflightUrl);
-            var iosLink = document.getElementById("mobile-ios-link");
-            if (iosLink && iosUrl) iosLink.href = iosUrl;
-            var apkUrl = safeUrl(data.apkPath);
-            var apkName = typeof data.apkFilename === "string" && data.apkFilename ? data.apkFilename : "Linger-android-latest.apk";
-            var androidLink = document.getElementById("mobile-android-link");
-            if (androidLink && apkUrl) {
-              androidLink.href = apkUrl;
-              androidLink.setAttribute("download", apkName);
-              androidLink.textContent = "Download " + apkName;
-            }
-            var sizeParts = [];
-            var sizeStr = fmtSize(data.apkSize);
-            if (sizeStr) sizeParts.push(sizeStr);
-            if (data.androidBuild) sizeParts.push("Build " + String(data.androidBuild));
-            var androidSizeEl = document.getElementById("mobile-android-size");
-            if (androidSizeEl && sizeParts.length) androidSizeEl.textContent = sizeParts.join(" · ");
-            var shaEl = document.getElementById("mobile-android-sha");
-            if (shaEl && typeof data.apkSha256 === "string" && data.apkSha256) {
-              shaEl.textContent = data.apkSha256;
-            }
-            var sumsUrl = safeUrl(data.checksumsPath);
-            var sumsEl = document.getElementById("mobile-android-checksums");
-            if (sumsEl && sumsUrl) sumsEl.href = sumsUrl;
-          })
+          .then(function (data) { applyMobileData("mobile", "Linger-android-latest.apk", data); })
+          .catch(function () {});
+        fetch("./mobile/canary.json", { cache: "no-store" })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) { applyMobileData("mobile-canary", "Linger-Canary-android-latest.apk", data); })
           .catch(function () {});
       })();
     </script>

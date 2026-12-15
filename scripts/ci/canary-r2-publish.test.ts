@@ -1222,6 +1222,11 @@ describe("canary-r2-publish", () => {
     expect(refreshedHtml).toContain(
       `https://github.com/simplexai-labs/linger/commit/${canarySha}`,
     );
+    expect(refreshedHtml).toContain('id="mobile-canary-downloads"');
+    expect(refreshedHtml).toContain("https://testflight.apple.com/join/3xDCePBx");
+    expect(refreshedHtml).toContain("./mobile/canary/Linger-Canary-android-latest.apk");
+    expect(refreshedHtml).toContain("./mobile/canary/SHA256SUMS.txt");
+    expect(refreshedHtml).toContain('fetch("./mobile/canary.json", { cache: "no-store" })');
     expect(refreshedHtml).toContain('id="mobile-downloads"');
     expect(refreshedHtml).toContain("https://testflight.apple.com/join/vgz851MA");
     expect(refreshedHtml).toContain("./mobile/latest/Linger-android-latest.apk");
