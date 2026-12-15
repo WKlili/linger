@@ -123,3 +123,17 @@ func TestDuckDuckGoRefusesWhatItsPageCannotHonor(t *testing.T) {
 		}
 	}
 }
+
+func TestDuckDuckGoChallengeOnlySuggestsBackendsThatSupportTheRequest(t *testing.T) {
+	fake := newFakeProviders(t, func(w http.ResponseWriter, _ seen) { w.WriteHeader(http.StatusAccepted) })
+	s, keys := newTestService(t, fake)
+	saveRaw(t, s, keys, Brave, "brave-key", "verified")
+	request := search("pg")
+	request.Backend = DuckDuckGo
+	request.Sites = []string{"postgresql.org"}
+	_, err := s.Run(t.Context(), request)
+	var failure *Failure
+	if !errors.As(err, &failure) || failure.Code != CodeRateLimited || !slices.Equal(failure.Ready, []Backend{Brave}) {
+		t.Fatalf("Run = %#v", err)
+	}
+}

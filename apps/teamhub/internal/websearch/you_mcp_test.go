@@ -2,6 +2,7 @@ package websearch
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,30 @@ import (
 	"sync/atomic"
 	"testing"
 )
+
+func TestKeylessToolErrorsDoNotRequireProviderText(t *testing.T) {
+	fake := newFakeProviders(t, keylessMCP(t, func(w http.ResponseWriter, _ seen) {
+		writeJSON(w, http.StatusOK, `{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[]}}`)
+	}))
+	s, _ := newTestService(t, fake)
+	for _, tc := range []struct {
+		request Request
+		want    Code
+	}{
+		{Request{Command: CommandSearch, Backend: You, Query: "query"}, CodeSearchFailed},
+		{Request{Command: CommandOpen, Backend: You, URL: "https://page.example"}, CodePageUnreadable},
+	} {
+		request, err := Normalize(tc.request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.Run(t.Context(), request)
+		var failure *Failure
+		if !errors.As(err, &failure) || failure.Code != tc.want || failure.KeyFailure() {
+			t.Fatalf("%s = %#v", request.Command, err)
+		}
+	}
+}
 
 func TestKeylessMCPIncludesProtocolVersionWithoutSession(t *testing.T) {
 	var requests atomic.Int32

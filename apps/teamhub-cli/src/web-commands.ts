@@ -52,8 +52,8 @@ const readyHint = (details: Json) => {
     ? details.ready_backends.filter((item) => typeof item === "string")
     : [];
   return ready.length
-    ? `Run again with --backend set to a ready backend (${ready.join(", ")}), or tell the user.`
-    : "No other backend is ready; tell the user.";
+    ? `Choose an untried backend (${ready.join(", ")}) with --backend. If none remain, tell the user.`
+    : "No other ready backend supports this request. Tell the user.";
 };
 
 /**
@@ -91,10 +91,16 @@ function webFailure(error: unknown): never {
       throw authored(
         `${name} could not read this page. Run again without --backend to open it from this computer, or try another backend.`,
       );
+    case "provider_unavailable":
+      if (details.backend !== undefined)
+        throw authored(
+          `${name} reported a search failure. Use a backend you haven't tried. If none remain, open a known URL with teamhub web open <url> or tell the user search is unavailable.`,
+        );
+      throw error;
     case "dependency_unavailable":
       if (details.backend !== undefined)
         throw authored(
-          `${name} could not be reached. Try again later or use another backend; teamhub web list shows the ready ones.`,
+          `The request to ${name} failed. Try again later or use an untried backend from teamhub web list.`,
         );
       throw error;
     case "invalid_input":

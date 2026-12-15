@@ -516,14 +516,19 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `LOCAL_SPEECH_SERVICE_UNAVAILABLE`, and the policy reports
   `local_speech_enabled: false` so clients hide every local speech entry.
 - Web search: `internal/websearch` runs Agent searches and page reads through
-  Tavily, Brave, Firecrawl and You.com with deployment-wide keys in
+  Tavily, Brave, Firecrawl, Exa and You.com with deployment-wide keys in
   `web_search_keys` (sealed with `TEAMHUB_SECRET_ENCRYPTION_KEY`, read at each
   call) and the chosen default in `web_search_settings`. TeamHub calls only the
   providers' fixed API hosts; the CLI reads `direct` pages itself. A search
   without a backend runs the chosen default as if it were named, even when its
   key stopped working; without one it uses the first backend with a usable key,
-  else You.com's keyless MCP trial, which TeamHub does not count. A failed call
-  never falls back to another backend. MCP calls send the protocol version
+  else DuckDuckGo. You.com's keyless MCP trial runs only when named or chosen.
+  A failed call never falls back to another backend. Quota and rate limit
+  responses list other ready backends that support the request's filters and
+  result limit. A keyless MCP search result with `isError` returns
+  `provider_unavailable` without exposing provider text or inferring a quota
+  from it. HTTP 429 from that MCP endpoint still ends the trial.
+  MCP calls send the protocol version
   even when the server creates no session, and complete when their matching
   response arrives instead of waiting for the event stream to close.
   `include_quota=false` lists the

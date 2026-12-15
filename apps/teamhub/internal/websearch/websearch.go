@@ -160,6 +160,7 @@ const (
 	CodeRateLimited         Code = "rate_limited"
 	CodeUnsupported         Code = "unsupported"
 	CodePageUnreadable      Code = "page_unreadable"
+	CodeSearchFailed        Code = "search_failed"
 	CodeProviderUnavailable Code = "provider_unavailable"
 )
 
@@ -766,18 +767,17 @@ func (s *Service) Run(ctx context.Context, request Request) (Outcome, error) {
 		if !keyless {
 			s.recordAnswer(ctx, ring[b], b, observed)
 		}
-		failure.Ready = readyOthers(ring, b, request.Command)
+		failure.Ready = readyOthers(ring, b, request)
 	}
 	failure.Backend = b
 	return Outcome{}, failure
 }
 
-// readyOthers lists the backends other than failed that could run command
-// now, in TeamHub's order.
-func readyOthers(ring keyring, failed Backend, command string) []Backend {
+// readyOthers lists alternatives that can honor the same request.
+func readyOthers(ring keyring, failed Backend, request Request) []Backend {
 	ready := []Backend{}
 	for _, b := range searchOrder {
-		if b != failed && ring.status(b) == "ready" && slices.Contains(definitions[b].commands, command) {
+		if b != failed && ring.status(b) == "ready" && supports(b, request) {
 			ready = append(ready, b)
 		}
 	}

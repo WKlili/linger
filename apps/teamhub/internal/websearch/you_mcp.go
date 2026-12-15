@@ -57,7 +57,8 @@ func (p *providers) runKeyless(ctx context.Context, request Request) (Outcome, e
 		if request.Command == CommandOpen {
 			return Outcome{}, &Failure{Code: CodePageUnreadable, Backend: You}
 		}
-		return Outcome{}, &Failure{Code: CodeProviderUnavailable, Backend: You}
+		// The tool answered, but isError alone gives no rate or quota signal.
+		return Outcome{}, &Failure{Code: CodeSearchFailed, Backend: You}
 	}
 	structured := called.StructuredContent
 	if len(structured) == 0 && len(called.Content) > 0 && called.Content[0].Type == "text" {

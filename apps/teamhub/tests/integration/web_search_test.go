@@ -15,14 +15,16 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/websearch"
 )
 
-// fakeSearchProviders serves You.com's keyless MCP server (its free searches
-// used up), Brave's search API and Tavily's usage endpoint.
-func fakeSearchProviders(t *testing.T) *httptest.Server {
+// fakeSearchProviders serves the keyless search providers, Brave's search API
+// and Tavily's usage endpoint.
+func fakeSearchProviders(t *testing.T, youCall func(http.ResponseWriter)) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/ddg/html/":
+			w.WriteHeader(http.StatusAccepted)
 		case "/mcp/free":
 			var message struct {
 				Method string `json:"method"`
@@ -33,8 +35,10 @@ func fakeSearchProviders(t *testing.T) *httptest.Server {
 				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}`))
 			case "notifications/initialized":
 				w.WriteHeader(http.StatusAccepted)
+			case "tools/call":
+				youCall(w)
 			default:
-				w.WriteHeader(http.StatusTooManyRequests)
+				t.Errorf("unexpected MCP method %q", message.Method)
 			}
 		case "/brave/res/v1/web/search":
 			if r.Header.Get("X-Subscription-Token") != "brave-good" {
@@ -63,13 +67,44 @@ type agentSearchFailure struct {
 	Error struct {
 		Code    string `json:"code"`
 		Details struct {
-			Backend       string `json:"backend"`
-			Origin        string `json:"origin"`
-			Reason        string `json:"reason"`
-			MessageID     string `json:"message_id"`
-			InteractionID string `json:"interaction_id"`
+			Backend       string   `json:"backend"`
+			ReadyBackends []string `json:"ready_backends"`
+			Origin        string   `json:"origin"`
+			Reason        string   `json:"reason"`
+			MessageID     string   `json:"message_id"`
+			InteractionID string   `json:"interaction_id"`
 		} `json:"details"`
 	} `json:"error"`
+}
+
+func TestWebSearchDistinguishesAChallengeFromAKeylessToolFailure(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	providers := fakeSearchProviders(t, func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: "+`{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"Error: Rate limited by You.com API. Please try again later."}]}}`+"\n\n")
+	})
+	env, _, issued, roomID := newAgentCLIIdentity(t, withDeps(func(deps *app.Deps) {
+		deps.WebSearch = websearch.Endpoints{
+			DuckDuckGo: providers.URL + "/ddg", YouMCP: providers.URL + "/mcp/free", Client: providers.Client(),
+		}
+	}))
+	const endpoint = "/api/agent/v1/web/search"
+	status, body := postAgentInRoom(t, env, issued.AccessToken, roomID, endpoint, map[string]any{"query": "rust news"})
+	var challenge agentSearchFailure
+	decode(t, body, &challenge)
+	ready := challenge.Error.Details.ReadyBackends
+	if status != http.StatusTooManyRequests || challenge.Error.Code != "provider_rate_limited" ||
+		challenge.Error.Details.Backend != "duckduckgo" || len(ready) != 1 || ready[0] != "you" {
+		t.Fatalf("default search = %d %s", status, body)
+	}
+	status, body = postAgentInRoom(t, env, issued.AccessToken, roomID, endpoint, map[string]any{"query": "rust news", "backend": ready[0]})
+	var failure agentSearchFailure
+	decode(t, body, &failure)
+	if status != http.StatusServiceUnavailable || failure.Error.Code != "provider_unavailable" ||
+		failure.Error.Details.Backend != "you" || failure.Error.Details.InteractionID != "" ||
+		strings.Contains(string(body), "Rate limited by You.com API") || strings.Contains(string(body), "could not be reached") {
+		t.Fatalf("keyless search failure = %d %s", status, body)
+	}
 }
 
 // A search that needs a key posts one card, reused and kept current while it
@@ -79,7 +114,7 @@ type agentSearchFailure struct {
 // use.
 func TestWebSearchAsksForAKeyAndReplaysTheSearchWithIt(t *testing.T) {
 	allowParallelIntegrationTest(t)
-	providers := fakeSearchProviders(t)
+	providers := fakeSearchProviders(t, func(w http.ResponseWriter) { w.WriteHeader(http.StatusTooManyRequests) })
 	env, alice, issued, roomID := newAgentCLIIdentity(t, withConfig(func(cfg *config.Config) {
 		cfg.ExternalApps.SecretEncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32))
 	}), withDeps(func(deps *app.Deps) {

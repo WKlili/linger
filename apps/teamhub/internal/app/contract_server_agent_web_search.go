@@ -124,6 +124,8 @@ func webSearchFailureStatus(failure *websearch.Failure) (api.AgentApiErrorCode, 
 		return api.AgentApiErrorCodeInvalidInput, http.StatusBadRequest
 	case websearch.CodePageUnreadable:
 		return api.AgentApiErrorCodeToolExecutionFailed, http.StatusUnprocessableEntity
+	case websearch.CodeSearchFailed:
+		return api.AgentApiErrorCodeProviderUnavailable, http.StatusServiceUnavailable
 	default:
 		return api.AgentApiErrorCodeDependencyUnavailable, http.StatusServiceUnavailable
 	}
@@ -140,8 +142,10 @@ func webSearchFailureMessage(failure *websearch.Failure) string {
 		return fmt.Sprintf("%s cannot run this command with these filters; run teamhub web list to see what each backend supports.", name)
 	case websearch.CodePageUnreadable:
 		return fmt.Sprintf("%s could not read this page. Try --backend direct or another backend.", name)
+	case websearch.CodeSearchFailed:
+		return fmt.Sprintf("%s reported a search failure. Use an untried backend or open a known URL with teamhub web open.", name)
 	default:
-		return fmt.Sprintf("%s could not be reached. Try again later or use another ready backend.", name)
+		return fmt.Sprintf("The request to %s failed. Try again later or use an untried backend.", name)
 	}
 }
 

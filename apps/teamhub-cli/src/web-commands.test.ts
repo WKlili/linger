@@ -167,6 +167,30 @@ describe("teamhub web search", () => {
     );
     expect(text).not.toContain("Provider prose");
   });
+  it("guides a manual switch once and offers direct reading when search fails", async () => {
+    const f = await fixture((_, body) =>
+      (body as { backend?: string }).backend === "you"
+        ? teamHubError(503, "provider_unavailable", { backend: "you" })
+        : teamHubError(429, "provider_rate_limited", {
+            backend: "duckduckgo",
+            ready_backends: ["you"],
+          }),
+    );
+    expect(await f.run(["web", "search", "q"])).toBe(1);
+    expect(f.calls).toHaveLength(1);
+    expect(f.errors.join("")).toContain("untried backend (you)");
+    f.errors.length = 0;
+    expect(
+      await f.run(["web", "search", "q", "--backend", "you", "--json"]),
+    ).toBe(1);
+    expect(f.calls).toHaveLength(2);
+    const failure = JSON.parse(f.errors.join("")).error;
+    expect(failure.code).toBe("provider_unavailable");
+    expect(failure.details.backend).toBe("you");
+    expect(failure.message).toContain("You.com reported a search failure");
+    expect(failure.message).toContain("teamhub web open");
+    expect(failure.message).not.toContain("Provider prose");
+  });
   it("lists the ready backends when the quota is used up", async () => {
     const f = await fixture(() =>
       teamHubError(402, "SEARCH_QUOTA_EXHAUSTED", {
@@ -177,7 +201,7 @@ describe("teamhub web search", () => {
     expect(await f.run(["web", "search", "q"])).toBe(1);
     const text = f.errors.join("");
     expect(text).toContain(
-      "The Tavily account has no credit or quota left. Run again with --backend set to a ready backend (brave, you), or tell the user.",
+      "The Tavily account has no credit or quota left. Choose an untried backend (brave, you) with --backend. If none remain, tell the user.",
     );
     expect(text).toContain("Ready backends: brave, you");
   });
