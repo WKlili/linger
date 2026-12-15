@@ -620,6 +620,34 @@ func TestVoiceLiveProgressAndTodayRecallReadOnlyWhatTheHumanCanSee(t *testing.T)
 	}
 }
 
+// A Task's turn ends with its report to its coordinator: a result, or
+// what it needs from the user, as for a Meta.
+func finishVoiceTask(t *testing.T, env *testEnv, taskID, reply string) {
+	t.Helper()
+	var generation int64
+	if err := env.pool.QueryRow(t.Context(), `SELECT task_execution_generation FROM work_items WHERE id=$1`, taskID).Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := env.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	segments, _ := json.Marshal([]map[string]string{{"type": "text", "content": reply}})
+	if _, err := taskexecution.AppendMetaCallback(t.Context(), store.New(tx), taskexecution.MetaCallbackAppendInput{
+		TaskID: taskID, TenantID: acmeTenant, Generation: generation, AuthorActorID: "actor_acme_official",
+		Body: reply, Segments: segments,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), `UPDATE work_items SET task_execution_status='idle' WHERE id=$1`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestVoiceLiveTasksReportResultsAndWhatTheyWaitFor(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env, alice, roomID, sessionID := newVoiceLiveRoom(t)
@@ -670,34 +698,6 @@ func TestVoiceLiveTasksReportResultsAndWhatTheyWaitFor(t *testing.T) {
 		}
 		return id
 	}
-	// A Task's turn ends with its report to its coordinator: a result, or
-	// what it needs from the user, as for a Meta.
-	finish := func(taskID, reply string) {
-		var title string
-		var generation int64
-		if err := env.pool.QueryRow(t.Context(), `SELECT title,task_execution_generation FROM work_items WHERE id=$1`, taskID).Scan(&title, &generation); err != nil {
-			t.Fatal(err)
-		}
-		tx, err := env.pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(t.Context())
-		body := reply
-		segments, _ := json.Marshal([]map[string]string{{"type": "text", "content": body}})
-		if _, err := taskexecution.AppendMetaCallback(t.Context(), store.New(tx), taskexecution.MetaCallbackAppendInput{
-			TaskID: taskID, TenantID: acmeTenant, Generation: generation, AuthorActorID: "actor_acme_official",
-			Body: body, Segments: segments,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(t.Context(), `UPDATE work_items SET task_execution_status='idle' WHERE id=$1`, taskID); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-	}
 	// Voice Tasks keep their coordinator and remain visible in the owner task list.
 	// They do not add an origin link or an extra task card to the call Room.
 	if countRows(t, env, `SELECT count(*) FROM work_item_room_links link JOIN voice_live_tasks task ON task.work_item_id=link.work_item_id
@@ -710,8 +710,8 @@ func TestVoiceLiveTasksReportResultsAndWhatTheyWaitFor(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(string(body), "Compare noise-canceling headphones on JD") {
 		t.Fatalf("voice Task missing from owner work items: %d %s", status, body)
 	}
-	finish(workItem(first["task_id"]), "Sony at 1899 is the best fit, added to the cart.")
-	finish(workItem(second["task_id"]), "Xiaohongshu needs a new login: scan with the Xiaohongshu app.")
+	finishVoiceTask(t, env, workItem(first["task_id"]), "Sony at 1899 is the best fit, added to the cart.")
+	finishVoiceTask(t, env, workItem(second["task_id"]), "Xiaohongshu needs a new login: scan with the Xiaohongshu app.")
 	var tasks teamhubinternal.VoiceLiveTaskList
 	decode(t, voiceRuntimeCall(t, env, http.MethodGet, "/internal/v1/voice/sessions/"+sessionID+"/live-tasks", nil, http.StatusOK), &tasks)
 	// The live voice reads the AlterEgo's own words and decides what the user

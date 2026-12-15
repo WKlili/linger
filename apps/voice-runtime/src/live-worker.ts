@@ -572,6 +572,8 @@ const humanTurnOnlyTools = new Set([
   "create_room",
   "create_routine",
   "hand_off_to_room",
+  "save_email_draft",
+  "send_email_canvas",
 ]);
 
 /**

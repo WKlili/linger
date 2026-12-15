@@ -123,7 +123,7 @@ var Tools = append([]Tool{
 	},
 	{
 		Name: ToolSendMessage,
-		Description: "Send a message as the user in a room of this app. To speak as yourself, coordinate Agents or follow the discussion, use hand_off_to_room. Without room_id it goes to the room this call belongs to (not the room open on the page); to message another Room or person here, get its room_id with find_rooms first. It cannot post outside this app: Slack is send_slack; Feishu, WeChat or email is start_task. " +
+		Description: "Send a message as the user in a room of this app. To speak as yourself, coordinate Agents or follow the discussion, use hand_off_to_room. Without room_id it goes to the room this call belongs to (not the room open on the page); to message another Room or person here, get its room_id with find_rooms first. It cannot post outside this app: Slack is send_slack; new mail is open_email_canvas; email replies, Feishu chat and WeChat use start_task. " +
 			"It posts the user's own words as the user; never use it to share a task's result, report or files: the Agent posts those in the chat with their files by itself. " +
 			"This is a write: first call without confirmed, read back the room name and content from the returned summary and ask the user to confirm, and after they agree call again with the same room_id and text and confirmed=true. " +
 			"Setting confirmed=true without first getting a summary returns needs_confirmation again and sends nothing. If the room is wrong, go through it again with another room_id.",

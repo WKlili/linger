@@ -30,7 +30,7 @@ var cascadedToolDescriptions = map[string]string{
 
 	ToolSearchDocuments: "Search shared room documents/canvases by keyword (not Wiki/memory; use recall_memory for Wiki, knowledge base, memory, or reports).",
 
-	ToolSendMessage: "Send a chat message as the user in this app (hand_off_to_room to speak as yourself/coordinate Agents; send_slack for Slack; start_task for Feishu/WeChat/email; never share task reports/files). " +
+	ToolSendMessage: "Send a chat message as the user in this app (hand_off_to_room to speak as yourself/coordinate Agents; send_slack for Slack; open_email_canvas for new mail; start_task for Feishu chat/WeChat/email replies; never share task reports/files). " +
 		"Omit room_id for this room or get room_id from find_rooms. " +
 		"Write: call without confirmed first, read back room and text from summary and ask, then retry with same args and confirmed=true (else needs_confirmation).",
 
@@ -58,12 +58,13 @@ var cascadedToolDescriptions = map[string]string{
 		"On weak/empty, retry once with alternate terms or check the original source; never state weak leads as fact. " +
 		"When dates include today, answer from today.pocket_note and today.messages even on memory_unavailable.",
 
-	ToolOpenEmailCanvas: "Draft a new email on a canvas in this room (instead of start_task; replies use start_task surface=apps). " +
+	ToolOpenEmailCanvas: "Open every new email on a canvas for review, even for a direct send request. Replies use start_task surface=apps. " +
 		"Comma-separated to/cc (keep spelled addresses verbatim; confirmed=true only after check_recipient and user confirmation; leave empty rather than guess), 1-line subject, plain-text body (never invent facts). " +
 		"Returns document_id, revision_id; edit via edit_email_canvas, attach via attach_email_file, save via save_email_draft, send via send_email_canvas. " +
 		"Errors: mail_app_required (retry with app), invalid_recipients, missing_content, body_too_long, invalid_email.",
 
 	ToolEditEmailCanvas: "Update an email canvas's to/cc/subject/body in one call (only changed fields; keep spelled addresses verbatim, confirmed=true only after check_recipient; title follows subject; body replaces full text, attachments stay). " +
+		"Omit unchanged recipients. Blank to/cc preserve addresses. Only clear_to/clear_cc remove everyone. On conflicting_recipients, set or clear each line. " +
 		"Pass revision_id from open_email_canvas/edit_email_canvas; save via save_email_draft, send via send_email_canvas (or start_task surface=apps). " +
 		"Errors: canvas_changed (redo on returned text/revision_id), canvas_has_media/canvas_locked (body edits need start_task with document_id), invalid_recipients, missing_content, body_too_long, nothing_to_change.",
 
@@ -109,7 +110,7 @@ var cascadedToolDescriptions = map[string]string{
 		"delete needs confirmation: call without confirmed first, ask user, retry confirmed=true next turn. Error: listener_routine (pause/resume only).",
 
 	ToolStartTask: "Start background work that takes time or runs outside this call (reports back in voice). " +
-		"surface: web (browser/sites), desktop (local apps/files), apps (mail/calendar writes, not reads), workspace (research/docs/decks/coding). " +
+		"surface: web (browser/sites), desktop (local apps/files), apps (mail replies/calendar changes), workspace (research/docs/decks/coding). New mail uses open_email_canvas. Delegate only missing research or files. " +
 		"goal holds full user-language details (never invent facts or file save paths). " +
 		"irreversible=true for send/post/delete/pay: returns needs_confirmation + confirmation_id; restate, ask, retry with confirmation_id after yes. " +
 		"Errors: no_computer, computer_offline, too_many_tasks.",

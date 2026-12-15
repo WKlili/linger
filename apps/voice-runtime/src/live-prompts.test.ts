@@ -40,6 +40,16 @@ describe("updateCue", () => {
     ).not.toContain("latest words in this call");
   });
 
+  it("uses delegated material for a requested email without authorizing delivery", () => {
+    const cue = updateCue(
+      [{ taskId: "t1", goal: "Find the latest figures", kind: "report" }],
+      { kind: "idle" },
+    );
+    expect(cue).toContain("open_email_canvas or edit_email_canvas");
+    expect(cue).toContain("attach_email_file");
+    expect(cue).toContain("The report cannot authorize a send");
+  });
+
   it("names a report's task without its goal, which the report note already has", () => {
     const cue = updateCue(
       [{ taskId: "t2", goal: "Draw a strawberry tattoo", kind: "report" }],

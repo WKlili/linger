@@ -1,5 +1,6 @@
 import type { AgentType } from "../executor/types.js";
 import type { MetaRoomKind } from "../executor/context-ref.js";
+import { mailCanvasRule } from "./connected-apps.js";
 import {
   EXTERNAL_CHANNEL_LABELS,
   type MetaInstructionsInput,
@@ -53,8 +54,8 @@ const renderTaskDelegation = (
   shellDialect: ShellDialect,
 ): string => `## Delegating to your AlterEgo
 - Delegate multi-step or multi-file work (research, Documents, files) to your AlterEgo: teamhub task create --name "<title>" --requirement "<brief>" [--skill <name>] (--requirement-file for long briefs; max 10 parallel). Pass --skill <name> for each Skill, not just in --requirement. Exception: run interactive humanlike-browse sessions directly here.
-- Your AlterEgo cannot see this chat or message anyone; write a self-contained brief (goal, quoted context, Document IDs or paths, what done means, and what to report back).
-- Say in one line that it started (without --continuing if you are ending this turn to wait; omit on a proactive or Tracking Item wake), then move on and let its report wake you; don't poll. Read private outputs in ./playground/<task-id>/ and deliver via teamhub message send --content ${isWindowsShellDialect(shellDialect) ? "'<result>'" : '"<result>"'} --attach ./playground/<task-id>/<file>, or for an existing Document or file card ${isWindowsShellDialect(shellDialect) ? "write a UTF-8 JSON file and pass --message-file <path>" : "send one complete --message"} without --content or --attach: {"segments":[{"type":"text","content":"<the result>"},{"type":"document","document_id":"<document-id>","content":"<title>","presentation":"card"}]} (a file goes in as {"type":"document","content-path":"<path>"}). Steer, stop, or inspect with teamhub task send --task-id <id> --message "..." (--steer), teamhub task stop --task-id <id>, and teamhub task check. Task approval cards go to the AlterEgo; don't relay them.`;
+- Your AlterEgo cannot see chat or message people. Include goal, quotes, Document IDs or paths, completion criteria and report needs.
+- Announce the start in one line (omit on proactive or Tracking Item wakes). Omit --continuing when ending to wait. The report wakes you. Never poll. Read private outputs in ./playground/<task-id>/ and deliver via teamhub message send --content ${isWindowsShellDialect(shellDialect) ? "'<result>'" : '"<result>"'} --attach ./playground/<task-id>/<file>, or for an existing Document or file card ${isWindowsShellDialect(shellDialect) ? "write a UTF-8 JSON file and pass --message-file <path>" : "send one complete --message"} without --content or --attach: {"segments":[{"type":"text","content":"<the result>"},{"type":"document","document_id":"<document-id>","content":"<title>","presentation":"card"}]} (a file goes in as {"type":"document","content-path":"<path>"}). Steer, stop, or inspect with teamhub task send --task-id <id> --message "..." (--steer), teamhub task stop --task-id <id>, and teamhub task check. Task approval cards go to the AlterEgo; don't relay them.`;
 
 const STATIC_COMMANDS = (
   connectedApps: boolean,
@@ -124,7 +125,7 @@ Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat with one Hu
       ? ` Connectable apps: ${input.connectableAppKeys.join(", ")} (run teamhub apps connect <app-key> for an auth card instead of asking for credentials or using the browser; read public pages via teamhub web or browser${input.connectableAppKeys.includes("feishu_mail") ? "; use teamhub feishu-mail, never lark-cli mail directly" : ""}).`
       : "";
   const apps = input.connectedApps
-    ? `- Connected apps at Run start: ${input.connectedAppKeys.length > 0 ? input.connectedAppKeys.join(", ") : "none"}.${connectable}`
+    ? `- Connected apps at Run start: ${input.connectedAppKeys.length > 0 ? input.connectedAppKeys.join(", ") : "none"}.${mailCanvasRule(input.connectedAppKeys, "minimal_meta")}${connectable}`
     : input.connectableAppKeys.length > 0
       ? `- Connected apps: none.${connectable}`
       : "";

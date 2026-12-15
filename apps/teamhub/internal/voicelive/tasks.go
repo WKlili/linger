@@ -98,10 +98,10 @@ var taskTools = []Tool{
 	{
 		Name: ToolStartTask,
 		Description: "Start a piece of work that takes time or happens outside this call, and keep talking while it runs; the result is told to the user in your voice when it is done. " +
-			"Use it to produce something (documents, reports, drafts), for research, for several steps in a row, and for anything on the web, the user's computer or their apps. " +
+			"Use it for research, reports and multi-step work. For new emails, even a request to send, use open_email_canvas. Delegate only the research or files you need for it. " +
 			"surface: web for websites and anything in a browser such as Chrome (search a site, order, fill a form, a company OA, GitHub, a site the user is logged in to); " +
 			"desktop for apps and files on their computer (WeChat, the Feishu app, Excel, Downloads, a window on their screen); " +
-			"apps for writing in their connected email or calendar (replying, booking or changing events), not for looking things up there; workspace for everything else inside this product. " +
+			"apps for replies to existing mail and calendar changes; workspace for other work here. " +
 			"goal is the full request in the user's language with every detail they gave, also earlier in the call; never add details they did not give (a city, dates, a budget, a recipient). " +
 			"Work that itself sends, posts or deletes in the user's name, or pays with everything already decided, cannot be undone: set irreversible, and the call returns needs_confirmation with a confirmation_id. Restate exactly what and to whom (ask what is missing); only after the user says yes, call again with that confirmation_id, which does exactly what was confirmed. Being told beforehand to just do it does not count. " +
 			"Searching, comparing, adding to a cart, or booking or buying that stops before paying are not irreversible: start them right away. " +

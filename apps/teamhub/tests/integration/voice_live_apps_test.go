@@ -3,6 +3,7 @@ package integration_test
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -15,6 +16,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentconnectedapps"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentcredential"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/composio"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
 	teamhubinternal "github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
@@ -123,6 +127,69 @@ func (g *liveGmail) counts() (saves, sends int, queries []string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.saves, g.sends, append([]string(nil), g.queries...)
+}
+
+func TestVoiceLiveTaskReturnsNewMailForCanvasReview(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	var pool *pgxpool.Pool
+	runtime := canvasRuntime(t, &atomic.Int32{}, make(chan string, 8), func() *pgxpool.Pool { return pool })
+	env, _, roomID, sessionID := newVoiceLiveRoom(t, func(cfg *config.Config) {
+		cfg.RoomDocument.RuntimeURL = runtime.URL
+	})
+	pool = env.pool
+	call := liveToolCaller(t, env, sessionID)
+	started := call("lt_prepare", "task-1", "start_task", map[string]any{"goal": "Prepare the pickup email for Amy", "surface": "apps"})
+	if started["status"] != "started" {
+		t.Fatalf("start=%v", started)
+	}
+	var taskID string
+	if err := env.pool.QueryRow(t.Context(), `SELECT work_item_id FROM voice_live_tasks WHERE voice_session_id=$1`, sessionID).Scan(&taskID); err != nil {
+		t.Fatal(err)
+	}
+	issued, err := agentcredential.New(env.pool).IssueManaged(t.Context(), acmeOfficialAgentManagementID, "Voice task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(t.Context(), `
+ INSERT INTO external_connections(id,account_id,provider,upstream_connection_id,status,identity_label,toolkit_slug) VALUES('connection_task_gmail','account_alice','gmail','upstream_task_gmail','active','alice@example.test','gmail');
+ INSERT INTO external_connection_agent_grants(id,connection_id,tenant_id,agent_actor_id,represented_human_actor_id,status) VALUES('grant_task_gmail','connection_task_gmail','tenant_acme','actor_acme_official','actor_acme_alice','active')`); err != nil {
+		t.Fatal(err)
+	}
+	service := agentconnectedapps.New(env.pool, agentauth.New(env.pool), newFakeComposio(t).externalSources(t, env.pool, nil), &confirmationToolProvider{})
+	ctx := agentauth.WithTarget(t.Context(), "task", taskID)
+	result, err := service.Execute(ctx, issued.AccessToken, agentconnectedapps.ExecuteInput{
+		ConnectionID: "connection_task_gmail", ToolSlug: "GMAIL_SEND_EMAIL", ToolVersion: "20261015_00",
+		Arguments: map[string]any{"recipient_email": "amy@example.com", "subject": "Pickup", "body": "Wednesday at nine?"},
+	})
+	var problem *agentconnectedapps.Error
+	if result.Confirmation != nil || !errors.As(err, &problem) || len(problem.Issues) != 1 || problem.Issues[0].Code != "email_canvas_required" {
+		t.Fatalf("raw task send: result=%+v err=%v", result, err)
+	}
+
+	// The coordinator receives the Task's material and opens a Room canvas.
+	finishVoiceTask(t, env, taskID, "Wednesday at nine?")
+	var tasks teamhubinternal.VoiceLiveTaskList
+	decode(t, voiceRuntimeCall(t, env, http.MethodGet, "/internal/v1/voice/sessions/"+sessionID+"/live-tasks", nil, http.StatusOK), &tasks)
+	if len(tasks.Tasks) != 1 || len(tasks.Tasks[0].Replies) != 1 || tasks.Tasks[0].Replies[0].Text != "Wednesday at nine?" {
+		t.Fatalf("task replies=%v", tasks.Tasks)
+	}
+	opened := call("lt_report", "mail-1", "open_email_canvas", map[string]any{
+		"app": "gmail", "to": "amy@example.com", "subject": "Pickup", "body": tasks.Tasks[0].Replies[0].Text,
+	})
+	id, _ := opened["document_id"].(string)
+	if id == "" || countRows(t, env, `SELECT count(*) FROM messages WHERE room_id=$1 AND segments @> jsonb_build_array(jsonb_build_object('document_id',$2::text,'presentation','canvas'))`, roomID, id) != 1 {
+		t.Fatalf("canvas=%v", opened)
+	}
+	edited := call("lt_change", "mail-2", "edit_email_canvas", map[string]any{
+		"document_id": id, "revision_id": opened["revision_id"], "body": "Wednesday at ten?", "to": "",
+	})
+	var content string
+	if err := env.pool.QueryRow(t.Context(), `SELECT convert_from(state,'UTF8') FROM document_bodies WHERE document_id=$1`, id).Scan(&content); err != nil {
+		t.Fatal(err)
+	}
+	if edited["status"] != "changed" || !strings.Contains(content, "to: amy@example.com") || !strings.Contains(content, "Wednesday at ten?") {
+		t.Fatalf("edited=%v content=%q", edited, content)
+	}
 }
 
 // The live voice reads the user's mail and saves and sends a Gmail canvas as

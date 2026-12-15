@@ -39,9 +39,9 @@ var recipientConfirmed = map[string]any{"type": "boolean", "description": "True 
 var EmailCanvasTool = Tool{
 	Name: ToolOpenEmailCanvas,
 	Description: "Write a new email for the user on a canvas in this room. It opens in the side panel at once, where the user reads and edits it themselves, like the email drafts the Agent writes. " +
-		"Use it whenever the user wants a new email written or drafted, instead of start_task; answering an email someone sent is start_task with surface apps. " +
+		"Use it for every new email, including direct requests or tasks to send one. Delegate only missing research or files to start_task. Replies to existing email use start_task with surface apps. " +
 		"to and cc hold the email addresses the user gave, separated by commas; leave them empty rather than guess, and ask for them when it is time to send. " +
-		"subject is one line; body is the whole email in the language the user wants it in, plain text with a blank line between paragraphs, written only from what the user said: never invent facts, times or names. " +
+		"subject is one line; body is the whole email in the language the user wants it in, plain text with a blank line between paragraphs, based only on the user's request and verified results. Never invent facts, times or names. " +
 		"mail_app_required means several mail apps are connected: ask which to use and call again with app. It returns document_id and revision_id. Then tell the user in one or two short sentences what you wrote (who it is to and the main points) and that it is open for them to look at and change; read it out in full only when they ask. " +
 		"Change it later with edit_email_canvas, and attach a file to it with attach_email_file. " + emailCanvasDelivery +
 		"invalid_recipients means an address is not an email address: ask the user for it. " +

@@ -134,6 +134,34 @@ describe("realtime session rules", () => {
     expect(without).toContain("replying or posting in Slack, Feishu");
   });
 
+  it("routes a request to send new mail through an editable canvas", () => {
+    const tools = [
+      { name: "start_task" },
+      { name: "search_mail" },
+      { name: "open_email_canvas" },
+      { name: "edit_email_canvas" },
+      { name: "attach_email_file" },
+    ];
+    const rules = realtimeInstructions("base", [
+      ...tools,
+      { name: "save_email_draft" },
+      { name: "send_email_canvas" },
+    ]);
+    expect(cascadedInstructions("base", tools)).toContain(
+      "including a direct send request: open_email_canvas for review",
+    );
+    expect(rules).toContain("a task to send one, use open_email_canvas");
+    expect(rules).toContain("edit_email_canvas for changes");
+    expect(rules).toContain("Attach requested files with attach_email_file");
+    expect(rules).toContain("call send_email_canvas on the finished canvas");
+    expect(rules).toContain("Replies to existing mail go to start_task");
+    expect(rules).not.toContain("or email is start_task");
+    const withoutDelivery = realtimeInstructions("base", tools);
+    expect(withoutDelivery).toContain("existing canvas with its document_id");
+    expect(withoutDelivery).not.toContain("send_email_canvas");
+    expect(realtimeInstructions("base", [])).not.toContain("open_email_canvas");
+  });
+
   it("answers live facts with web_search only when it is offered", () => {
     expect(realtimeInstructions("base", [{ name: "web_search" }])).toContain(
       "web_search on the spot",

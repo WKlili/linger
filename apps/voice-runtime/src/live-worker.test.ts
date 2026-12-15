@@ -3899,7 +3899,22 @@ describe("LiveVoiceWorker background work", () => {
             name: "create_agent",
             arguments: '{"name":"Rogue","prompt":"Do stuff"}',
           },
+          {
+            callId: "blocked-3",
+            name: "send_email_canvas",
+            arguments: '{"document_id":"doc_1","confirmed":true}',
+          },
+          {
+            callId: "blocked-4",
+            name: "save_email_draft",
+            arguments: '{"document_id":"doc_1"}',
+          },
           { callId: "allowed-1", name: "send_card", arguments: "{}" },
+          {
+            callId: "allowed-2",
+            name: "open_email_canvas",
+            arguments: '{"subject":"Plan","body":"Hello"}',
+          },
         ],
       },
       { type: "response_finished", canceled: false },
@@ -3915,14 +3930,23 @@ describe("LiveVoiceWorker background work", () => {
             callId: "blocked-2",
             output: expect.stringContaining('"error":"human_turn_required"'),
           },
+          {
+            callId: "blocked-3",
+            output: expect.stringContaining('"error":"human_turn_required"'),
+          },
+          {
+            callId: "blocked-4",
+            output: expect.stringContaining('"error":"human_turn_required"'),
+          },
           { callId: "allowed-1", output: '{"status":"delivered"}' },
+          { callId: "allowed-2", output: '{"status":"delivered"}' },
         ],
         { reply: true },
       ),
     );
-    expect(test.client.executeLiveToolCall).toHaveBeenCalledTimes(1);
+    expect(test.client.executeLiveToolCall).toHaveBeenCalledTimes(2);
     expect(test.client.executeLiveToolCall).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "send_card" }),
+      expect.objectContaining({ name: "open_email_canvas" }),
       expect.anything(),
     );
     await test.shutdown();

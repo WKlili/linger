@@ -11,6 +11,33 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/permissionreview"
 )
 
+func TestNewEmailRequiresCoordinatorCanvas(t *testing.T) {
+	for _, tt := range []struct {
+		slug string
+		args map[string]any
+		want bool
+	}{
+		{"GMAIL_SEND_EMAIL", nil, true},
+		{"GMAIL_CREATE_EMAIL_DRAFT", map[string]any{"thread_id": " "}, true},
+		{"OUTLOOK_SEND_EMAIL", nil, true},
+		{"OUTLOOK_CREATE_DRAFT", nil, true},
+		{"FEISHU_MAIL_CREATE_DRAFT", nil, true},
+		{"FEISHU_MAIL_CREATE_DRAFT", map[string]any{"reply_to_message_id": "m1"}, false},
+		{"GMAIL_CREATE_EMAIL_DRAFT", map[string]any{"thread_id": "t1"}, false},
+		{"GMAIL_REPLY_TO_THREAD", nil, false},
+		{"OUTLOOK_CREATE_DRAFT_REPLY", nil, false},
+		{"OUTLOOK_CREATE_REPLY_ALL_DRAFT", nil, false},
+		{"GMAIL_SEND_DRAFT", nil, false},
+		{"OUTLOOK_SEND_DRAFT", nil, false},
+		{"FEISHU_MAIL_SEND_DRAFT", nil, false},
+		{"SLACK_SEND_MESSAGE", nil, false},
+	} {
+		if got := createsNewEmail(ExecuteInput{ToolSlug: tt.slug, Arguments: tt.args}); got != tt.want {
+			t.Errorf("createsNewEmail(%s, %v) = %v, want %v", tt.slug, tt.args, got, tt.want)
+		}
+	}
+}
+
 // recordingProvider serves one tool and records every execution.
 type recordingProvider struct {
 	fakeToolProvider

@@ -32,15 +32,24 @@ export function connectableAppsOnly(keys: readonly string[]): string {
  * Human sees it beside the chat and sends it from its card. Without this, a
  * long conversation that already used send or draft keeps using them.
  */
-export function mailCanvasRule(keys: readonly string[]): string {
+export function mailCanvasRule(
+  keys: readonly string[],
+  audience: "meta" | "minimal_meta" | "alter_ego" = "meta",
+): string {
   const apps = [
     ["gmail", "gmail"],
     ["outlook", "outlook"],
     ["feishu_mail", "feishu-mail"],
   ].filter(([key]) => keys.includes(key!));
   if (apps.length === 0) return "";
+  if (audience === "alter_ego") {
+    return "For new mail, report app, To/Cc, subject, full body and file paths for the coordinator's editable canvas. Never draft or send new mail directly.";
+  }
+  if (audience === "minimal_meta") {
+    return " New email: use the canvas Skill with any Task results. The Human sends. Use reply for existing mail.";
+  }
   const commands = apps.map(([, command]) => `teamhub ${command}`).join(" or ");
-  return ` A new email the Human asks you to write, prepare, draft or send from ${apps.map(([, command]) => command).join(" or ")} goes on a canvas: read the canvas Skill, open the canvas, and let the Human send it from its card. Do not create it with the send or draft command of ${commands}; answer an email someone sent with reply.`;
+  return ` A new email the Human asks you to write, prepare, draft or send from ${apps.map(([, command]) => command).join(" or ")} goes on a canvas: read the canvas Skill, open the canvas, and let the Human send it from its card. If a Task is needed, delegate only the inputs and use its report to complete that canvas. Do not create it with the send or draft command of ${commands}; answer an email someone sent with reply.`;
 }
 
 /** Names the apps the Agent could use when the Run started, by app key. */

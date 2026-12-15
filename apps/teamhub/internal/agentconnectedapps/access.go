@@ -38,6 +38,24 @@ const linearGraphQLTool = "LINEAR_RUN_QUERY_OR_MUTATION"
 // DELETE requests, so its arguments determine whether confirmation is strict.
 const googleCalendarBatchTool = "GOOGLECALENDAR_BATCH_EVENTS"
 
+// A delegated Task cannot open a Room canvas. It must hand new mail back
+// before a provider draft or a read-only send confirmation can be created.
+// Replies and delivery of existing drafts keep their own confirmation flow.
+func createsNewEmail(input ExecuteInput) bool {
+	switch input.ToolSlug {
+	case "GMAIL_SEND_EMAIL", "GMAIL_CREATE_EMAIL_DRAFT":
+		thread, _ := input.Arguments["thread_id"].(string)
+		return strings.TrimSpace(thread) == ""
+	case "OUTLOOK_SEND_EMAIL", "OUTLOOK_CREATE_DRAFT":
+		return true
+	case "FEISHU_MAIL_CREATE_DRAFT":
+		reply, _ := input.Arguments["reply_to_message_id"].(string)
+		return strings.TrimSpace(reply) == ""
+	default:
+		return false
+	}
+}
+
 // classifyTool assigns a provider tool call to its risk tier using explicit
 // allowlists, Composio annotations/tags, and fail-closed destructive verb
 // checks. Unlisted tools without an explicit readOnlyHint fail closed to

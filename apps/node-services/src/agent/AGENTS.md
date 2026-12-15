@@ -555,4 +555,6 @@ take precedence.
 - Runtime secrets stay in process environment and must not be logged.
 
 - The connected-apps prompt routes new Gmail, Outlook and Feishu Mail emails
-  to the canvas Skill and the Human's Send card; replies keep the reply command.
+  to the canvas Skill and the Human's Send card. A delegated Task reports
+  the content and attachment paths to its coordinator, who opens the canvas.
+  Replies and delivery of existing drafts keep their usual commands.

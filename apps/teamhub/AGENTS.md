@@ -82,7 +82,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   before the first write, so partial uploads cannot use an old confirmation.
   Graph's empty 202 acknowledges sending without supplying a sent message ID;
   an uncertain send is never replayed automatically. All three share draft
-  bindings and delivery receipts.
+  bindings and delivery receipts. A delegated Task returns new mail to its
+  coordinator to open on an editable canvas. Raw new-message sends and draft
+  creation from Task participants return an `email_canvas_required` issue
+  before a provider write or read-only confirmation. Replies, existing drafts
+  and canvas-bound delivery keep their confirmation flow.
 - `internal/urlpreview`: `GET /v0/url-preview/framing` reads a page's
   framing rules (`X-Frame-Options`, CSP `frame-ancestors`) for the Web link
   preview panel, which cannot read a cross-origin frame's headers. It sends

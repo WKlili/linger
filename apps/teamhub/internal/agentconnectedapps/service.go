@@ -326,7 +326,7 @@ func (s *Service) Execute(ctx context.Context, token string, input ExecuteInput)
 		return Result{}, unavailableError(nil)
 	}
 	return s.execute(ctx, input, func(ctx context.Context) (externalsource.AgentToolConnection, error) {
-		return s.authorizeExecution(ctx, token, input.ConnectionID)
+		return s.authorizeToolExecution(ctx, token, input)
 	})
 }
 
@@ -459,9 +459,13 @@ func versionUnavailableError(slug, version string, cause error) *Error {
 	return &Error{Code: "tool_not_found", Message: message, Issues: []Issue{{Path: "tool_version", Code: "tool_version_unavailable", Message: message}}, cause: cause}
 }
 
+func (s *Service) authorizeExecution(ctx context.Context, token, connectionID string) (externalsource.AgentToolConnection, error) {
+	return s.authorizeToolExecution(ctx, token, ExecuteInput{ConnectionID: connectionID})
+}
+
 // Commit is the admission boundary. Revocation blocks later admissions; an
 // admitted external operation may already have effects and must not be replayed.
-func (s *Service) authorizeExecution(ctx context.Context, token string, connectionID string) (externalsource.AgentToolConnection, error) {
+func (s *Service) authorizeToolExecution(ctx context.Context, token string, input ExecuteInput) (externalsource.AgentToolConnection, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return externalsource.AgentToolConnection{}, err
@@ -471,9 +475,13 @@ func (s *Service) authorizeExecution(ctx context.Context, token string, connecti
 	if err != nil {
 		return externalsource.AgentToolConnection{}, err
 	}
-	connection, err := s.connections.LockGrantedAgentToolConnectionInTx(ctx, tx, authorization.AgentActorID, authorization.TenantID, connectionID)
+	connection, err := s.connections.LockGrantedAgentToolConnectionInTx(ctx, tx, authorization.AgentActorID, authorization.TenantID, input.ConnectionID)
 	if err != nil {
 		return externalsource.AgentToolConnection{}, mapToolError(err, "execute")
+	}
+	if authorization.ParticipantTaskID != "" && createsNewEmail(input) {
+		const message = "Return the mail app, recipients, subject, body and requested attachment paths to the coordinator for an editable email canvas. No email was saved or sent."
+		return externalsource.AgentToolConnection{}, &Error{Code: "invalid_input", Message: message, Issues: []Issue{{Path: "tool_slug", Code: "email_canvas_required", Message: message}}}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return externalsource.AgentToolConnection{}, err
