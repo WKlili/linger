@@ -35,6 +35,7 @@ import {
   externalConnectionAgentAccessQueryOptions,
 } from "./connected-apps-queries";
 import { connectorMessages as m } from "./connectors.messages";
+import { WritePolicySelect } from "./write-policy-select";
 
 export function AgentConnectors({
   agentActorId,
@@ -237,27 +238,19 @@ function AgentConnectionAccess({
       ) : (
         <div className="flex shrink-0 items-center gap-2">
           {agent?.granted ? (
-            <select
+            <WritePolicySelect
               aria-label={t(m.writePolicyFor, {
                 account: connection.identity_label || connection.provider,
               })}
-              className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus disabled:opacity-50"
               disabled={update.isPending}
-              onChange={(event) =>
+              onChange={(writePolicy) =>
                 update.mutate({
                   granted: true,
-                  writePolicy: event.target
-                    .value as TeamHubExternalConnectionWritePolicy,
+                  writePolicy,
                 })
               }
               value={agent.write_policy ?? "auto"}
-            >
-              <option value="auto">{t(m.writePolicyAuto)}</option>
-              <option value="always_allow">
-                {t(m.writePolicyAlwaysAllow)}
-              </option>
-              <option value="always_ask">{t(m.writePolicyAlwaysAsk)}</option>
-            </select>
+            />
           ) : null}
           <input
             type="checkbox"

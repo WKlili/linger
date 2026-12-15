@@ -42,6 +42,7 @@ import {
   isFeishuConnectError,
   useFeishuMailSetup,
 } from "./feishu-connect-guide";
+import { WritePolicySelect } from "./write-policy-select";
 
 export function AppManageDialog({
   app,
@@ -400,32 +401,23 @@ function ConnectionWritePolicies({
                 className="flex items-center justify-between gap-2"
                 key={agent.agent_actor_id}
               >
-                <span className="truncate text-xs font-medium text-foreground">
+                <span className="min-w-0 truncate text-xs font-medium text-foreground">
                   {agent.agent_display_name}
                 </span>
-                <select
+                <WritePolicySelect
                   aria-label={t(m.writePolicyForAgent, {
                     agent: agent.agent_display_name,
                   })}
-                  className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus disabled:opacity-50"
+                  className="shrink-0"
                   disabled={update.isPending}
-                  onChange={(event) =>
+                  onChange={(writePolicy) =>
                     update.mutate({
                       agentActorId: agent.agent_actor_id,
-                      writePolicy: event.target
-                        .value as TeamHubExternalConnectionWritePolicy,
+                      writePolicy,
                     })
                   }
                   value={agent.write_policy ?? "auto"}
-                >
-                  <option value="auto">{t(m.writePolicyAuto)}</option>
-                  <option value="always_allow">
-                    {t(m.writePolicyAlwaysAllow)}
-                  </option>
-                  <option value="always_ask">
-                    {t(m.writePolicyAlwaysAsk)}
-                  </option>
-                </select>
+                />
               </div>
             ))
           )}

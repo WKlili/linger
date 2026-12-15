@@ -137,10 +137,17 @@ describe("Agent sidebar connectors", () => {
     const policy = await within(gmail).findByRole("combobox", {
       name: "Write policy for jenny@linger.test",
     });
+    expect(policy.tagName).toBe("BUTTON");
     expect(policy).toHaveValue("auto");
+    expect(policy).toHaveTextContent("Auto");
     readAccess.mockResolvedValue({ agents: [updated] });
-    fireEvent.change(policy, { target: { value: "always_allow" } });
+    fireEvent.click(policy);
+    const alwaysAllow = await screen.findByRole("option", {
+      name: "Always allow writes",
+    });
+    fireEvent.click(alwaysAllow);
     await waitFor(() => expect(policy).toHaveValue("always_allow"));
+    expect(policy).toHaveTextContent("Always allow writes");
     expect(update).toHaveBeenCalledWith(
       "external-connection-gmail",
       "actor-anotherme-jenny",

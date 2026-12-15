@@ -1311,6 +1311,55 @@ describe("Connected apps", () => {
       expect.any(String),
     );
   });
+
+  it("updates per-agent write policy from the manage dialog using the custom Select portal inside the modal", async () => {
+    const runtime = await testRuntime();
+    const initial = await runtime.client.listExternalConnectionAgentAccess(
+      "external-connection-gmail",
+    );
+    const updated = {
+      ...initial.agents[0]!,
+      revision: 2,
+      write_policy: "always_ask" as const,
+    };
+    const readAccess = vi
+      .spyOn(runtime.client, "listExternalConnectionAgentAccess")
+      .mockResolvedValue(initial);
+    const update = vi
+      .spyOn(runtime.client, "setExternalConnectionAgentAccess")
+      .mockResolvedValue(updated);
+
+    renderPage(runtime, "/apps?app=gmail");
+
+    const dialog = await screen.findByRole("dialog", { name: "Gmail" });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Write permissions" }),
+    );
+    const policy = await within(dialog).findByRole("combobox", {
+      name: "Write policy for Jenny's AnotherMe",
+    });
+    expect(policy.tagName).toBe("BUTTON");
+    expect(policy).toHaveValue("auto");
+    expect(policy).toHaveTextContent("Auto");
+
+    readAccess.mockResolvedValue({ agents: [updated] });
+    fireEvent.click(policy);
+    const alwaysAsk = await within(dialog).findByRole("option", {
+      name: "Always ask",
+    });
+    expect(dialog.querySelector("[data-select-portal]")).not.toBeNull();
+    fireEvent.click(alwaysAsk);
+
+    await waitFor(() => expect(policy).toHaveValue("always_ask"));
+    expect(policy).toHaveTextContent("Always ask");
+    expect(update).toHaveBeenCalledWith(
+      "external-connection-gmail",
+      "actor-anotherme-jenny",
+      true,
+      "always_ask",
+      { requireActive: true },
+    );
+  });
 });
 
 /** The curated catalog TeamHub lists without a Composio key. */
