@@ -140,6 +140,11 @@ describe("Agent sidebar connectors", () => {
     expect(policy.tagName).toBe("BUTTON");
     expect(policy).toHaveValue("auto");
     expect(policy).toHaveTextContent("Auto");
+    // Re-selecting the active policy should not fire a redundant mutation.
+    fireEvent.click(policy);
+    fireEvent.click(await screen.findByRole("option", { name: "Auto" }));
+    expect(update).not.toHaveBeenCalled();
+
     readAccess.mockResolvedValue({ agents: [updated] });
     fireEvent.click(policy);
     const alwaysAllow = await screen.findByRole("option", {

@@ -43,7 +43,7 @@ export function WritePolicySelect({
       className={className}
       disabled={disabled}
       onValueChange={(next) => {
-        if (isWritePolicy(next)) onChange(next);
+        if (next !== value && isWritePolicy(next)) onChange(next);
       }}
       value={value}
       variant="pill"
