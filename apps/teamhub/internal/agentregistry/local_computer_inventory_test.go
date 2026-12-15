@@ -103,8 +103,10 @@ func TestStoredRuntimeModelsResolvesFallbackDefaultReasoningEffort(t *testing.T)
 		{"type":"pi","status":"ready","protocol":"rpc","checked_at":"2026-11-19T00:00:00Z","models":[
 			{"id":"spark","label":"Spark-X2.6-4B","allowed_reasoning_effort":["none","low","high"]},
 			{"id":"qwen4","label":"Qwen4-35B-A3B","allowed_reasoning_effort":["low","high","xhigh"]},
+			{"id":"qwen4-high-default","label":"Qwen4-35B-A3B-HighDefault","allowed_reasoning_effort":["low","high","xhigh"],"default_reasoning_effort":"high"},
 			{"id":"qwen4-legacy","label":"Qwen4-35B-A3B-Legacy","allowed_reasoning_effort":["none","low","high","xhigh"]},
 			{"id":"qwen","label":"Qwen3.6-35B-A3B","allowed_reasoning_effort":["none","low","medium","high"]},
+			{"id":"qwen-stale-low-default","label":"Qwen3.6-StaleLow","allowed_reasoning_effort":["low","medium","high"],"default_reasoning_effort":"low"},
 			{"id":"high-only","label":"HighOnly","allowed_reasoning_effort":["none","high"]},
 			{"id":"xhigh-only","label":"XHighOnly","allowed_reasoning_effort":["none","xhigh"]},
 			{"id":"none-only","label":"NoneOnly","allowed_reasoning_effort":["none"]},
@@ -123,16 +125,18 @@ func TestStoredRuntimeModelsResolvesFallbackDefaultReasoningEffort(t *testing.T)
 		t.Fatalf("gpt-5.4-mini projected = %+v", mini)
 	}
 	want := map[string]string{
-		"spark":           "low",
-		"qwen4":           "low",
-		"qwen4-legacy":    "low",
-		"qwen":            "medium",
-		"high-only":       "high",
-		"xhigh-only":      "xhigh",
-		"none-only":       "none",
-		"explicit-none":   "none",
-		"invalid-default": "low",
-		"no-effort":       "",
+		"spark":                  "low",
+		"qwen4":                  "low",
+		"qwen4-high-default":     "high",
+		"qwen4-legacy":           "low",
+		"qwen":                   "medium",
+		"qwen-stale-low-default": "low",
+		"high-only":              "high",
+		"xhigh-only":             "xhigh",
+		"none-only":              "none",
+		"explicit-none":          "none",
+		"invalid-default":        "low",
+		"no-effort":              "",
 	}
 	for _, model := range item.Runtimes[1].Models {
 		got := ""
@@ -146,19 +150,20 @@ func TestStoredRuntimeModelsResolvesFallbackDefaultReasoningEffort(t *testing.T)
 
 	medium := "medium"
 	high := "high"
+	xhigh := "xhigh"
 	ultra := "ultra"
 	minimal := "minimal"
 	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "spark", nil); resolved == nil || *resolved != "low" {
 		t.Fatalf("omitted effort on spark=%v, want low", resolved)
 	}
-	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "spark", &medium); resolved == nil || *resolved != "low" {
-		t.Fatalf("unsupported medium on spark=%v, want low", resolved)
+	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "spark", &medium); resolved == nil || *resolved != "high" {
+		t.Fatalf("unsupported medium on spark=%v, want high", resolved)
 	}
 	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "spark", &high); resolved == nil || *resolved != "high" {
 		t.Fatalf("supported high on spark=%v, want high", resolved)
 	}
-	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "spark", &ultra); resolved == nil || *resolved != "low" {
-		t.Fatalf("unsupported ultra on pi spark=%v, want low", resolved)
+	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "spark", &ultra); resolved == nil || *resolved != "high" {
+		t.Fatalf("unsupported ultra on pi spark=%v, want high", resolved)
 	}
 	noneEffort := "none"
 	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "qwen4", nil); resolved == nil || *resolved != "low" {
@@ -167,8 +172,14 @@ func TestStoredRuntimeModelsResolvesFallbackDefaultReasoningEffort(t *testing.T)
 	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "qwen4", &noneEffort); resolved == nil || *resolved != "low" {
 		t.Fatalf("unsupported none on qwen4=%v, want low", resolved)
 	}
-	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "qwen4", &medium); resolved == nil || *resolved != "low" {
-		t.Fatalf("unsupported medium on qwen4=%v, want low", resolved)
+	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "qwen4", &medium); resolved == nil || *resolved != "high" {
+		t.Fatalf("unsupported medium on qwen4=%v, want high", resolved)
+	}
+	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "qwen4-high-default", nil); resolved == nil || *resolved != "high" {
+		t.Fatalf("omitted effort on qwen4-high-default=%v, want high", resolved)
+	}
+	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "qwen4-high-default", &noneEffort); resolved == nil || *resolved != "low" {
+		t.Fatalf("unsupported none on qwen4-high-default=%v, want low", resolved)
 	}
 	for _, kept := range []string{"low", "high", "xhigh"} {
 		effort := kept
@@ -182,6 +193,12 @@ func TestStoredRuntimeModelsResolvesFallbackDefaultReasoningEffort(t *testing.T)
 	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "qwen", nil); resolved == nil || *resolved != "medium" {
 		t.Fatalf("omitted effort on qwen=%v, want medium", resolved)
 	}
+	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "qwen", &xhigh); resolved == nil || *resolved != "high" {
+		t.Fatalf("unsupported xhigh on qwen=%v, want high", resolved)
+	}
+	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "qwen-stale-low-default", &xhigh); resolved == nil || *resolved != "high" {
+		t.Fatalf("unsupported xhigh on qwen-stale-low-default=%v, want high", resolved)
+	}
 	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "pi", "no-effort", &high); resolved != nil {
 		t.Fatalf("stale effort on no-effort model=%v, want nil", *resolved)
 	}
@@ -191,8 +208,8 @@ func TestStoredRuntimeModelsResolvesFallbackDefaultReasoningEffort(t *testing.T)
 	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "codex", "gpt-6-astra", &medium); resolved == nil || *resolved != "low" {
 		t.Fatalf("unsupported medium on codex=%v, want low", resolved)
 	}
-	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "codex", "gpt-6-astra", &ultra); resolved == nil || *resolved != "low" {
-		t.Fatalf("unsupported ultra on codex=%v, want clamped to low", resolved)
+	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "codex", "gpt-6-astra", &ultra); resolved == nil || *resolved != "xhigh" {
+		t.Fatalf("unsupported ultra on codex=%v, want clamped to xhigh", resolved)
 	}
 	if resolved := resolveRegistrationReasoningEffort(row.RuntimeDiagnostics, "codex", "gpt-5.4-mini", &minimal); resolved == nil || *resolved != "minimal" {
 		t.Fatalf("supported minimal on codex=%v, want minimal", resolved)

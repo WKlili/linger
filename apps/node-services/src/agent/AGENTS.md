@@ -150,8 +150,8 @@ take precedence.
   Execution Context. The Context instructions put the Skill reminder after
   the static prefix marker. The initial brief carries the same reminder in
   its rendered input. Tasks combine the Skill effort with the Agent's effort
-  by taking the higher level, then step down to the nearest advertised level
-  when needed. These settings travel on the operation while Runner readiness
+  by taking the higher level, then clamp to the nearest advertised level
+  (breaking equal-distance ties upward) when needed. These settings travel on the operation while Runner readiness
   uses the Agent's base configuration. This adds no network round trip or
   file walk before `provider_ready`.
 - Agent Memory files and the recall summary come from one published document

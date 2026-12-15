@@ -15,6 +15,8 @@ import {
   LocalRuntimeAdmissionUnavailableError,
   LocalRuntimeAuthenticationRequiredError,
   MINIMUM_CURRENT_COMPUTER_VERSION,
+  reasoningEffortRank,
+  resolveSupportedReasoningEffort,
   runtimeModelCatalogForComputer,
 } from "../../../src/agent/runner-gateway/local-computer-management.js";
 import {
@@ -1053,6 +1055,12 @@ describe("RunnerGateway", () => {
                 allowed_reasoning_effort: ["low", "high", "xhigh"] as const,
               },
               {
+                id: "local/qwen4-high-default",
+                label: "Qwen4-35B-A3B-HighDefault",
+                allowed_reasoning_effort: ["low", "high", "xhigh"] as const,
+                default_reasoning_effort: "high" as const,
+              },
+              {
                 id: "local/qwen3.6-35b-a3b",
                 label: "Qwen3.6-35B-A3B",
                 allowed_reasoning_effort: [
@@ -1124,6 +1132,11 @@ describe("RunnerGateway", () => {
         defaultReasoningEffort: "low",
       }),
       expect.objectContaining({
+        id: "local/qwen4-high-default",
+        allowedReasoningEffort: ["low", "high", "xhigh"],
+        defaultReasoningEffort: "high",
+      }),
+      expect.objectContaining({
         id: "local/qwen3.6-35b-a3b",
         allowedReasoningEffort: ["none", "low", "medium", "high"],
         defaultReasoningEffort: "medium",
@@ -1179,7 +1192,7 @@ describe("RunnerGateway", () => {
         runtime: {
           type: "pi",
           model: "local/spark-x2.6-4b",
-          reasoning_effort: "low",
+          reasoning_effort: "high",
         },
       }),
     );
@@ -1217,7 +1230,7 @@ describe("RunnerGateway", () => {
         runtime: {
           type: "pi",
           model: "local/qwen4-35b-a3b",
-          reasoning_effort: "low",
+          reasoning_effort: "high",
         },
       }),
     );
@@ -1243,6 +1256,28 @@ describe("RunnerGateway", () => {
     await acknowledgeEnsuredAgent(connection, peer);
     await expect(qwen4OmittedReadiness).resolves.toBe(1);
 
+    // Unsupported xhigh on a [none, low, medium, high] model clamps to nearest
+    // "high" instead of dropping to "medium" or "low".
+    const qwenXHighReadiness = gateway.ensureReadyLocalAgentRunner({
+      placement,
+      modelId: "local/qwen3.6-35b-a3b",
+      reasoningEffort: "xhigh",
+      agentId: "agent-qwen36-xhigh",
+    });
+    await vi.waitFor(() =>
+      expect(peer.sent.at(-1)).toMatchObject({
+        type: "agent_runner.ensure",
+        agent_id: "agent-qwen36-xhigh",
+        runtime: {
+          type: "pi",
+          model: "local/qwen3.6-35b-a3b",
+          reasoning_effort: "high",
+        },
+      }),
+    );
+    await acknowledgeEnsuredAgent(connection, peer);
+    await expect(qwenXHighReadiness).resolves.toBe(1);
+
     // Persisted Agents with reasoningEffort="none" fall back cleanly to "low"
     // when the local model no longer advertises "none".
     const qwen4NoneReadiness = gateway.ensureReadyLocalAgentRunner({
@@ -1264,6 +1299,28 @@ describe("RunnerGateway", () => {
     );
     await acknowledgeEnsuredAgent(connection, peer);
     await expect(qwen4NoneReadiness).resolves.toBe(1);
+
+    // Even when a model declares default_reasoning_effort="high", an explicit
+    // unsupported "none" clamps to nearest "low" instead of jumping to "high".
+    const qwen4HighDefaultNoneReadiness = gateway.ensureReadyLocalAgentRunner({
+      placement,
+      modelId: "local/qwen4-high-default",
+      reasoningEffort: "none",
+      agentId: "agent-qwen4-high-default-none",
+    });
+    await vi.waitFor(() =>
+      expect(peer.sent.at(-1)).toMatchObject({
+        type: "agent_runner.ensure",
+        agent_id: "agent-qwen4-high-default-none",
+        runtime: {
+          type: "pi",
+          model: "local/qwen4-high-default",
+          reasoning_effort: "low",
+        },
+      }),
+    );
+    await acknowledgeEnsuredAgent(connection, peer);
+    await expect(qwen4HighDefaultNoneReadiness).resolves.toBe(1);
 
     for (const effort of ["low", "high", "xhigh"] as const) {
       const agentId = `agent-qwen4-${effort}`;
@@ -1288,6 +1345,33 @@ describe("RunnerGateway", () => {
       await expect(preservedReadiness).resolves.toBe(1);
     }
     connection.disconnect();
+  });
+
+  it("normalizes mixed-case and whitespace effort tokens when ranking and clamping", () => {
+    expect(reasoningEffortRank(" Medium ")).toBe(reasoningEffortRank("medium"));
+    expect(reasoningEffortRank("OFF")).toBe(reasoningEffortRank("none"));
+    expect(reasoningEffortRank(" XHigh ")).toBe(reasoningEffortRank("xhigh"));
+
+    const qwen4 = {
+      id: "local/qwen4-35b-a3b",
+      label: "Qwen4-35B-A3B",
+      allowedReasoningEffort: ["low", "high", "xhigh"],
+      defaultReasoningEffort: "high",
+    };
+    expect(resolveSupportedReasoningEffort(qwen4, "Medium")).toBe("high");
+    expect(resolveSupportedReasoningEffort(qwen4, "OFF")).toBe("low");
+    expect(resolveSupportedReasoningEffort(qwen4, " HIGH ")).toBe("high");
+
+    const threeTier = {
+      id: "local/qwen3.6-35b-a3b",
+      label: "Qwen3.6-35B-A3B",
+      allowedReasoningEffort: ["low", "medium", "high"],
+      defaultReasoningEffort: "medium",
+    };
+    expect(resolveSupportedReasoningEffort(threeTier, "XHIGH")).toBe("high");
+    expect(resolveSupportedReasoningEffort(threeTier, " Medium ")).toBe(
+      "medium",
+    );
   });
 
   it("runs without the reasoning effort when the Computer's model offers none", async () => {

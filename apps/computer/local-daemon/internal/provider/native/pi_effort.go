@@ -25,9 +25,9 @@ var canonicalEffortOrder = []string{
 // Matching is case-insensitive and treats "off" and "none" as aliases.
 // An empty requested effort or an empty allowed list returns requested
 // unchanged. When requested is not allowed, the nearest allowed effort on the
-// canonical ladder is selected; equal-distance ties prefer defaultEffort when
-// tied, and otherwise prefer the lower effort so unsupported levels never
-// escalate upward.
+// canonical ladder is selected, breaking equal-distance ties upward to align
+// with Pi's clamping; defaultEffort is used only as fallback when requested is
+// non-canonical or no allowed option is canonical.
 func NormalizeReasoningEffort(requested string, allowed []string, defaultEffort string) string {
 	requested = strings.TrimSpace(requested)
 	if requested == "" || len(allowed) == 0 {
@@ -74,7 +74,6 @@ func NormalizeReasoningEffort(requested string, allowed []string, defaultEffort 
 	bestOption := ""
 	bestDist := len(canonicalEffortOrder) + 1
 	bestIdx := -1
-	bestIsDefault := false
 	for _, option := range allowed {
 		trimmed := strings.TrimSpace(option)
 		idx := slices.Index(canonicalEffortOrder, canonicalEffortName(trimmed))
@@ -85,14 +84,10 @@ func NormalizeReasoningEffort(requested string, allowed []string, defaultEffort 
 		if dist < 0 {
 			dist = -dist
 		}
-		isDefault := defaultCanonical != "" && canonicalEffortName(trimmed) == defaultCanonical
-		if dist < bestDist ||
-			(dist == bestDist && isDefault && !bestIsDefault) ||
-			(dist == bestDist && isDefault == bestIsDefault && idx < bestIdx) {
+		if dist < bestDist || (dist == bestDist && idx > bestIdx) {
 			bestOption = trimmed
 			bestDist = dist
 			bestIdx = idx
-			bestIsDefault = isDefault
 		}
 	}
 	if bestOption != "" {
@@ -102,6 +97,13 @@ func NormalizeReasoningEffort(requested string, allowed []string, defaultEffort 
 		return matchedDefault
 	}
 	return firstValid
+}
+
+// isCanonicalReasoningEffort reports whether value is a recognized level on
+// the canonical reasoning-effort ladder ("off" is treated as an alias for
+// "none").
+func isCanonicalReasoningEffort(value string) bool {
+	return slices.Contains(canonicalEffortOrder, canonicalEffortName(value))
 }
 
 func canonicalEffortName(value string) string {

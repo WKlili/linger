@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -108,7 +111,7 @@ func DiscoverPiModels(ctx context.Context, invocation Invocation) (ModelList, er
 	if json.Unmarshal(replies["linger-state"], &state) != nil || json.Unmarshal(replies["linger-models"], &available) != nil {
 		return ModelList{}, errPiNoModels
 	}
-	return piCatalogList(state, available.Models)
+	return piCatalogListWithDefaults(state, available.Models, piLoadModelThinkingLevels(piAgentDirFromEnv(invocation.Env)))
 }
 
 // ProbePiProtocolAndModels verifies the Pi RPC protocol handshake and queries
@@ -225,7 +228,7 @@ func ProbePiProtocolAndModels(ctx context.Context, invocation Invocation) (PiPro
 	if json.Unmarshal(stateRaw, &state) != nil || json.Unmarshal(modelsRaw, &available) != nil {
 		return PiProbeResult{ProtocolVerified: true}, errPiNoModels
 	}
-	list, err := piCatalogList(state, available.Models)
+	list, err := piCatalogListWithDefaults(state, available.Models, piLoadModelThinkingLevels(piAgentDirFromEnv(invocation.Env)))
 	if err != nil {
 		return PiProbeResult{ProtocolVerified: true}, err
 	}
@@ -257,7 +260,59 @@ func IsManagedPiModel(model string) bool {
 	return ok && strings.TrimSpace(id) != "" && IsManagedPiProvider(provider)
 }
 
+func piLoadModelThinkingLevels(agentDir string) map[string]string {
+	agentDir = strings.TrimSpace(agentDir)
+	if agentDir == "" {
+		return nil
+	}
+	settingsPath := filepath.Join(agentDir, "settings.json")
+	info, err := os.Lstat(settingsPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	file, err := os.Open(settingsPath)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	if stat, statErr := file.Stat(); statErr != nil || !stat.Mode().IsRegular() {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, piModelsConfigReadBudget+1))
+	if err != nil || len(raw) > piModelsConfigReadBudget {
+		return nil
+	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	var doc struct {
+		ModelThinkingLevels map[string]any `json:"modelThinkingLevels"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || len(doc.ModelThinkingLevels) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(doc.ModelThinkingLevels))
+	for key, value := range doc.ModelThinkingLevels {
+		level, ok := value.(string)
+		if !ok {
+			continue
+		}
+		trimmedKey := strings.TrimSpace(key)
+		trimmedLevel := strings.TrimSpace(level)
+		if trimmedKey == "" || !isCanonicalReasoningEffort(trimmedLevel) {
+			continue
+		}
+		out[trimmedKey] = trimmedLevel
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func piCatalogList(state piCatalogState, entries []json.RawMessage) (ModelList, error) {
+	return piCatalogListWithDefaults(state, entries, nil)
+}
+
+func piCatalogListWithDefaults(state piCatalogState, entries []json.RawMessage, modelThinkingLevels map[string]string) (ModelList, error) {
 	defaultKey := ""
 	if IsManagedPiProvider(state.Model.Provider) && strings.TrimSpace(state.Model.ID) != "" {
 		defaultKey = piQualifiedModel(state.Model.Provider, state.Model.ID)
@@ -285,8 +340,8 @@ func piCatalogList(state piCatalogState, entries []json.RawMessage) (ModelList, 
 		}
 		option.ContextWindow = piModelPositiveInt(entry.ContextWindow)
 		if entry.Reasoning {
-			defaultLevel := ""
-			if option.Default {
+			defaultLevel := strings.TrimSpace(modelThinkingLevels[key])
+			if defaultLevel == "" && option.Default {
 				defaultLevel = state.ThinkingLevel
 			}
 			option.Effort = piEffortSupport(entry.ThinkingLevelMap, defaultLevel)

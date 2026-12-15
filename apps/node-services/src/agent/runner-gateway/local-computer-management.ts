@@ -760,13 +760,17 @@ const REASONING_EFFORT_ORDER: readonly string[] = [
 
 /** Orders canonical effort tokens from lowest to highest. */
 export function reasoningEffortRank(effort: LocalReasoningEffort): number {
-  return REASONING_EFFORT_ORDER.indexOf(effort === "off" ? "none" : effort);
+  const normalized = effort.trim().toLowerCase();
+  return REASONING_EFFORT_ORDER.indexOf(
+    normalized === "off" ? "none" : normalized,
+  );
 }
 
 /**
  * Keeps exact advertised tokens, including provider-specific levels. An
- * unsupported canonical effort steps down to the closest offered level.
- * Use the model's default when there is no comparable lower level or request.
+ * unsupported canonical effort clamps to the nearest offered level on the
+ * canonical ladder, breaking equal-distance ties upward. Use the model's
+ * default when the request is omitted or non-canonical.
  */
 export function resolveSupportedReasoningEffort(
   model: LocalRuntimeModelDefinition,
@@ -778,16 +782,22 @@ export function resolveSupportedReasoningEffort(
   if (reasoningEffort !== undefined) {
     if (allowed.includes(reasoningEffort)) return reasoningEffort;
     const requestedRank = reasoningEffortRank(reasoningEffort);
-    let best: LocalReasoningEffort | undefined;
-    let bestRank = -1;
-    for (const effort of allowed) {
-      const rank = reasoningEffortRank(effort);
-      if (rank <= requestedRank && rank > bestRank) {
-        best = effort;
-        bestRank = rank;
+    if (requestedRank >= 0) {
+      let best: LocalReasoningEffort | undefined;
+      let bestDist = Number.POSITIVE_INFINITY;
+      let bestRank = -1;
+      for (const effort of allowed) {
+        const rank = reasoningEffortRank(effort);
+        if (rank < 0) continue;
+        const dist = Math.abs(rank - requestedRank);
+        if (dist < bestDist || (dist === bestDist && rank > bestRank)) {
+          best = effort;
+          bestDist = dist;
+          bestRank = rank;
+        }
       }
+      if (best !== undefined) return best;
     }
-    if (best !== undefined) return best;
   }
   return resolveDefaultReasoningEffort(allowed, model.defaultReasoningEffort);
 }

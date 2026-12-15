@@ -3,11 +3,13 @@ package agentregistry
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/skill"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -314,10 +316,51 @@ func storedRuntimeModel(raw []byte, runtimeType, modelID string) (httpapi.AgentM
 	return httpapi.AgentModel{}, false
 }
 
+func canonicalReasoningEffortRank(effort string) int {
+	normalized := strings.ToLower(strings.TrimSpace(effort))
+	if normalized == "off" {
+		normalized = "none"
+	}
+	return skill.ThinkingEffortRank(normalized)
+}
+
+func clampReasoningEffortToAllowed(
+	requested httpapi.AgentReasoningEffort,
+	allowed []httpapi.AgentReasoningEffort,
+) (httpapi.AgentReasoningEffort, bool) {
+	reqRank := canonicalReasoningEffortRank(requested)
+	if reqRank < 0 {
+		return "", false
+	}
+	var best httpapi.AgentReasoningEffort
+	bestDist := math.MaxInt
+	bestRank := -1
+	for _, effort := range allowed {
+		rank := canonicalReasoningEffortRank(effort)
+		if rank < 0 {
+			continue
+		}
+		dist := reqRank - rank
+		if dist < 0 {
+			dist = -dist
+		}
+		if dist < bestDist || (dist == bestDist && rank > bestRank) {
+			best = effort
+			bestDist = dist
+			bestRank = rank
+		}
+	}
+	if best == "" {
+		return "", false
+	}
+	return best, true
+}
+
 // resolveRegistrationReasoningEffort aligns a requested effort with the target
 // Computer's projected model catalog: models without effort levels clear it,
-// supported values are preserved, and missing or unsupported values clamp to
-// the model's default effort.
+// supported values are preserved, unsupported canonical values clamp to the
+// nearest allowed level (breaking equal-distance ties upward), and omitted or
+// non-canonical values fall back to the model's default effort.
 func resolveRegistrationReasoningEffort(
 	diagnostics []byte,
 	runtimeType, modelID string,
@@ -331,8 +374,13 @@ func resolveRegistrationReasoningEffort(
 		return nil
 	}
 	allowed := *model.AllowedReasoningEffort
-	if requested != nil && slices.Contains(allowed, *requested) {
-		return requested
+	if requested != nil {
+		if slices.Contains(allowed, *requested) {
+			return requested
+		}
+		if clamped, ok := clampReasoningEffortToAllowed(*requested, allowed); ok {
+			return &clamped
+		}
 	}
 	if model.DefaultReasoningEffort != nil {
 		resolved := *model.DefaultReasoningEffort

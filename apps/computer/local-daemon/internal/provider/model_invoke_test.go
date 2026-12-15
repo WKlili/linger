@@ -850,7 +850,7 @@ func TestModelInvokerNormalizesCodexEfforts(t *testing.T) {
 			want:      "high",
 		},
 		{
-			name: "clamps medium to declared low default on tie",
+			name: "clamps medium upward to high on tie even with low default",
 			model: RuntimeModel{
 				ID:                     "custom-model",
 				AllowedReasoningEffort: []string{"low", "high"},
@@ -858,7 +858,7 @@ func TestModelInvokerNormalizesCodexEfforts(t *testing.T) {
 				IsDefault:              true,
 			},
 			requested: "medium",
-			want:      "low",
+			want:      "high",
 		},
 		{
 			name: "filters malformed effort tokens from allowed list",
