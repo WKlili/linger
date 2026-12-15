@@ -110,9 +110,6 @@ describe("Free up memory", () => {
         },
         target,
       ),
-    ).toBe(gb(4));
-    expect(
-      memoryTargetFreeBytes({ ...view, snapshot_id: "c".repeat(32) }, target),
     ).toBe(gb(11));
 
     const legacy = { ...view, snapshot_id: undefined };

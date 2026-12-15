@@ -347,6 +347,7 @@ describe("Free up memory", () => {
   });
 
   const admitted = withModel(view, model.id, {
+    fits_now: true,
     minimum_memory_bytes: gb(10),
     availability: { downloadable: true },
   });
@@ -609,6 +610,85 @@ describe("Free up memory", () => {
     },
   );
 
+  it.each([true, false])(
+    "clears an expired force warning when capacity recovers (another graceful close: %s)",
+    async (closeAgain) => {
+      const fixture = setup([
+        {
+          ...view,
+          snapshot_expires_at: new Date(Date.now() + 60_000).toISOString(),
+        },
+      ]);
+      fixture.runtime.server.on("POST", path, ({ body }) => {
+        const { snapshot_id: snapshotId } = body as { snapshot_id: string };
+        const first = snapshotId === snapshot;
+        if (first) {
+          fixture.views["computer-lab"] = {
+            ...view,
+            snapshot_id: refreshed,
+            snapshot_expires_at: new Date(Date.now() + 120_000).toISOString(),
+          };
+        }
+        return Response.json({
+          computer_id: "computer-lab",
+          snapshot_id: snapshotId,
+          mode: "graceful",
+          all_closed: !first,
+          results: [
+            {
+              app_id: first ? editor.app_id : browser.app_id,
+              status: first ? "still_running" : "closed",
+            },
+          ],
+        });
+      });
+      await renderPage(fixture);
+      await findModels();
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(
+          within(card(model.name)).getByRole("button", {
+            name: "Free up memory",
+          }),
+        );
+        const dialog = within(screen.getByRole("dialog"));
+        fireEvent.click(dialog.getByRole("checkbox", { name: "Editor" }));
+        fireEvent.click(
+          dialog.getByRole("button", { name: "Ask 1 app to close" }),
+        );
+        await reactAct(() => vi.advanceTimersByTimeAsync(100));
+        fireEvent.click(dialog.getByRole("button", { name: "Force close…" }));
+        expect(screen.getByText(/Force closing quits Editor/)).toBeVisible();
+        await reactAct(() => vi.advanceTimersByTimeAsync(60_001));
+        expect(screen.getByText(/Review the app list/)).toBeVisible();
+      } finally {
+        vi.useRealTimers();
+      }
+      const dialog = within(screen.getByRole("dialog"));
+      if (closeAgain) {
+        fireEvent.click(dialog.getByRole("checkbox", { name: "Browser" }));
+        fireEvent.click(
+          dialog.getByRole("button", { name: "Ask 1 app to close" }),
+        );
+        await dialog.findByText("Closed");
+        expect(dialog.queryByText(/Review the app list/)).toBeNull();
+        expect(
+          dialog.getByText("Checking updated model capacity…"),
+        ).toBeVisible();
+      }
+      publishSnapshot(fixture, {
+        ...admitted,
+        snapshot_id: "c".repeat(32),
+        pools: [{ ...pool, used_bytes: gb(5) }],
+      });
+      expect(
+        await dialog.findByRole("button", { name: "Start Test model" }),
+      ).toBeEnabled();
+      expect(dialog.queryByText(/Review the app list/)).toBeNull();
+      expect(dialog.queryByText("Checking updated model capacity…")).toBeNull();
+    },
+  );
+
   it("keeps the 4 GB refusal over a cached 11 GB until a new planner snapshot arrives", async () => {
     const refused = withModel(
       {
@@ -731,11 +811,14 @@ describe("Free up memory", () => {
     expect(dialog.queryByText("Checking updated model capacity…")).toBeNull();
   });
 
-  it("recognizes a new planner snapshot in the same second as close", async () => {
-    const fixture = setup([view]);
+  it("recognizes a new planner snapshot rounded down to the same second as a progress tick", async () => {
+    const fixture = setup([
+      { ...view, observed_at: "2026-11-13T10:00:01.123Z" },
+    ]);
     fixture.runtime.server.on("POST", path, () => {
       fixture.views["computer-lab"] = {
         ...admitted,
+        observed_at: "2026-11-13T10:00:01Z",
         snapshot_id: refreshed,
         pools: [{ ...pool, used_bytes: gb(5) }],
       };
@@ -766,6 +849,10 @@ describe("Free up memory", () => {
   it.each([
     {
       block: "CUDA admission",
+      updated: withModel(admitted, model.id, { fit: "gpu", fits_now: false }),
+    },
+    {
+      block: "memory availability",
       updated: withModel(view, model.id, {
         minimum_memory_bytes: gb(10),
         availability: {
