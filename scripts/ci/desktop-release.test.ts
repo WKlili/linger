@@ -122,15 +122,39 @@ describe("desktop-release.sh checksums", () => {
     expect(result.stderr).toContain(`Linger-${version}-windows-x64-setup.exe`);
   });
 
-  it("includes changelog.json in SHA256SUMS.txt when present", () => {
+  it("includes changelog.json, app-manifest.json(.sig), manifest-summary.json, and .tar.zst bundles in SHA256SUMS.txt", () => {
     const dir = folder();
-    for (const name of [...required, "changelog.json"]) {
+    const unifiedFiles = [
+      ...required,
+      "changelog.json",
+      "app-manifest.json",
+      "app-manifest.json.sig",
+      "manifest-summary.json",
+      "web-1234567890ab.tar.zst",
+      "backend-darwin-arm64-abcdef123456.tar.zst",
+    ];
+    for (const name of unifiedFiles) {
       writeFileSync(join(dir, name), name);
     }
     const result = run(["checksums", dir, version]);
     expect(result.status).toBe(0);
     const sums = readFileSync(join(dir, "SHA256SUMS.txt"), "utf8");
-    expect(sums).toContain("  changelog.json\n");
+    for (const name of unifiedFiles) {
+      expect(sums).toContain(`  ${name}\n`);
+    }
+    // Website /download/latest/* lookup parses exact installer suffixes from SHA256SUMS.txt.
+    const lines = sums.trim().split("\n");
+    expect(
+      lines.filter((l) => l.endsWith(`Linger-${version}-macos-arm64.dmg`)),
+    ).toHaveLength(1);
+    expect(
+      lines.filter((l) =>
+        l.endsWith(`Linger-${version}-windows-x64-setup.exe`),
+      ),
+    ).toHaveLength(1);
+    expect(
+      lines.filter((l) => l.endsWith(`Linger-${version}-linux-x64.tar.gz`)),
+    ).toHaveLength(1);
   });
 
   // The DMG names its platform like the other packages.
@@ -1157,6 +1181,124 @@ describe("desktop-release.sh publish", () => {
     });
     expect(missing.status).toBe(1);
     expect(missing.stderr).toContain("version 9.9.9 is missing");
+  });
+
+  it("refuses --sync-channel-stable before publishing if app-manifest.json or .sig is missing", () => {
+    const { bin, log, notes } = setupPublish([
+      "Linger-1.0.0-macos-arm64.dmg",
+      "Linger-1.0.0-linux-x64.tar.gz",
+      "Linger-1.0.0-windows-x64-setup.exe",
+      "SHA256SUMS.txt",
+      "app-manifest.json",
+    ]);
+
+    const result = run(
+      [
+        "publish",
+        "desktop-v1.0.0",
+        "--notes-file",
+        notes,
+        "--sync-channel-stable",
+      ],
+      {
+        PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+      },
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("app-manifest.json.sig");
+    expect(readFileSync(log, "utf8")).not.toContain("release edit");
+  });
+
+  it("syncs legacy channel-stable pointer AFTER publishing desktop-v* as latest when --sync-channel-stable is passed", () => {
+    const dir = folder();
+    const bin = folder();
+    const log = join(dir, "gh.log");
+    const assetsFile = join(dir, "assets.txt");
+    writeFileSync(
+      assetsFile,
+      [
+        "Linger-1.0.0-macos-arm64.dmg",
+        "Linger-1.0.0-linux-x64.tar.gz",
+        "Linger-1.0.0-windows-x64-setup.exe",
+        "SHA256SUMS.txt",
+        "app-manifest.json",
+        "app-manifest.json.sig",
+        "changelog.json",
+        "manifest-summary.json",
+      ].join("\n") + "\n",
+    );
+    writeFileSync(
+      join(bin, "gh"),
+      [
+        "#!/bin/sh",
+        `echo "$*" >>"${log}"`,
+        'if [ "$2" = view ] && [ "$3" = desktop-v1.0.0 ]; then',
+        `  cat "${assetsFile}"`,
+        "  exit 0",
+        "fi",
+        'if [ "$2" = view ] && [ "$3" = channel-stable ]; then',
+        "  exit 0",
+        "fi",
+        'if [ "$2" = download ]; then',
+        '  dest=""',
+        '  while [ "$#" -gt 0 ]; do',
+        '    if [ "$1" = -D ]; then dest="$2"; shift 2; continue; fi',
+        "    shift",
+        "  done",
+        '  mkdir -p "$dest"',
+        '  printf \'{"schema":3}\' >"$dest/app-manifest.json"',
+        "  printf 'sig' >\"$dest/app-manifest.json.sig\"",
+        '  printf \'{"schema":1}\' >"$dest/changelog.json"',
+        '  printf \'{"changedBundles":[]}\' >"$dest/manifest-summary.json"',
+        "  exit 0",
+        "fi",
+        'if [ "$2" = list ]; then exit 0; fi',
+        "exit 0",
+        "",
+      ].join("\n"),
+    );
+    chmodSync(join(bin, "gh"), 0o755);
+    const notes = join(dir, "notes.md");
+    writeFileSync(
+      notes,
+      "Linger Desktop 1.0.0\n\n## Highlights\n\n- Unified.\n",
+    );
+
+    const result = run(
+      [
+        "publish",
+        "desktop-v1.0.0",
+        "--notes-file",
+        notes,
+        "--sync-channel-stable",
+      ],
+      {
+        PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+      },
+    );
+
+    expect(result.status).toBe(0);
+    const calls = readFileSync(log, "utf8").trim().split("\n");
+    const publishIdx = calls.findIndex(
+      (c) =>
+        c.includes("release edit desktop-v1.0.0") &&
+        c.includes("--draft=false --latest"),
+    );
+    const downloadIdx = calls.findIndex((c) =>
+      c.includes("release download desktop-v1.0.0"),
+    );
+    const uploadIdx = calls.findIndex((c) =>
+      c.includes("release upload channel-stable"),
+    );
+    const editChannelIdx = calls.findIndex(
+      (c) =>
+        c.includes("release edit channel-stable") && c.includes("--prerelease"),
+    );
+    expect(publishIdx).toBeGreaterThanOrEqual(0);
+    expect(downloadIdx).toBeGreaterThan(publishIdx);
+    expect(uploadIdx).toBeGreaterThan(downloadIdx);
+    expect(editChannelIdx).toBeGreaterThan(uploadIdx);
   });
 });
 

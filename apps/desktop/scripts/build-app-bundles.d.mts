@@ -85,6 +85,37 @@ export interface AssembledBundleManifest {
   readonly [key: string]: unknown;
 }
 
+export interface ShellSectionV3 {
+  readonly version: string;
+  readonly packages: Record<
+    string,
+    {
+      readonly file: string;
+      readonly url: string;
+      readonly mirrors?: readonly string[];
+      readonly sha256: string;
+      readonly size: number;
+    }
+  >;
+}
+
+export declare function buildShellSectionFromManifestV2(
+  manifestV2: {
+    readonly schema: number;
+    readonly version: string;
+    readonly packages: Record<
+      string,
+      {
+        readonly file: string;
+        readonly sha256: string;
+        readonly size: number;
+      }
+    >;
+  },
+  baseUrl: string,
+  mirrorBaseUrls?: readonly string[],
+): ShellSectionV3;
+
 export declare function assembleManifestV3(options: {
   appVersion: string;
   channel?: "stable" | "beta" | "canary";

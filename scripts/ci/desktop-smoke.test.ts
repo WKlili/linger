@@ -732,6 +732,10 @@ describe("desktop release workflow and action YAML sanity", () => {
       "macos-smoke",
       "linux-smoke",
       "windows-smoke",
+      "plan-bundles",
+      "build-bundle-web",
+      "build-bundle-backend",
+      "build-bundle-node-native-deps",
     ]);
 
     const stepRuns = (jobName: string) =>

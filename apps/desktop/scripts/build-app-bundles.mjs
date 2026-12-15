@@ -361,6 +361,62 @@ export function reconcileBuiltArtifactsWithPrevManifest(
 }
 
 /**
+ * Converts a Schema 2 desktop `manifest.json` into the Schema 3
+ * `app-manifest.json` `shell` section with flat release download URLs so a
+ * single signed `app-manifest.json` drives both full shell upgrades and 2+1
+ * incremental bundle updates from the same unified GitHub Release.
+ */
+export function buildShellSectionFromManifestV2(
+  manifestV2,
+  baseUrl,
+  mirrorBaseUrls = [],
+) {
+  if (
+    !manifestV2 ||
+    manifestV2.schema !== 2 ||
+    typeof manifestV2.version !== "string" ||
+    !manifestV2.packages ||
+    typeof manifestV2.packages !== "object"
+  ) {
+    throw new Error(
+      "buildShellSectionFromManifestV2 requires a valid Schema 2 manifest.json",
+    );
+  }
+  if (!baseUrl || !/^https:\/\//i.test(baseUrl)) {
+    throw new Error(
+      "buildShellSectionFromManifestV2 requires an explicit https:// baseUrl",
+    );
+  }
+  const normalizedBase = baseUrl.replace(/\/+$/, "");
+  const normalizedMirrors = mirrorBaseUrls
+    .filter(Boolean)
+    .map((m) => m.replace(/\/+$/, ""));
+  const packages = {};
+  for (const [target, pkg] of Object.entries(manifestV2.packages)) {
+    if (
+      !pkg ||
+      typeof pkg.file !== "string" ||
+      typeof pkg.sha256 !== "string" ||
+      typeof pkg.size !== "number"
+    ) {
+      throw new Error(`Invalid Schema 2 shell package entry for ${target}`);
+    }
+    const mirrors = normalizedMirrors.map((m) => `${m}/${pkg.file}`);
+    packages[target] = {
+      file: pkg.file,
+      url: `${normalizedBase}/${pkg.file}`,
+      ...(mirrors.length > 0 ? { mirrors } : {}),
+      sha256: pkg.sha256,
+      size: pkg.size,
+    };
+  }
+  return {
+    version: manifestV2.version,
+    packages,
+  };
+}
+
+/**
  * Assembles a Schema 3 `app-manifest.json` from newly built artifacts and
  * inherited entries from `plan` (and optionally deduplicates newly built
  * artifacts against `prevManifest` by deterministic `.tar.zst` SHA-256).
@@ -757,6 +813,15 @@ if (
       percent: Number(flag("--rollout-percent") ?? "100"),
       ...(urgent ? { urgent: true } : {}),
     };
+    const mirrorBaseUrls = (flag("--mirrors") ?? "").split(",").filter(Boolean);
+    const shellManifestFile = flag("--shell-manifest");
+    const shell = shellManifestFile
+      ? buildShellSectionFromManifestV2(
+          JSON.parse(await readFile(path.resolve(shellManifestFile), "utf8")),
+          baseUrl,
+          mirrorBaseUrls,
+        )
+      : undefined;
     const manifest = assembleManifestV3({
       appVersion: version,
       channel: flag("--channel") ?? "stable",
@@ -778,12 +843,13 @@ if (
             : resolveDbSchemaEpoch(repoRoot),
         rollbackSafe: flag("--rollback-safe") !== "false",
       },
+      ...(shell ? { shell } : {}),
       plan,
       builtArtifacts,
       prevManifest,
       baseUrl,
       urlLayout: flag("--url-layout") ?? "nested",
-      mirrorBaseUrls: (flag("--mirrors") ?? "").split(",").filter(Boolean),
+      mirrorBaseUrls,
     });
     const signKeyPath = flag("--sign-key");
     const privateKeyPem = signKeyPath

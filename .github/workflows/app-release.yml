@@ -1,36 +1,37 @@
-name: App Bundle Release (2+1 Incremental)
+name: App Bundle Release (Prerelease 2+1 Incremental)
 
-# Publishes 2+1 incremental App Bundles (`web`, unified `backend`, and cached
-# `node-native-deps`) driven by `app-v<version>` tags or manual workflow
-# dispatch.
+# Prerelease-only (beta / canary) 2+1 incremental App Bundle workflow (`web`,
+# unified `backend`, and cached `node-native-deps`), triggered via manual
+# workflow_dispatch. Shares `.github/actions/app-bundle-build` and
+# `scripts/ci/unified-release-plan.mjs` with `.github/workflows/desktop-release.yml`.
+#
+# Stable releases are NOT published from this workflow: every stable release
+# goes through `.github/workflows/desktop-release.yml` (`desktop-v<version>`),
+# which publishes full installers and 2+1 incremental bundles together in ONE
+# unified `Latest` GitHub Release (no standalone stable `app-v* [Pre-release]`).
 #
 # Release layout on GitHub Releases (`RELEASE_REPO`, default simplexai-labs/linger):
-#   1. `app-v<version>` (immutable archive, `--prerelease`):
-#      holds ONLY the `.tar.zst` bundles changed in this release, plus the
+#   1. `app-v<version>` (immutable prerelease archive, `--prerelease`):
+#      holds ONLY the `.tar.zst` bundles changed in this prerelease, plus the
 #      Ed25519-signed Schema 3 `app-manifest.json` + `.sig`, `changelog.json`,
 #      `manifest-summary.json`, and `SHA256SUMS.txt`.
-#   2. `channel-<channel>` (floating channel pointer, `--prerelease`):
-#      holds the channel's active `app-manifest.json`, `app-manifest.json.sig`,
-#      `changelog.json`, `manifest-summary.json`, and `SHA256SUMS.txt`.
-#
-# Both tags are created with `--prerelease` so GitHub's `releases/latest`
-# always remains the newest stable `desktop-v<version>` full installer.
+#   2. `channel-<beta|canary>` (floating prerelease channel pointer, `--prerelease`):
+#      holds the prerelease channel's active `app-manifest.json`,
+#      `app-manifest.json.sig`, `changelog.json`, `manifest-summary.json`, and
+#      `SHA256SUMS.txt`.
 on:
-  push:
-    tags: ["app-v*"]
   workflow_dispatch:
     inputs:
       version:
-        description: App bundle version (e.g. 0.1.17, 0.1.17-beta.1, or app-v0.1.17)
+        description: Prerelease app bundle version (e.g. 0.2.6-beta.1 or 0.2.6-canary.1)
         type: string
         required: true
       channel:
-        description: Target update channel (auto derives stable/beta/canary from version)
+        description: Target prerelease update channel (auto derives beta/canary from version; stable is forbidden here)
         type: choice
         default: auto
         options:
           - auto
-          - stable
           - beta
           - canary
       min_shell_version:
@@ -102,8 +103,6 @@ jobs:
       - id: plan
         shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_CHANNEL: ${{ inputs.channel }}
           INPUT_MIN_SHELL: ${{ inputs.min_shell_version }}
@@ -121,26 +120,15 @@ jobs:
           set -euo pipefail
 
           version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'
-
-          if [ "$EVENT_NAME" = "push" ]; then
-            raw_input="$REF_NAME"
-            publish="true"
-            channel_in="auto"
-            min_shell_in="auto"
-            rollback_safe="true"
-            rollout_percent="100"
-            urgent="false"
-            require_signing="true"
-          else
-            raw_input="$INPUT_VERSION"
-            publish="${INPUT_PUBLISH:-false}"
-            channel_in="${INPUT_CHANNEL:-auto}"
-            min_shell_in="${INPUT_MIN_SHELL:-auto}"
-            rollback_safe="${INPUT_ROLLBACK_SAFE:-true}"
-            rollout_percent="${INPUT_ROLLOUT_PERCENT:-100}"
-            urgent="${INPUT_URGENT:-false}"
-            require_signing="${INPUT_REQUIRE_SIGNING:-true}"
-          fi
+          raw_input="$INPUT_VERSION"
+          publish="${INPUT_PUBLISH:-false}"
+          channel_in="${INPUT_CHANNEL:-auto}"
+          min_shell_in="$(printf '%s' "${INPUT_MIN_SHELL:-auto}" | tr -d '[:space:]')"
+          [ -n "$min_shell_in" ] || min_shell_in="auto"
+          rollback_safe="${INPUT_ROLLBACK_SAFE:-true}"
+          rollout_percent="${INPUT_ROLLOUT_PERCENT:-100}"
+          urgent="${INPUT_URGENT:-false}"
+          require_signing="${INPUT_REQUIRE_SIGNING:-true}"
 
           version="${raw_input#app-v}"
           if [[ "$version" == "$raw_input" && "$raw_input" =~ ^[A-Za-z][A-Za-z0-9._-]*-v ]]; then
@@ -148,15 +136,18 @@ jobs:
             exit 1
           fi
           if ! [[ "$version" =~ $version_re ]]; then
-            echo "::error::Invalid app bundle version: $raw_input (expected SemVer such as 0.1.17 or 0.1.17-beta.1)"
+            echo "::error::Invalid app bundle version: $raw_input (expected SemVer such as 0.2.6-beta.1)"
             exit 1
           fi
           tag="app-v${version}"
 
+          if [[ "$version" != *-* ]]; then
+            echo "::error::Stable version $version cannot use app-release.yml. Push desktop-v$version (or dispatch desktop-release.yml) to publish a unified Latest Release containing both full installers and 2+1 incremental bundles."
+            exit 1
+          fi
+
           if [ "$channel_in" = "auto" ]; then
-            if [[ "$version" != *-* ]]; then
-              channel="stable"
-            elif [[ "$version" == *-beta* || "$version" == *-rc* ]]; then
+            if [[ "$version" == *-beta* || "$version" == *-rc* ]]; then
               channel="beta"
             else
               channel="canary"
@@ -165,8 +156,8 @@ jobs:
             channel="$channel_in"
           fi
 
-          if [ "$publish" = "true" ] && [ "$channel" = "stable" ] && [[ "$version" == *-* ]]; then
-            echo "::error::Refusing to publish prerelease version $version to the stable channel. Use beta or canary."
+          if [ "$channel" = "stable" ] || { [ "$channel" != "beta" ] && [ "$channel" != "canary" ]; }; then
+            echo "::error::app-release.yml only supports prerelease channels (beta, canary); got '$channel'. Use desktop-release.yml for stable releases."
             exit 1
           fi
 
@@ -190,12 +181,7 @@ jobs:
             fi
           fi
 
-          # Validate changelog source; stable publishes require a matching entry.
-          if [ "$publish" = "true" ] && [ "$channel" = "stable" ]; then
-            node scripts/ci/changelog.mjs validate --require-version "$version"
-          else
-            node scripts/ci/changelog.mjs validate
-          fi
+          node scripts/ci/changelog.mjs validate
 
           plan_dir="$PWD/.linger-runtime/app-plan"
           rm -rf "$plan_dir"
@@ -217,24 +203,9 @@ jobs:
               echo "::error::Existing channel-${channel} release in $RELEASE_REPO is missing app-manifest.json or app-manifest.json.sig; refusing to fall back to a baseline."
               exit 1
             fi
-            node --input-type=module - "$plan_dir/prev/app-manifest.json" "$plan_dir/prev/app-manifest.json.sig" <<'NODE'
-              import { createPublicKey, verify } from "node:crypto";
-              import { readFileSync } from "node:fs";
-              const [manifestPath, sigPath] = process.argv.slice(2);
-              const src = readFileSync("apps/desktop/src/main/update-manifest.ts", "utf8");
-              const pubPem = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(src)?.[0];
-              if (!pubPem) throw new Error("Built-in UPDATE_PUBLIC_KEY not found");
-              const bytes = readFileSync(manifestPath);
-              const sig = Buffer.from(readFileSync(sigPath, "utf8").trim(), "base64");
-              if (!verify(null, bytes, createPublicKey(pubPem), sig)) {
-                throw new Error("Previous channel app-manifest.json signature verification failed");
-              }
-              const parsed = JSON.parse(bytes.toString("utf8"));
-              if (parsed.schema !== 3) {
-                throw new Error(`Unexpected previous manifest schema: ${parsed.schema}`);
-              }
-              console.log(`Verified previous channel manifest: ${parsed.appVersion} (${parsed.releaseId})`);
-          NODE
+            node scripts/ci/unified-release-plan.mjs verify-manifest \
+              --manifest "$plan_dir/prev/app-manifest.json" \
+              --sig "$plan_dir/prev/app-manifest.json.sig"
             cp "$plan_dir/prev/app-manifest.json" "$plan_dir/prev-app-manifest.json"
             has_prev="true"
             prev_args=(--prev-manifest "$plan_dir/prev-app-manifest.json")
@@ -255,7 +226,7 @@ jobs:
 
           if [ "$min_shell_in" = "auto" ]; then
             if [ "$has_prev" = "true" ]; then
-              min_shell=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).compat?.minShellVersion || ""' "$plan_dir/prev-app-manifest.json")
+              min_shell=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).compat?.minShellVersion || ""' "$plan_dir/prev-app-manifest.json")
             else
               min_shell=""
             fi
@@ -279,9 +250,9 @@ jobs:
             min_shell="$min_shell_in"
           fi
 
-          build_web=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).bundles.web.action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")
-          build_backend=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).bundles.backend.action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")
-          build_node_native_deps=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).bundles["node-native-deps"].action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")
+          build_web=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles.web.action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")
+          build_backend=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles.backend.action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")
+          build_node_native_deps=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles["node-native-deps"].action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")
 
           echo "Plan summary: tag=$tag channel=$channel min_shell=$min_shell web=$build_web backend=$build_backend node_native_deps=$build_node_native_deps publish=$publish"
 
@@ -318,31 +289,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/app-bundle-build
         with:
-          node: "true"
-          install: "true"
-          go: "false"
-      - name: Build @linger/web static assets and pack web bundle
-        shell: bash
-        run: |
-          set -euo pipefail
-          pnpm --filter @linger/web run build:assets --skip-precompress
-          bash scripts/ci/build-web-runtime.sh "$RUNNER_TEMP/web-static-host.mjs"
-          out="$PWD/.linger-runtime/app-bundle-web"
-          rm -rf "$out"
-          node apps/desktop/scripts/build-app-bundles.mjs \
-            --mode web \
-            --web-dist apps/web/dist \
-            --static-host "$RUNNER_TEMP/web-static-host.mjs" \
-            --out "$out" \
-            --result-file "$out/web.json"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: app-bundle-web
-          path: .linger-runtime/app-bundle-web
-          if-no-files-found: error
-          retention-days: 1
+          bundle: web
+          artifact-name: app-bundle-web
+          output-dir: .linger-runtime/app-bundle-web
 
   build-node-native-deps:
     name: build-node-native-deps (3 targets)
@@ -352,91 +303,16 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/app-bundle-build
         with:
-          node: "true"
-          install: "true"
-          go: "false"
-
-      - name: Install rcodesign for macOS native addon signing
-        if: needs.plan.outputs.has_macos_signing == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          name="apple-codesign-$APPLE_CODESIGN_VERSION-x86_64-unknown-linux-musl"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/rcodesign.tar.gz" \
-            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$APPLE_CODESIGN_VERSION/$name.tar.gz"
-          echo "$APPLE_CODESIGN_SHA256  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP"
-          echo "RCODESIGN=$RUNNER_TEMP/$name/rcodesign" >>"$GITHUB_ENV"
-
-      - name: Stage, sign, and pack per-target node-native-deps
-        shell: bash
-        env:
-          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
-          MACOS_DEVELOPER_ID_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_PASSWORD }}
-        run: |
-          set -euo pipefail
-          umask 077
-          stage="$RUNNER_TEMP/v2-native-deps-stage"
-          keys="$RUNNER_TEMP/v2-signing"
-          out="$PWD/.linger-runtime/app-bundle-node-native-deps"
-          rm -rf "$stage" "$out"
-          mkdir -p "$stage" "$keys" "$out"
-
-          node apps/desktop/scripts/bundle-node-services.mjs \
-            "$PWD" "$stage/ns-probe" --v2 \
-            --imports-json "$stage/node-services-imports.json"
-
-          node apps/desktop/scripts/stage-v2-node-native-deps.mjs \
-            --repo "$PWD" \
-            --out "$stage/deps" \
-            --targets darwin-arm64,win32-x64,linux-x64 \
-            --imports-json "$stage/node-services-imports.json"
-
-          mac_signed="none"
-          if [ -n "$MACOS_DEVELOPER_ID_P12_BASE64" ] && [ -n "${RCODESIGN:-}" ]; then
-            base64 -d <<<"$MACOS_DEVELOPER_ID_P12_BASE64" >"$keys/developer-id.p12"
-            printf '%s' "$MACOS_DEVELOPER_ID_PASSWORD" >"$keys/developer-id.password"
-            while IFS= read -r -d '' macho; do
-              if [ -s "$macho" ] && file -b "$macho" | grep -q "Mach-O"; then
-                echo "rcodesign: signing ${macho#$stage/deps/darwin-arm64/}"
-                "$RCODESIGN" sign \
-                  --p12-file "$keys/developer-id.p12" \
-                  --p12-password-file "$keys/developer-id.password" \
-                  --for-notarization \
-                  --code-signature-flags runtime \
-                  "$macho"
-              fi
-            done < <(find "$stage/deps/darwin-arm64/node_modules" -type f \( -name '*.node' -o -name '*.dylib' \) -print0)
-            mac_signed="developer-id"
-          fi
-
-          for target in darwin-arm64 win32-x64 linux-x64; do
-            signed="none"
-            if [ "$target" = "darwin-arm64" ]; then
-              signed="$mac_signed"
-            fi
-            node apps/desktop/scripts/build-app-bundles.mjs \
-              --mode node-native-deps \
-              --target "$target" \
-              --source-dir "$stage/deps/$target" \
-              --signed "$signed" \
-              --out "$out" \
-              --result-file "$out/node-native-deps-${target}.json"
-          done
-
-      - name: Remove temporary signing keys
-        if: always()
-        shell: bash
-        run: rm -rf "$RUNNER_TEMP/v2-signing"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: app-bundle-node-native-deps
-          path: .linger-runtime/app-bundle-node-native-deps
-          if-no-files-found: error
-          retention-days: 1
+          bundle: node-native-deps
+          artifact-name: app-bundle-node-native-deps
+          output-dir: .linger-runtime/app-bundle-node-native-deps
+          has-macos-signing: ${{ needs.plan.outputs.has_macos_signing }}
+          macos-developer-id-p12-base64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          macos-developer-id-password: ${{ secrets.MACOS_DEVELOPER_ID_PASSWORD }}
+          apple-codesign-version: ${{ env.APPLE_CODESIGN_VERSION }}
+          apple-codesign-sha256: ${{ env.APPLE_CODESIGN_SHA256 }}
 
   build-backend:
     name: build-backend (3 targets)
@@ -446,173 +322,19 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/app-bundle-build
         with:
-          node: "true"
-          install: "true"
-          go: "true"
-      - uses: actions/cache/restore@v6
-        with:
-          path: ~/go/pkg/mod
-          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}
-          restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Install rcodesign for macOS binary signing
-        if: needs.plan.outputs.has_macos_signing == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          name="apple-codesign-$APPLE_CODESIGN_VERSION-x86_64-unknown-linux-musl"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/rcodesign.tar.gz" \
-            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$APPLE_CODESIGN_VERSION/$name.tar.gz"
-          echo "$APPLE_CODESIGN_SHA256  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP"
-          echo "RCODESIGN=$RUNNER_TEMP/$name/rcodesign" >>"$GITHUB_ENV"
-
-      - name: Install osslsigncode for Windows binary signing
-        if: needs.plan.outputs.has_windows_signing == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 update -q &&
-            sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y -q osslsigncode
-
-      - name: Build, sign, and pack unified backend bundles
-        shell: bash
-        env:
-          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
-          MACOS_DEVELOPER_ID_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_PASSWORD }}
-          WINDOWS_SIGNING_P12_BASE64: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 }}
-          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
-        run: |
-          set -euo pipefail
-          umask 077
-          stage="$RUNNER_TEMP/v2-backend-stage"
-          keys="$RUNNER_TEMP/v2-signing"
-          out="$PWD/.linger-runtime/app-bundle-backend"
-          rm -rf "$stage" "$out"
-          mkdir -p "$stage"/{teamhub,daemon,teamhub-cli,node-services} "$keys" "$out"
-
-          echo "==> 1/4 Building @linger/linger-installer & @linger/teamhub-cli"
-          node apps/linger-installer/scripts/build.mjs
-          node apps/teamhub-cli/scripts/build-cli.mjs --outdir "$stage/teamhub-cli"
-          cp apps/desktop/scripts/teamhub.sh "$stage/teamhub-cli/teamhub"
-          chmod +x "$stage/teamhub-cli/teamhub"
-          (
-            cd apps/computer/local-daemon
-            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOFLAGS="-buildvcs=false" \
-              go build -trimpath -ldflags "-s -w" \
-              -o "$stage/teamhub-cli/teamhub.exe" ./cmd/linger-teamhub-launcher
-          )
-
-          echo "==> 2/4 Bundling @linger/node-services + prompts"
-          node apps/desktop/scripts/bundle-node-services.mjs "$PWD" "$stage/node-services" --v2
-          if [ -d apps/node-services/prompts ]; then
-            cp -r apps/node-services/prompts "$stage/node-services/prompts"
-          fi
-
-          echo "==> 3/4 Cross-compiling TeamHub & Computer Daemon"
-          COMPUTER_VERSION=$(node -p 'require("./apps/computer/package.json").version')
-          declare -A GOOS_MAP=( [darwin-arm64]=darwin [win32-x64]=windows [linux-x64]=linux )
-          declare -A GOARCH_MAP=( [darwin-arm64]=arm64 [win32-x64]=amd64 [linux-x64]=amd64 )
-
-          for target in darwin-arm64 win32-x64 linux-x64; do
-            goos="${GOOS_MAP[$target]}"
-            goarch="${GOARCH_MAP[$target]}"
-            ext=""
-            [ "$goos" = "windows" ] && ext=".exe"
-            mkdir -p "$stage/teamhub/$target" "$stage/daemon/$target"
-            (
-              cd apps/teamhub
-              for cmd in teamhub migrate account; do
-                CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" GOFLAGS="-buildvcs=false" \
-                  go build -trimpath -ldflags "-s -w" \
-                  -o "$stage/teamhub/$target/${cmd}${ext}" "./cmd/${cmd}"
-              done
-            )
-            (
-              cd apps/computer/local-daemon
-              CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" GOFLAGS="-buildvcs=false" \
-                go build -trimpath \
-                -ldflags "-s -w -X github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport.ReleaseVersion=${COMPUTER_VERSION}" \
-                -o "$stage/daemon/$target/linger-computer-daemon${ext}" ./cmd/linger-computer-daemon
-            )
-          done
-
-          echo "==> 4/4 Signing binaries and packing per-target backend bundles"
-          mac_signed="none"
-          if [ -n "$MACOS_DEVELOPER_ID_P12_BASE64" ] && [ -n "${RCODESIGN:-}" ]; then
-            base64 -d <<<"$MACOS_DEVELOPER_ID_P12_BASE64" >"$keys/developer-id.p12"
-            printf '%s' "$MACOS_DEVELOPER_ID_PASSWORD" >"$keys/developer-id.password"
-            for bin in \
-              "$stage/teamhub/darwin-arm64/teamhub" \
-              "$stage/teamhub/darwin-arm64/migrate" \
-              "$stage/teamhub/darwin-arm64/account" \
-              "$stage/daemon/darwin-arm64/linger-computer-daemon"; do
-              echo "rcodesign: signing $(basename "$bin")"
-              "$RCODESIGN" sign \
-                --p12-file "$keys/developer-id.p12" \
-                --p12-password-file "$keys/developer-id.password" \
-                --for-notarization \
-                --code-signature-flags runtime \
-                "$bin"
-            done
-            mac_signed="developer-id"
-          fi
-
-          win_signed="none"
-          if [ -n "$WINDOWS_SIGNING_P12_BASE64" ]; then
-            base64 -d <<<"$WINDOWS_SIGNING_P12_BASE64" >"$keys/authenticode.p12"
-            printf '%s' "$WINDOWS_SIGNING_PASSWORD" >"$keys/authenticode.password"
-            for exe in \
-              "$stage/teamhub/win32-x64/teamhub.exe" \
-              "$stage/teamhub/win32-x64/migrate.exe" \
-              "$stage/teamhub/win32-x64/account.exe" \
-              "$stage/daemon/win32-x64/linger-computer-daemon.exe" \
-              "$stage/teamhub-cli/teamhub.exe"; do
-              echo "osslsigncode: signing $(basename "$exe")"
-              osslsigncode sign \
-                -pkcs12 "$keys/authenticode.p12" \
-                -readpass "$keys/authenticode.password" \
-                -n Linger -h sha256 -ts http://timestamp.digicert.com \
-                -in "$exe" -out "${exe}.signed"
-              mv "${exe}.signed" "$exe"
-            done
-            win_signed="authenticode"
-          fi
-
-          for target in darwin-arm64 win32-x64 linux-x64; do
-            signed="none"
-            if [ "$target" = "darwin-arm64" ]; then
-              signed="$mac_signed"
-            elif [ "$target" = "win32-x64" ]; then
-              signed="$win_signed"
-            fi
-            node apps/desktop/scripts/build-app-bundles.mjs \
-              --mode backend \
-              --target "$target" \
-              --teamhub-dir "$stage/teamhub/$target" \
-              --node-services-dir "$stage/node-services" \
-              --skills-dir "$PWD/skills/builtin" \
-              --daemon-dir "$stage/daemon/$target" \
-              --teamhub-cli-dir "$stage/teamhub-cli" \
-              --installer-dir "$PWD/apps/linger-installer/dist" \
-              --signed "$signed" \
-              --out "$out" \
-              --result-file "$out/backend-${target}.json"
-          done
-
-      - name: Remove temporary signing keys
-        if: always()
-        shell: bash
-        run: rm -rf "$RUNNER_TEMP/v2-signing"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: app-bundle-backend
-          path: .linger-runtime/app-bundle-backend
-          if-no-files-found: error
-          retention-days: 1
+          bundle: backend
+          artifact-name: app-bundle-backend
+          output-dir: .linger-runtime/app-bundle-backend
+          has-macos-signing: ${{ needs.plan.outputs.has_macos_signing }}
+          has-windows-signing: ${{ needs.plan.outputs.has_windows_signing }}
+          macos-developer-id-p12-base64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          macos-developer-id-password: ${{ secrets.MACOS_DEVELOPER_ID_PASSWORD }}
+          windows-signing-p12-base64: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 }}
+          windows-signing-password: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+          apple-codesign-version: ${{ env.APPLE_CODESIGN_VERSION }}
+          apple-codesign-sha256: ${{ env.APPLE_CODESIGN_SHA256 }}
 
   publish:
     name: assemble, sign & publish
@@ -674,42 +396,9 @@ jobs:
           rm -rf "$out_dir"
           mkdir -p "$out_dir/archive" "$out_dir/channel"
 
-          # Merge per-job artifact descriptors into built.json and collect .tar.zst files.
-          node --input-type=module - "$in_dir" "$out_dir/built.json" <<'NODE'
-            import { existsSync, readFileSync, writeFileSync } from "node:fs";
-            import path from "node:path";
-
-            const [inDir, outPath] = process.argv.slice(2);
-            const built = {};
-            const targets = ["darwin-arm64", "win32-x64", "linux-x64"];
-
-            const webMeta = path.join(inDir, "web/web.json");
-            if (existsSync(webMeta)) {
-              const info = JSON.parse(readFileSync(webMeta, "utf8"));
-              info.filePath = path.join(inDir, "web/bundles/web", info.fileName);
-              built.web = info;
-            }
-
-            for (const [bundleId, dirName] of [
-              ["backend", "backend"],
-              ["node-native-deps", "node-native-deps"],
-            ]) {
-              const map = {};
-              for (const target of targets) {
-                const metaPath = path.join(inDir, dirName, `${bundleId}-${target}.json`);
-                if (existsSync(metaPath)) {
-                  const info = JSON.parse(readFileSync(metaPath, "utf8"));
-                  info.filePath = path.join(inDir, dirName, "bundles", bundleId, info.fileName);
-                  map[target] = info;
-                }
-              }
-              if (Object.keys(map).length > 0) {
-                built[bundleId] = map;
-              }
-            }
-
-            writeFileSync(outPath, `${JSON.stringify(built, null, 2)}\n`, "utf8");
-          NODE
+          node scripts/ci/unified-release-plan.mjs collect-built \
+            --in "$in_dir" \
+            --out "$out_dir/built.json"
 
           assemble_args=(
             --mode assemble-manifest
@@ -740,7 +429,6 @@ jobs:
 
           node apps/desktop/scripts/build-app-bundles.mjs "${assemble_args[@]}"
 
-          # Build structured bilingual changelog.json and Markdown release notes.
           node scripts/ci/changelog.mjs build \
             --version "$APP_VERSION" \
             --out "$out_dir/manifest/changelog.json"
@@ -749,65 +437,12 @@ jobs:
             --sha "$GITHUB_SHA" \
             --out "$out_dir/RELEASE_NOTES.md"
 
-          # Self-verify signed manifest and stage ONLY changed .tar.zst bundles for upload.
-          node --input-type=module - "$out_dir/manifest" "$out_dir/archive" "$out_dir/channel" <<'NODE'
-            import { createHash, createPublicKey, verify } from "node:crypto";
-            import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-            import path from "node:path";
-
-            const [manifestDir, archiveDir, channelDir] = process.argv.slice(2);
-            const manifestPath = path.join(manifestDir, "app-manifest.json");
-            const sigPath = path.join(manifestDir, "app-manifest.json.sig");
-            const summaryPath = path.join(manifestDir, "manifest-summary.json");
-            const changelogPath = path.join(manifestDir, "changelog.json");
-
-            const manifestBytes = readFileSync(manifestPath);
-            const manifest = JSON.parse(manifestBytes.toString("utf8"));
-            if (manifest.schema !== 3) throw new Error(`Expected schema 3, got ${manifest.schema}`);
-
-            if (existsSync(sigPath)) {
-              const src = readFileSync("apps/desktop/src/main/update-manifest.ts", "utf8");
-              const pubPem = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(src)?.[0];
-              if (!pubPem) throw new Error("Built-in UPDATE_PUBLIC_KEY not found");
-              const sig = Buffer.from(readFileSync(sigPath, "utf8").trim(), "base64");
-              if (!verify(null, manifestBytes, createPublicKey(pubPem), sig)) {
-                throw new Error("Self-check failed: app-manifest.json signature does not match UPDATE_PUBLIC_KEY");
-              }
-            }
-
-            const summary = JSON.parse(readFileSync(summaryPath, "utf8"));
-            const sha256 = (filePath) =>
-              createHash("sha256").update(readFileSync(filePath)).digest("hex");
-
-            const commonFiles = ["app-manifest.json", "changelog.json", "manifest-summary.json"];
-            if (existsSync(sigPath)) commonFiles.push("app-manifest.json.sig");
-
-            for (const name of commonFiles) {
-              copyFileSync(path.join(manifestDir, name), path.join(archiveDir, name));
-              copyFileSync(path.join(manifestDir, name), path.join(channelDir, name));
-            }
-
-            const archiveFiles = [...commonFiles];
-            for (const item of summary.filesToUpload) {
-              if (!item.filePath || !existsSync(item.filePath)) {
-                throw new Error(`Missing bundle file for upload: ${item.fileName}`);
-              }
-              const actualSha = sha256(item.filePath);
-              if (actualSha !== item.sha256) {
-                throw new Error(`SHA-256 mismatch for ${item.fileName}: expected ${item.sha256}, got ${actualSha}`);
-              }
-              copyFileSync(item.filePath, path.join(archiveDir, item.fileName));
-              archiveFiles.push(item.fileName);
-            }
-
-            const writeChecksums = (dir, names) => {
-              const sorted = [...new Set(names)].sort();
-              const lines = sorted.map((name) => `${sha256(path.join(dir, name))}  ${name}`);
-              writeFileSync(path.join(dir, "SHA256SUMS.txt"), `${lines.join("\n")}\n`, "utf8");
-            };
-            writeChecksums(archiveDir, archiveFiles);
-            writeChecksums(channelDir, commonFiles);
-          NODE
+          node scripts/ci/unified-release-plan.mjs stage-assets \
+            --manifest-dir "$out_dir/manifest" \
+            --release-dir "$out_dir/archive" \
+            --channel-dir "$out_dir/channel" \
+            --include-changelog \
+            --write-checksums
 
       - name: Remove temporary signing keys
         if: always()
@@ -838,8 +473,6 @@ jobs:
           out_dir="$PWD/.linger-runtime/app-release-out"
           channel_tag="channel-${CHANNEL}"
 
-          # 1. Publish immutable app-v<version> bundle archive FIRST so every
-          #    asset URL in app-manifest.json is live before clients see it.
           archive_flags=(--prerelease)
           if [ "$RELEASE_REPO" = "$GITHUB_REPOSITORY" ] && [ -n "$GITHUB_SHA" ]; then
             archive_flags+=(--target "$GITHUB_SHA")
@@ -857,15 +490,14 @@ jobs:
               "${archive_flags[@]}"
           fi
 
-          # 2. Atomically advance the floating channel-<channel> pointer.
           cat >"$out_dir/CHANNEL_NOTES.md" <<EOF
-          Active **${CHANNEL}** channel feed pointer for Linger 2+1 incremental updates.
+          Active **${CHANNEL}** prerelease channel feed pointer for Linger 2+1 incremental updates.
 
           - Active App Version: \`${APP_VERSION}\` ([\`${TAG}\`](https://github.com/${RELEASE_REPO}/releases/tag/${TAG}))
           - Manifest: \`app-manifest.json\` + \`app-manifest.json.sig\`
           - Changelog: \`changelog.json\`
 
-          > Always published as a prerelease so \`releases/latest\` remains the newest stable \`desktop-v*\` full installer.
+          > Always published as a prerelease so \`releases/latest\` remains the newest unified stable \`desktop-v*\` release.
           EOF
 
           if gh release view "$channel_tag" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
@@ -885,36 +517,11 @@ jobs:
         shell: bash
         env:
           TAG: ${{ needs.plan.outputs.tag }}
-          CHANNEL: ${{ needs.plan.outputs.channel }}
           PUBLISH: ${{ needs.plan.outputs.publish }}
-        run: |
-          set -euo pipefail
-          node --input-type=module - "$PWD/.linger-runtime/app-release-out/manifest" "$TAG" "$CHANNEL" "$PUBLISH" "$RELEASE_REPO" <<'NODE'
-            import { appendFileSync, readFileSync } from "node:fs";
-            import path from "node:path";
-
-            const [manifestDir, tag, channel, publish, repo] = process.argv.slice(2);
-            const manifest = JSON.parse(readFileSync(path.join(manifestDir, "app-manifest.json"), "utf8"));
-            const summary = JSON.parse(readFileSync(path.join(manifestDir, "manifest-summary.json"), "utf8"));
-            const fmtSize = (bytes) => `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-
-            const lines = [
-              `## Linger 2+1 App Bundle Release — \`${tag}\``,
-              "",
-              `- **Channel**: \`${channel}\` (\`channel-${channel}\`)`,
-              `- **Published**: \`${publish}\` (${publish === "true" ? `https://github.com/${repo}/releases/tag/${tag}` : "dry-run workflow artifact only"})`,
-              `- **Min Shell Version**: \`${manifest.compat.minShellVersion}\``,
-              `- **Rollback Safe**: \`${manifest.compat.rollbackSafe}\` | **DB Epoch**: \`${manifest.compat.dbSchemaEpoch}\` | **Rollout**: \`${manifest.rollout.percent}%\`${manifest.rollout.urgent ? " (**urgent**)" : ""}`,
-              `- **Changed Bundles**: ${summary.changedBundles.length ? summary.changedBundles.map((b) => `\`${b}\``).join(", ") : "_none (all inherited)_"}`,
-              `- **Inherited Bundles**: ${summary.inheritedBundles.length ? summary.inheritedBundles.map((b) => `\`${b}\``).join(", ") : "_none_"}`,
-              "",
-              "### Uploaded Bundle Archives",
-              "| Bundle | Target | File | Size |",
-              "|---|---|---|---|",
-              ...(summary.filesToUpload.length
-                ? summary.filesToUpload.map((f) => `| \`${f.bundleId}\` | \`${f.target ?? "noarch"}\` | \`${f.fileName}\` | ${fmtSize(f.size)} |`)
-                : ["| _none_ | - | _all bundles inherited from previous release_ | 0 MB |"]),
-              "",
-            ];
-            appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n"));
-          NODE
+        run: >-
+          node scripts/ci/unified-release-plan.mjs summary
+          --manifest-dir "$PWD/.linger-runtime/app-release-out/manifest"
+          --tag "$TAG"
+          --repo "$RELEASE_REPO"
+          --publish "$PUBLISH"
+          --out "$GITHUB_STEP_SUMMARY"
