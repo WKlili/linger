@@ -124,8 +124,9 @@ Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat with one Hu
     input.connectableAppKeys.length > 0
       ? ` Connectable apps: ${input.connectableAppKeys.join(", ")} (run teamhub apps connect <app-key> for an auth card instead of asking for credentials or using the browser; read public pages via teamhub web or browser${input.connectableAppKeys.includes("feishu_mail") ? "; use teamhub feishu-mail, never lark-cli mail directly" : ""}).`
       : "";
+  const mail = mailCanvasRule(input.connectedAppKeys, "minimal_meta");
   const apps = input.connectedApps
-    ? `- Connected apps at Run start: ${input.connectedAppKeys.length > 0 ? input.connectedAppKeys.join(", ") : "none"}.${mailCanvasRule(input.connectedAppKeys, "minimal_meta")}${connectable}`
+    ? `- Connected apps at Run start: ${input.connectedAppKeys.length > 0 ? input.connectedAppKeys.join(", ") : "none"}.${connectable}`
     : input.connectableAppKeys.length > 0
       ? `- Connected apps: none.${connectable}`
       : "";
@@ -133,7 +134,7 @@ Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat with one Hu
     input.connectedApps,
     input.connectedAppKeys,
   );
-  return [where, register, channelNote, apps, sources]
+  return [where, register, channelNote, mail, apps, sources]
     .filter(Boolean)
     .join("\n\n");
 };

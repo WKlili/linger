@@ -27,29 +27,28 @@ export function connectableAppsOnly(keys: readonly string[]): string {
     : `\n- Connected apps: no app has an account you can use yet.${connectableAppsRule(keys)}`;
 }
 
-/**
- * Routes a new email in a mail app that has a canvas to the canvas, so the
- * Human sees it beside the chat and sends it from its card. Without this, a
- * long conversation that already used send or draft keeps using them.
- */
+/** Drafting a mail canvas is local to the Room, even without a mail account. */
 export function mailCanvasRule(
   keys: readonly string[],
-  audience: "meta" | "minimal_meta" | "alter_ego" = "meta",
+  audience: "meta" | "minimal_meta" = "meta",
 ): string {
   const apps = [
     ["gmail", "gmail"],
     ["outlook", "outlook"],
     ["feishu_mail", "feishu-mail"],
   ].filter(([key]) => keys.includes(key!));
-  if (apps.length === 0) return "";
-  if (audience === "alter_ego") {
-    return "For new mail, report app, To/Cc, subject, full body and file paths for the coordinator's editable canvas. Never draft or send new mail directly.";
-  }
   if (audience === "minimal_meta") {
-    return " New email: use the canvas Skill with any Task results. The Human sends. Use reply for existing mail.";
+    return apps.length === 0
+      ? "New mail including Tasks: use the canvas Skill. Default to a fenced canvas: gmail header for local drafts."
+      : "New email: use the canvas Skill with any Task results. The Human sends. Use reply for existing mail.";
+  }
+  const header =
+    'Put the complete mail header in the first fenced code block, then the body. Open the Document with "presentation":"canvas".';
+  if (apps.length === 0) {
+    return `For new email, including a draft requested as a Task, read the canvas Skill and use its mail format with the Task results. Draft locally without connecting an account. Use the requested mail target or default to canvas: gmail when none was named. ${header} Leave unknown fields blank. Only the Human sends from the card.`;
   }
   const commands = apps.map(([, command]) => `teamhub ${command}`).join(" or ");
-  return ` A new email the Human asks you to write, prepare, draft or send from ${apps.map(([, command]) => command).join(" or ")} goes on a canvas: read the canvas Skill, open the canvas, and let the Human send it from its card. If a Task is needed, delegate only the inputs and use its report to complete that canvas. Do not create it with the send or draft command of ${commands}; answer an email someone sent with reply.`;
+  return `A new email the Human asks you to write, prepare, draft or send from ${apps.map(([, command]) => command).join(" or ")} goes on a canvas: read the canvas Skill and let the Human send it from its card. If a Task is needed, delegate only the inputs and use its report to complete that canvas. ${header} Do not create it with the send or draft command of ${commands}. Answer an email someone sent with reply.`;
 }
 
 /** Names the apps the Agent could use when the Run started, by app key. */

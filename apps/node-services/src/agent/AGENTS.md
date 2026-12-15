@@ -554,7 +554,9 @@ take precedence.
   Runner, MCP, or WebSocket deadlines.
 - Runtime secrets stay in process environment and must not be logged.
 
-- The connected-apps prompt routes new Gmail, Outlook and Feishu Mail emails
-  to the canvas Skill and the Human's Send card. A delegated Task reports
-  the content and attachment paths to its coordinator, who opens the canvas.
+- New email uses the canvas Skill even without a connected mailbox. A Task
+  reports recipients, subject, body and attachment paths to the coordinator.
+  The coordinator writes the fenced mail header and opens the Document with
+  `presentation: "canvas"`. As in Live, a local draft defaults to `gmail` when
+  no mail app is named or connected. Only the Human sends from the card.
   Replies and delivery of existing drafts keep their usual commands.

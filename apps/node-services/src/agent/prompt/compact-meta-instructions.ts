@@ -248,14 +248,15 @@ const currentContext = (input: MetaInstructionsInput): string => {
 This is Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat with one Human" : "a collaboration Room"} (room_kind=${input.roomKind}). Keep files in ./playground/${input.roomId}/.`;
   const register = input.roomKind === "direct" ? IN_DIRECT_CHAT : IN_ROOM;
   const channelNote = compactExternalChannelNote(input.roomChannel);
+  const mail = mailCanvasRule(input.connectedAppKeys);
   const apps = input.connectedApps
-    ? `- Connected apps: when this Run started, ${connectedAppsAtRunStart(input.connectedAppKeys)}.${mailCanvasRule(input.connectedAppKeys)}${connectableAppsRule(input.connectableAppKeys)}`
+    ? `- Connected apps: when this Run started, ${connectedAppsAtRunStart(input.connectedAppKeys)}.${connectableAppsRule(input.connectableAppKeys)}`
     : connectableAppsOnly(input.connectableAppKeys).trimStart();
   const sources = renderConnectedAppContextSources(
     input.connectedApps,
     input.connectedAppKeys,
   );
-  return [where, register, channelNote, apps, sources]
+  return [where, register, channelNote, mail, apps, sources]
     .filter(Boolean)
     .join("\n\n");
 };

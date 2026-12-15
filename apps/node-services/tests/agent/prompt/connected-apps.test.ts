@@ -38,7 +38,11 @@ describe("mail canvas rule", () => {
     expect(mailCanvasRule(["outlook"])).toContain("teamhub outlook");
   });
 
-  it("says nothing without a mail app that has a canvas", () => {
-    expect(mailCanvasRule(["slack"])).toBe("");
+  it("requires a mail header even when only a non-mail app is connected", () => {
+    const rule = mailCanvasRule(["slack"]);
+    expect(rule).toContain("canvas: gmail");
+    expect(rule).toContain("first fenced code block");
+    expect(rule).toContain('"presentation":"canvas"');
+    expect(rule).not.toContain("teamhub gmail");
   });
 });

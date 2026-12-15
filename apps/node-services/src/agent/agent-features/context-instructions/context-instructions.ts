@@ -10,7 +10,6 @@ import type {
 } from "../../executor/types.js";
 import { renderAgentInstructions } from "../../prompt/agent-instructions.js";
 import { renderBehaviorPattern } from "../../prompt/behavior-pattern.js";
-import { mailCanvasRule } from "../../prompt/connected-apps.js";
 import type { InstructionTier } from "../../prompt/instruction-tier.js";
 import { renderCompactMetaInstructions } from "../../prompt/compact-meta-instructions.js";
 import {
@@ -157,8 +156,9 @@ export function assembleExecutionContextDeveloperInstructions(
       input.connectedAppKeys,
     );
     if (appSources) dynamicParts.push(appSources);
-    const mail = mailCanvasRule(input.connectedAppKeys, input.contextKind);
-    if (mail) dynamicParts.push(mail);
+    dynamicParts.push(
+      "For new mail, report app, To/Cc, subject, full body and file paths for the coordinator's editable canvas. Never save or send it externally.",
+    );
   }
   return {
     static: staticParts.join("\n\n"),

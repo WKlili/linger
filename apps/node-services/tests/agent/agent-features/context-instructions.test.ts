@@ -207,6 +207,37 @@ describe("execution Context instructions", () => {
     },
   );
 
+  it.each(["full", "compact", "minimal"] as const)(
+    "opens a local mail canvas for Task results without a mailbox (%s)",
+    (instructionTier) => {
+      for (const config of [
+        unconfiguredDeployment,
+        { ...unconfiguredDeployment, connectableAppKeys: [] },
+        { ...fullDeployment, connectedAppKeys: [] },
+        { ...fullDeployment, connectedAppKeys: ["slack"] },
+      ]) {
+        const deployment = { ...config, instructionTier };
+        const coordinator = renderComposed(
+          meta("anotherme", "direct"),
+          deployment,
+        );
+        expect(coordinator).toContain("canvas Skill");
+        expect(coordinator).toContain("canvas: gmail");
+        expect(coordinator).not.toContain("teamhub gmail draft");
+        const task = renderComposed(
+          {
+            agentType: "anotherme",
+            contextKind: "alter_ego",
+            taskId: "task-1",
+          },
+          deployment,
+        );
+        expect(task).toContain("To/Cc, subject, full body");
+        expect(task).toContain("coordinator's editable canvas");
+      }
+    },
+  );
+
   // Without a permission judge only the tool approval protocol is left out.
   it.each(scenes)(
     "leaves the tool approval protocol out of %s without a judge",
