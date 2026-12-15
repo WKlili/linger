@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router";
 import {
+  Activity01Icon,
+  ArrowRight01Icon,
   BookOpenTextIcon,
   BrainCircuitIcon,
   Copy01Icon,
@@ -634,6 +637,23 @@ export function AdvancedDialog({
         ) : null}
         {tenantId ? (
           <LocalModelsKitDetailsSection tenantId={tenantId} view={view} />
+        ) : null}
+        {tenantId && view.viewer_is_owner ? (
+          <div className="border-t border-border/60 pt-3">
+            <Link
+              className="group/monitor inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={onClose}
+              to={`/t/${tenantId}/settings/models/monitor?computer=${encodeURIComponent(view.computer.computer_id)}`}
+            >
+              <Icon icon={Activity01Icon} size={13} />
+              <span>{t(m.openLiveMonitor)}</span>
+              <Icon
+                className="transition-transform duration-150 group-hover/monitor:translate-x-0.5 motion-reduce:transition-none"
+                icon={ArrowRight01Icon}
+                size={13}
+              />
+            </Link>
+          </div>
         ) : null}
       </div>
     </ModalDialog>

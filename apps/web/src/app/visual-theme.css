@@ -207,6 +207,19 @@
   --app-activity-diff-del-surface: #fdf4f3;
   --app-activity-fab-shadow: 0 2px 10px rgba(24, 24, 22, 0.085);
   --app-activity-fab-shadow-hover: 0 4px 14px rgba(24, 24, 22, 0.12);
+  /* Local Model Monitor telemetry palette (Light warm-white calibrated). */
+  --monitor-emerald: #0f7650;
+  --monitor-emerald-soft: rgba(15, 118, 80, 0.11);
+  --monitor-teal: #1e6b58;
+  --monitor-teal-soft: rgba(30, 107, 88, 0.12);
+  --monitor-sky: #0369a1;
+  --monitor-sky-soft: rgba(3, 105, 161, 0.11);
+  --monitor-amber: #b45309;
+  --monitor-amber-soft: rgba(180, 83, 9, 0.11);
+  --monitor-crimson: #dc2626;
+  --monitor-crimson-soft: rgba(220, 38, 38, 0.1);
+  --monitor-track: hsl(var(--town-foreground) / 0.08);
+  --monitor-gridline: hsl(var(--town-foreground) / 0.06);
 }
 
 :root[data-theme="dark"] {
@@ -266,4 +279,17 @@
   --app-activity-diff-add-surface: var(--app-status-success-surface);
   --app-activity-diff-del: var(--app-status-danger-text);
   --app-activity-diff-del-surface: var(--app-status-danger-surface);
+  /* Local Model Monitor telemetry palette (Black pure-dark calibrated). */
+  --monitor-emerald: #34d399;
+  --monitor-emerald-soft: rgba(52, 211, 153, 0.14);
+  --monitor-teal: #2dd4bf;
+  --monitor-teal-soft: rgba(45, 212, 191, 0.14);
+  --monitor-sky: #38bdf8;
+  --monitor-sky-soft: rgba(56, 189, 248, 0.14);
+  --monitor-amber: #f59e0b;
+  --monitor-amber-soft: rgba(245, 158, 11, 0.14);
+  --monitor-crimson: #f87171;
+  --monitor-crimson-soft: rgba(248, 113, 113, 0.14);
+  --monitor-track: hsl(0 0% 100% / 0.08);
+  --monitor-gridline: hsl(0 0% 100% / 0.06);
 }

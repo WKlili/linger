@@ -27,6 +27,9 @@ export const computersMessages = defineMessages("computers", {
   systemSection: "System",
   manageLocalModels: "Manage local models",
   manageLocalModelsHint: "Download and load models that run on this computer",
+  liveModelMonitor: "Local model monitor",
+  liveModelMonitorHint:
+    "Watch live inference speed, context fill, and hardware load",
   preventSleep: "Prevent sleep",
   preventSleepHint:
     "Keeps this computer awake for overnight Memory and Wiki tasks.",

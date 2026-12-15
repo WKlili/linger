@@ -30,6 +30,8 @@ export const localModelsMessages = defineMessages("localModels", {
   downloadSourceHuggingface: "Hugging Face",
   downloadSourceCustom: "Custom",
   details: "Details",
+  monitor: "Monitor",
+  openLiveMonitor: "Open live monitor",
   retrying: "Retrying…",
   switchingComputer:
     "Switching {computer}. This can take a few minutes the first time.",

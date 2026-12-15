@@ -187,6 +187,7 @@ export function ComputersPage() {
               cliInstallAvailable={cliInstallAvailable}
               computer={selectedComputer}
               key={selectedComputer.computer_id}
+              localModelMonitorHref={`/t/${tenantId}/settings/models/monitor?computer=${encodeURIComponent(selectedComputer.computer_id)}`}
               localModelsHref={`/t/${tenantId}/settings/models?computer=${encodeURIComponent(selectedComputer.computer_id)}`}
               onConnect={cliInstallAvailable ? openSetup : undefined}
               onRemove={() => {

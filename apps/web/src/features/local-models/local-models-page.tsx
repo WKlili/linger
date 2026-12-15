@@ -1,4 +1,5 @@
 import {
+  Activity01Icon,
   Alert02Icon,
   ArrowRight01Icon,
   InformationCircleIcon,
@@ -22,7 +23,7 @@ import {
 } from "react";
 import { Link, useBlocker, useParams, useSearchParams } from "react-router";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonClassName } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { AutoHeight } from "@/components/ui/auto-height";
 import { Icon } from "@/components/ui/icon";
@@ -700,6 +701,13 @@ function ComputerModels({
   }
 
   const showHeaderUtilities = Boolean(view?.available) && shownTab !== "byok";
+  const showMonitorLink = Boolean(showHeaderUtilities && view?.viewer_is_owner);
+  const hasLoadedModel = Boolean(
+    view?.available &&
+    !offline &&
+    view.models.some((item) => item.model.state === "loaded"),
+  );
+  const monitorHref = `/t/${tenantId}/settings/models/monitor?computer=${encodeURIComponent(computerId)}`;
   const showTabsSkeleton =
     !status && hasOwnedSource && !offline && source.isPending;
 
@@ -739,6 +747,24 @@ function ComputerModels({
           computerPicker || showHeaderUtilities ? (
             <>
               {computerPicker}
+              {showMonitorLink ? (
+                <Link
+                  className={buttonClassName({
+                    size: "compact",
+                    tone: "subtle",
+                  })}
+                  to={monitorHref}
+                >
+                  <Icon icon={Activity01Icon} size={14} />
+                  <span>{t(m.monitor)}</span>
+                  {hasLoadedModel ? (
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 shrink-0 rounded-full bg-app-success"
+                    />
+                  ) : null}
+                </Link>
+              ) : null}
               {showHeaderUtilities && canRecheck ? (
                 <Button
                   loading={refresh.isPending}

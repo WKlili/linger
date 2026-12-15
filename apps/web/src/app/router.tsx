@@ -830,6 +830,14 @@ function createSettingsRoute(): RouteObject {
       },
       {
         lazy: async () => ({
+          Component: (
+            await import("@/features/local-models/monitor/local-model-monitor-page")
+          ).LocalModelMonitorPage,
+        }),
+        path: "models/monitor",
+      },
+      {
+        lazy: async () => ({
           Component: (await import("@/features/settings/phones-settings-page"))
             .PhonesSettingsPage,
         }),

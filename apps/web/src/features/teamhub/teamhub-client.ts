@@ -41,6 +41,7 @@ export interface TeamHubClient
   extends TeamHubExternalSourceClient, TeamHubPersonalProfileClient {
   /** The typed TeamHub API for features that call a contract path directly. */
   api: TeamHubApi;
+  reportAuthenticationRequired?: (reason: TeamHubAuthenticationReason) => void;
   roomHistory: TeamHubRoomHistory;
   getPersonalKnowledgeGraphVisualization(tenantId: string): Promise<string>;
   uploadPersonalWikiDocument(
@@ -134,6 +135,7 @@ export function createHttpTeamHubClient(
 
   return {
     api,
+    reportAuthenticationRequired: onAuthenticationRequired,
     roomHistory: createTeamHubRoomHistory(api),
     ...externalSources,
     ...personalProfile,

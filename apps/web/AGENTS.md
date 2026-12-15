@@ -264,7 +264,18 @@ computer` group. An absent model is downloadable unless the Computer refuses
   fresh `POST .../local-models` memory snapshot for the owner, while
   `LOCAL_COMPUTER_OFFLINE` disables BYOK edits immediately. A Computer's detail
   on the Computers page links here, reads `model-source` for its active runtime
-  pill, and reads no local model library state itself.
+  pill, and reads no local model library state itself. Live local model and
+  hardware telemetry lives on its own lazy-loaded sub-route at
+  `/t/:tenantId/settings/models/monitor` (`src/features/local-models/monitor/`,
+  zero static imports on the initial JS graph), reachable via the owner-only
+  `Monitor` header link (with a live dot when any local model is loaded), the
+  `AdvancedDialog` footer link, and the online Computer detail's System card;
+  `My Models` rows stay unchanged. It streams 1 Hz `LocalModelTelemetrySnapshot`
+  frames via `openEventStream`, pauses to 0 Hz when hidden or paused, renders
+  pure SVG dual-layer speed sparklines and a 270-degree Context Fill donut,
+  adapts hardware cards to discrete GPUs vs Apple Silicon unified memory, and
+  supports both Light and Black themes via `--monitor-*` tokens in
+  `visual-theme.css`.
 - `src/features/voice-settings`: Settings › Voice (`settings/voice`), the only
   place voice models live; Settings › Models has no voice tab or
   sections. One `Voice mode` segmented control (`SegmentedTabs`, `Local` |

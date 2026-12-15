@@ -69,6 +69,7 @@ export function ComputerDetail({
   browserConnection,
   cliInstallAvailable = true,
   computer: latestComputer,
+  localModelMonitorHref,
   localModelsHref,
   onConnect,
   onRemove,
@@ -84,6 +85,8 @@ export function ComputerDetail({
   /** Whether the active server ships the standalone CLI daemon (`linger-computer`). */
   cliInstallAvailable?: boolean;
   computer: LocalComputer;
+  /** Where this Computer's live local model monitor page is. */
+  localModelMonitorHref?: string;
   /** Where this Computer's Local models page is; the page owns the route. */
   localModelsHref?: string;
   onConnect?: () => void;
@@ -183,6 +186,26 @@ export function ComputerDetail({
                   </span>
                   <span className="mt-0.5 block truncate text-xs text-muted-foreground">
                     {t(computersMessages.manageLocalModelsHint)}
+                  </span>
+                </span>
+                <Icon
+                  className="shrink-0 text-muted-foreground/45 transition-transform duration-150 group-hover/row:translate-x-0.5 group-hover/row:text-muted-foreground motion-reduce:transition-none"
+                  icon={ArrowRight01Icon}
+                  size={15}
+                />
+              </Link>
+            ) : null}
+            {!offline && localModelMonitorHref ? (
+              <Link
+                className="group/row flex min-h-14 w-full items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
+                to={localModelMonitorHref}
+              >
+                <span className="min-w-0 flex-1 text-left">
+                  <span className="block truncate text-sm font-medium text-foreground">
+                    {t(computersMessages.liveModelMonitor)}
+                  </span>
+                  <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                    {t(computersMessages.liveModelMonitorHint)}
                   </span>
                 </span>
                 <Icon
