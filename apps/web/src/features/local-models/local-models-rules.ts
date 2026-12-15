@@ -742,12 +742,14 @@ export function parseLocalModelRefusalDetails(
     } else if (
       entry.field === "need_bytes" ||
       entry.field === "free_bytes" ||
+      entry.field === "have_bytes" ||
       entry.field === "shortfall_bytes"
     ) {
       const value = Number(entry.reason);
       if (Number.isSafeInteger(value) && value >= 0) {
         if (entry.field === "need_bytes") parsed.needBytes = value;
-        else if (entry.field === "free_bytes") parsed.freeBytes = value;
+        else if (entry.field === "free_bytes" || entry.field === "have_bytes")
+          parsed.freeBytes = value;
         else parsed.shortfallBytes = value;
         hasAny = true;
       }
@@ -1013,4 +1015,133 @@ export function localSwitchTargets(view: LocalModelsView): LocalModel[] {
  */
 export function localSwitchTarget(view: LocalModelsView) {
   return localSwitchTargets(view)[0];
+}
+
+export interface MemoryTarget {
+  modelId: string;
+  modelName: string;
+  needBytes: number;
+  haveBytes: number;
+  poolId?: string;
+  switchSource?: boolean;
+  observedAt?: string;
+  snapshotId?: string;
+}
+
+/** A refusal can name a different pool and minimum than the catalog estimate. */
+export function memoryTarget(
+  view: LocalModelsView,
+  model: LocalModel,
+  refusal?: LocalModelRefusalDetails,
+  switchSource?: boolean,
+): MemoryTarget {
+  const reason =
+    model.availability.reason?.code === "MEMORY_INSUFFICIENT"
+      ? model.availability.reason
+      : undefined;
+  const error =
+    model.error?.code === "LOAD_NO_ROOM" ||
+    model.error?.code === "MEMORY_INSUFFICIENT"
+      ? model.error
+      : undefined;
+  const have = refusal?.freeBytes ?? error?.free_bytes ?? reason?.have_bytes;
+  const kind =
+    reason?.memory_kind === "vram"
+      ? "gpu"
+      : reason?.memory_kind === "ram"
+        ? "system"
+        : reason?.memory_kind;
+  const candidates = view.pools.filter((pool) => !kind || pool.kind === kind);
+  if (kind && !candidates.length) {
+    candidates.push(...view.pools.filter((pool) => pool.kind === "unified"));
+  }
+  const pool =
+    poolOf(view, refusal?.pool ?? error?.pool) ??
+    candidates.find((pool) => pool.id === model.pool) ??
+    candidates.find((pool) => poolFreeBytes(pool) === have) ??
+    candidates.sort((a, b) => poolFreeBytes(b) - poolFreeBytes(a))[0];
+  return {
+    modelId: model.id,
+    modelName: modelBaseName(model),
+    needBytes:
+      refusal?.needBytes ??
+      error?.need_bytes ??
+      reason?.need_bytes ??
+      requiredLoadBytes(model),
+    haveBytes: have ?? (pool ? poolFreeBytes(pool) : 0),
+    poolId: pool?.id,
+    switchSource,
+    observedAt: view.observed_at,
+    snapshotId: view.snapshot_id,
+  };
+}
+
+export interface ExternalMemoryApp {
+  appId?: string;
+  blockReason?: string;
+  bytes: number;
+  canClose: boolean;
+  key: string;
+  name: string;
+  processCount: number;
+  ramBytes: number;
+  vramBytes: number;
+}
+
+export function hasExternalHolders(view: LocalModelsView): boolean {
+  return (
+    view.available && view.pools.some((pool) => pool.external_holders?.length)
+  );
+}
+
+/** A dual-pool app reports the same RAM/VRAM totals in both rows. Only
+ * its bytes in the target pool count toward a particular model's deficit. */
+export function collectExternalMemoryApps(
+  view: LocalModelsView,
+  poolId?: string,
+): ExternalMemoryApp[] {
+  const apps = new Map<string, ExternalMemoryApp>();
+  const visible = new Set<string>();
+  for (const pool of view.pools) {
+    if (poolId && pool.id !== poolId) continue;
+    const gpu = pool.kind === "gpu";
+    const threshold = (gpu ? 64 : 256) * 1024 ** 2;
+    for (const holder of pool.external_holders ?? []) {
+      const key = holder.app_id ?? `legacy:${pool.id}:${holder.name}`;
+      if (holder.bytes >= threshold) visible.add(key);
+      const prior = apps.get(key);
+      const ramBytes = Math.max(
+        prior?.ramBytes ?? 0,
+        holder.ram_bytes ?? (gpu ? 0 : holder.bytes),
+      );
+      const vramBytes = Math.max(
+        prior?.vramBytes ?? 0,
+        holder.vram_bytes ?? (gpu ? holder.bytes : 0),
+      );
+      apps.set(key, {
+        key,
+        appId: holder.app_id,
+        name: holder.name,
+        bytes:
+          poolId || pool.kind === "unified"
+            ? holder.bytes
+            : Math.max(holder.bytes, ramBytes + vramBytes),
+        ramBytes,
+        vramBytes,
+        canClose:
+          Boolean(holder.app_id) &&
+          holder.can_close === true &&
+          prior?.canClose !== false,
+        blockReason: holder.block_reason ?? prior?.blockReason,
+        processCount: Math.max(
+          prior?.processCount ?? 1,
+          holder.process_count ?? 1,
+        ),
+      });
+    }
+  }
+  return [...apps.values()]
+    .filter((app) => visible.has(app.key))
+    .sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name))
+    .slice(0, 10);
 }

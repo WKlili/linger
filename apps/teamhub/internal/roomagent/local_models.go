@@ -121,3 +121,69 @@ func localModelActionRefusal(value nodeservicesinternal.LocalModelActionRefusal)
 	}
 	return refusal
 }
+
+// LocalModelsCloseAppsCommand asks the owner's connected Computer to close
+// selected external apps from a local-models snapshot.
+type LocalModelsCloseAppsCommand struct {
+	TenantID, OwnerActorID, ComputerID string
+	SnapshotID                         string
+	AppIDs                             []string
+	Mode                               string
+}
+
+// LocalModelsCloseAppsError carries the stable refusal code from Agent Management.
+type LocalModelsCloseAppsError struct {
+	Code string
+}
+
+// Error returns the close-apps refusal code.
+func (e *LocalModelsCloseAppsError) Error() string { return e.Code }
+
+// LocalModelsCloseAppsManagement closes owner-selected external apps on a
+// connected Computer to free memory for local models.
+type LocalModelsCloseAppsManagement interface {
+	CloseLocalModelsApps(ctx context.Context, command LocalModelsCloseAppsCommand) (*nodeservicesinternal.LocalModelsCloseAppsResponse, error)
+}
+
+// CloseLocalModelsApps forwards one owner-authorized close-apps request to
+// Agent Management and returns the Computer's synchronous close result.
+func (g *HTTPGateway) CloseLocalModelsApps(ctx context.Context, command LocalModelsCloseAppsCommand) (*nodeservicesinternal.LocalModelsCloseAppsResponse, error) {
+	if !opaqueIDPattern.MatchString(command.TenantID) || !opaqueIDPattern.MatchString(command.OwnerActorID) || !opaqueIDPattern.MatchString(command.ComputerID) {
+		return nil, ErrLocalComputerNotFound
+	}
+	request := nodeservicesinternal.LocalModelsCloseAppsRequest{
+		SnapshotId: command.SnapshotID,
+		AppIds:     append([]string(nil), command.AppIDs...),
+		Mode:       nodeservicesinternal.LocalModelsCloseAppsMode(command.Mode),
+	}
+	response, err := g.localModelsClient.CloseLocalComputerAppsWithResponse(ctx, command.TenantID, command.OwnerActorID, command.ComputerID, request)
+	if err != nil {
+		return nil, fmt.Errorf("local-models close-apps: %w", err)
+	}
+	switch response.StatusCode() {
+	case http.StatusOK:
+		if result := response.JSON200; result != nil && result.ComputerId == command.ComputerID && result.SnapshotId == command.SnapshotID && result.Mode == request.Mode {
+			return result, nil
+		}
+		return nil, &LocalModelsCloseAppsError{Code: "LOCAL_MODEL_ACTION_FAILED"}
+	case http.StatusBadRequest:
+		return nil, &LocalModelsCloseAppsError{Code: "INVALID_REQUEST"}
+	case http.StatusForbidden:
+		return nil, &LocalModelsCloseAppsError{Code: "LOCAL_MODEL_ACTION_FORBIDDEN"}
+	case http.StatusNotFound:
+		return nil, ErrLocalComputerNotFound
+	case http.StatusConflict:
+		if response.JSON409 != nil {
+			return nil, &LocalModelsCloseAppsError{Code: response.JSON409.Error.Code}
+		}
+	case http.StatusBadGateway:
+		return nil, &LocalModelsCloseAppsError{Code: "LOCAL_MODEL_ACTION_FAILED"}
+	case http.StatusServiceUnavailable:
+		if response.JSON503 != nil && response.JSON503.Error.Code == "LOCAL_COMPUTER_OFFLINE" {
+			return nil, ErrLocalComputerOffline
+		}
+	case http.StatusGatewayTimeout:
+		return nil, ErrLocalModelsTimeout
+	}
+	return nil, fmt.Errorf("AgentManagement returned status %d for local-models close-apps", response.StatusCode())
+}

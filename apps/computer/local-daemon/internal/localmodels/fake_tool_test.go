@@ -60,6 +60,9 @@ func runFakeTool(args []string) int {
 	if len(args) >= 6 && strings.Join(args[:5], " ") == "-P -s -m localmodels setup" {
 		return runFakeSetupTool(state, args[5:])
 	}
+	if len(args) >= 5 && strings.Join(args[:5], " ") == "-P -s -m localmodels close-apps" {
+		return runFakeCloseAppsTool(state, args[5:])
+	}
 	if len(args) < 6 || strings.Join(args[:5], " ") != "-P -s -m localmodels library" {
 		fmt.Fprintln(os.Stderr, "unexpected invocation", args)
 		return 3

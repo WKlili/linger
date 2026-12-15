@@ -118,7 +118,24 @@ Progress and outcomes travel back only as snapshots:
    Pool `external_holders` is sent only when `service_features` declares
    `local_models_external_holders` (to every Computer, which ignores unknown
    features); otherwise the Daemon strips it. `[]` means localmodels found no
-   closeable app, while an absent field means not reported.
+   closeable app, while an absent field means not reported. Extended memory
+   reclaim metadata (`snapshot_id`, `snapshot_expires_at`, and per-holder
+   `app_id`, `ram_bytes`, `vram_bytes`, `process_count`, `can_close`,
+   `block_reason`, `category`) travels only when `service_features` declares
+   `local_models_memory_reclaim`; otherwise the Daemon strips those fields for
+   older Agent Services, and raw process IDs never leave the Computer. TeamHub
+   also strips those fields from `getLocalComputerModels` responses for
+   non-owner viewers. To reclaim memory, the Computer owner calls
+   `closeLocalComputerApps`
+   (`POST /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/close-apps`),
+   which TeamHub forwards to Node Services `closeLocalComputerApps`
+   (`POST /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/close-apps`).
+   Agent Service sends `execute` with kind `local_models_close_apps` only to
+   Computer 0.80.0 and later (`FIRST_LOCAL_MODELS_CLOSE_APPS_COMPUTER_VERSION`);
+   an older Computer or an older `localmodels` tool without `close-apps`
+   refuses with `CLOSE_APPS_UNSUPPORTED`. The Daemon runs
+   `localmodels close-apps`, refreshes the library snapshot before replying,
+   and answers `executed` with `LocalModelsCloseAppsResult`.
    `service_features` also declares `local_model_unavailable`,
    `model_gateway_unavailable`, `byok_authentication_failed`,
    `dynamic_reasoning_efforts`, `byok_concurrency`, `runtime_available_version`,

@@ -1722,7 +1722,50 @@
     "statusStopped": "已停止",
     "statusStoppedAutoStart": "已停止，用到时自动启动",
     "actionResume": "继续",
-    "resumeModel": "继续 {name}"
+    "resumeModel": "继续 {name}",
+    "refusalCloseAppsUnsupported": "请先更新这台电脑上的 Linger 和 localmodels，再从这里关闭应用。",
+    "refusalCloseAppsSnapshotStale": "应用列表已刷新，请重新选择要关闭的应用。",
+    "refusalCloseAppsAppNotCloseable": "部分所选应用无法通过 Linger 关闭。",
+    "freeUpMemory": "释放内存",
+    "freeUpMemoryEllipsis": "释放内存…",
+    "freeUpMemoryTitleForModel": "为 {name} 释放内存",
+    "freeUpMemoryLegacyDescription": "请在 {computer} 上退出应用，然后在这里重新检测内存。",
+    "freeUpMemoryProgressSummary": "可用 {projected} / 需要 {need}",
+    "freeUpMemoryNeedMore": "还需 {remaining}",
+    "freeUpMemoryEnough": "内存充足",
+    "freeUpMemoryCaption": "当前可用：{have} · 已选释放：+{selected}",
+    "freeUpMemorySelectedSummary": "已选释放：{selected}",
+    "freeUpMemoryAppsHeading": "占用内存的应用",
+    "freeUpMemoryProcessCount": {
+      "other": "{count} 个进程"
+    },
+    "freeUpMemoryRamVramSplit": "{ram} 内存 · {vram} 显存",
+    "freeUpMemoryEmpty": "当前没有占用大量内存的应用。",
+    "freeUpMemoryBlockWslVm": "由适用于 Linux 的 Windows 子系统管理",
+    "freeUpMemoryBlockElevatedAdmin": "以管理员权限运行",
+    "freeUpMemoryBlockSystemProtected": "受保护的系统进程",
+    "freeUpMemoryBlockOtherUser": "属于其他用户账户",
+    "freeUpMemoryBlockSelfProtected": "Linger 运行必需",
+    "freeUpMemoryBlockGeneric": "无法从 Linger 关闭",
+    "freeUpMemoryCloseSelection": "请求所选应用退出",
+    "freeUpMemoryCloseSelected": {
+      "other": "请求 {count} 个应用退出"
+    },
+    "freeUpMemoryClosing": "正在关闭…",
+    "freeUpMemoryStatusClosed": "已关闭",
+    "freeUpMemoryStatusStillRunning": "仍在运行",
+    "freeUpMemoryStatusAccessDenied": "权限不足",
+    "freeUpMemoryStillRunningNotice": {
+      "other": "{names} 尚未关闭，可能存在未保存的内容或忽略了正常退出请求。"
+    },
+    "freeUpMemoryForceCloseEllipsis": "强制关闭…",
+    "freeUpMemoryForceConfirmTitle": "确定要强制关闭应用？",
+    "freeUpMemoryForceConfirmBody": "强制关闭会立即终止 {names}，未保存的更改可能会丢失。",
+    "freeUpMemoryForceCloseCount": {
+      "other": "强制关闭 {count} 个应用"
+    },
+    "freeUpMemoryForceClosing": "正在强制关闭…",
+    "freeUpMemoryStartModel": "启动 {name}"
   },
   "runtimeStatus": {
     "stateCanceled": "已取消",

@@ -1184,3 +1184,101 @@ func TestMapStatusRejectsTotalRowDropAndAllowsEmptyCatalog(t *testing.T) {
 		}
 	})
 }
+
+func TestMapStatusParsesMemoryReclaimFieldsAndDropsPIDs(t *testing.T) {
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	raw := []byte(`{
+		"schema": "localmodels.library-status/v1",
+		"tool_version": "0.1.0.dev120",
+		"observed_at": "2026-12-15T10:00:00Z",
+		"snapshot_id": "0123456789abcdef0123456789abcdef",
+		"snapshot_expires_at": "2026-12-15T10:01:00Z",
+		"host": {"platform": "linux", "arch": "x86_64", "os_label": "Linux", "engine_label": "llama.cpp", "ram_total_bytes": 34359738368, "disk_free_bytes": 10737418240, "gpus": []},
+		"pools": [{
+			"id": "system",
+			"total_bytes": 34359738368,
+			"used_bytes": 10737418240,
+			"holders": [],
+			"external_holders": [
+				{
+					"app_id": "app_0123456789abcdef",
+					"name": "Google Chrome",
+					"bytes": 4294967296,
+					"ram_bytes": 4000000000,
+					"vram_bytes": 294967296,
+					"process_count": 14,
+					"can_close": true,
+					"block_reason": null,
+					"category": "browser",
+					"pids": [101, 102, 103]
+				},
+				{
+					"app_id": "app_fedcba9876543210",
+					"name": "WSL VM",
+					"bytes": 2147483648,
+					"can_close": false,
+					"block_reason": "wsl_vm",
+					"category": "vm_container"
+				},
+				{
+					"name": "Legacy Holder",
+					"bytes": 536870912
+				}
+			]
+		}],
+		"models": []
+	}`)
+
+	snap, err := mapStatus(raw, now)
+	if err != nil {
+		t.Fatalf("mapStatus() error = %v", err)
+	}
+	if snap.SnapshotID != "0123456789abcdef0123456789abcdef" || snap.SnapshotExpiresAt != "2026-12-15T10:01:00Z" {
+		t.Fatalf("snapshot metadata = (%q, %q)", snap.SnapshotID, snap.SnapshotExpiresAt)
+	}
+	holders := snap.Pools[0].ExternalHolders
+	if len(holders) != 3 {
+		t.Fatalf("len(external_holders) = %d, want 3", len(holders))
+	}
+	chrome := holders[0]
+	if chrome.AppID != "app_0123456789abcdef" || chrome.Name != "Google Chrome" || chrome.Bytes != 4294967296 ||
+		chrome.RamBytes == nil || *chrome.RamBytes != 4000000000 ||
+		chrome.VramBytes == nil || *chrome.VramBytes != 294967296 ||
+		chrome.ProcessCount == nil || *chrome.ProcessCount != 14 ||
+		chrome.CanClose == nil || !*chrome.CanClose ||
+		chrome.BlockReason != "" || chrome.Category != "browser" {
+		t.Fatalf("chrome holder = %+v", chrome)
+	}
+	wsl := holders[1]
+	if wsl.CanClose == nil || *wsl.CanClose || wsl.BlockReason != "wsl_vm" || wsl.Category != "vm_container" {
+		t.Fatalf("wsl holder = %+v", wsl)
+	}
+	legacy := holders[2]
+	if legacy.Name != "Legacy Holder" || legacy.Bytes != 536870912 || legacy.AppID != "" || legacy.CanClose != nil {
+		t.Fatalf("legacy holder = %+v", legacy)
+	}
+	encoded, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"pids"`) || strings.Contains(string(encoded), "101") {
+		t.Fatalf("raw pids leaked onto wire snapshot: %s", encoded)
+	}
+}
+
+func TestMapStatusIgnoresMalformedOptionalMemoryMetadata(t *testing.T) {
+	doc := `{"schema":"localmodels.library-status/v1","tool_version":"1.0","snapshot_id":42,"snapshot_expires_at":true,
+		"host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","gpus":[]},
+		"pools":[{"id":"system","total_bytes":5000,"used_bytes":1000,"holders":[],"external_holders":[{
+			"name":"Editor","bytes":1000,"app_id":false,"ram_bytes":-1,"vram_bytes":"invalid","process_count":10001,
+			"can_close":null,"block_reason":"bad value","category":9
+		}]}],"models":[]}`
+	snapshot, err := mapStatus([]byte(doc), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []wire.LocalModelPoolExternalHolder{{Name: "Editor", Bytes: 1000}}
+	if snapshot.SnapshotID != "" || snapshot.SnapshotExpiresAt != "" || len(snapshot.Pools) != 1 || !reflect.DeepEqual(snapshot.Pools[0].ExternalHolders, want) {
+		t.Fatalf("malformed optional fields affected snapshot: %+v", snapshot)
+	}
+}

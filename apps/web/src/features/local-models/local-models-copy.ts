@@ -30,6 +30,9 @@ const actionRefusals: Record<
   Message<string>
 > = {
   AGENT_HAS_ACTIVE_RUNS: m.refusalAgentHasActiveRuns,
+  CLOSE_APPS_APP_NOT_CLOSEABLE: m.refusalCloseAppsAppNotCloseable,
+  CLOSE_APPS_SNAPSHOT_STALE: m.refusalCloseAppsSnapshotStale,
+  CLOSE_APPS_UNSUPPORTED: m.refusalCloseAppsUnsupported,
   ENGINE_UPGRADE_UNSUPPORTED: m.refusalEngineUpgradeUnsupported,
   LOCAL_COMPUTER_OFFLINE: m.refusalOffline,
   LOCAL_MODEL_ACTION_FAILED: m.refusalActionFailed,
@@ -660,3 +663,23 @@ export const byokProtocolLabels: Record<Schemas["ByokProtocol"], string> = {
   "openai-chat": "OpenAI Chat Completions",
   "openai-responses": "OpenAI Responses",
 };
+
+const externalHolderBlockReasons: Record<string, Message<string>> = {
+  elevated_admin: m.freeUpMemoryBlockElevatedAdmin,
+  other_user: m.freeUpMemoryBlockOtherUser,
+  self_protected: m.freeUpMemoryBlockSelfProtected,
+  system_protected: m.freeUpMemoryBlockSystemProtected,
+  wsl_vm: m.freeUpMemoryBlockWslVm,
+};
+
+/** Clear explanation for why an external app cannot be closed from Linger. */
+export function externalHolderBlockReasonCopy(
+  reason: string | undefined,
+  t: Translate,
+): string {
+  return t(
+    reason && Object.hasOwn(externalHolderBlockReasons, reason)
+      ? externalHolderBlockReasons[reason]!
+      : m.freeUpMemoryBlockGeneric,
+  );
+}

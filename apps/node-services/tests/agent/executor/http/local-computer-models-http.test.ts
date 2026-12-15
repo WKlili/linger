@@ -3,14 +3,18 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createLocalComputerRouteHandlers,
   LocalComputerHttpError,
+  registerLocalComputerCloseAppsRoutes,
   registerLocalComputerModelRoutes,
 } from "../../../../src/agent/executor/http/local-computer-http.js";
 import {
   LocalComputerCapabilityError,
   LocalComputerNotFoundError,
   LocalComputerOfflineError,
+  LocalModelsCloseAppsError,
   type LocalComputerManagement,
+  type LocalModelsCloseAppsCommand,
 } from "../../../../src/agent/runner-gateway/local-computer-management.js";
+import type { LocalModelsCloseAppsResult } from "@linger/wire-contracts/runner-gateway/types";
 import {
   LocalModelsActionTimeoutError,
   type LocalModelActionAck,
@@ -253,6 +257,173 @@ describe("Agent Management local-models action route", () => {
       expect(await badResp.json()).toEqual({
         code: "INVALID_LOCAL_MODEL_ACTION",
       });
+    }
+  });
+});
+
+describe("Agent Management local-models close-apps route", () => {
+  const closePath =
+    "/v1/tenants/tenant-1/owners/actor-1/local-computers/computer-1/local-models/close-apps";
+  const snapshotId = "0123456789abcdef0123456789abcdef";
+
+  const createCloseApp = (
+    closeLocalModelsApps: (
+      command: LocalModelsCloseAppsCommand,
+    ) => Promise<LocalModelsCloseAppsResult>,
+  ) => {
+    const handlers = createLocalComputerRouteHandlers({
+      localComputerManagement: {
+        closeLocalModelsApps,
+      } as unknown as LocalComputerManagement,
+      pathId: (context, name) => context.req.param(name) ?? "",
+      readJsonBody: (context) => context.req.json(),
+    });
+    const app = new Hono();
+    registerLocalComputerCloseAppsRoutes(app, handlers);
+    app.onError((error, context) =>
+      error instanceof LocalComputerHttpError
+        ? context.json({ code: error.errorCode }, error.status)
+        : context.json({ code: "internal" }, 500),
+    );
+    return app;
+  };
+
+  const postClose = (app: Hono, body: unknown) =>
+    app.request(closePath, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  it("validates payload and forwards close-apps requests", async () => {
+    const closeFn = vi.fn(
+      async (): Promise<LocalModelsCloseAppsResult> => ({
+        snapshot_id: snapshotId,
+        mode: "graceful",
+        all_closed: true,
+        available_bytes: 10_000_000_000,
+        results: [{ app_id: "app_0123456789abcdef", status: "closed" }],
+      }),
+    );
+    const app = createCloseApp(closeFn);
+    const ok = await postClose(app, {
+      snapshot_id: snapshotId,
+      app_ids: ["app_0123456789abcdef"],
+      mode: "graceful",
+    });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({
+      computer_id: "computer-1",
+      all_closed: true,
+    });
+    expect(closeFn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId: "tenant-1",
+        ownerActorId: "actor-1",
+        computerId: "computer-1",
+        snapshotId,
+        appIds: ["app_0123456789abcdef"],
+        mode: "graceful",
+      }),
+    );
+
+    for (const bad of [
+      {
+        snapshot_id: "short",
+        app_ids: ["app_0123456789abcdef"],
+        mode: "graceful",
+      },
+      { snapshot_id: snapshotId, app_ids: [], mode: "graceful" },
+      {
+        snapshot_id: snapshotId,
+        app_ids: ["app_0123456789abcdef", "app_0123456789abcdef"],
+        mode: "graceful",
+      },
+      { snapshot_id: snapshotId, app_ids: ["not_an_app"], mode: "graceful" },
+      {
+        snapshot_id: snapshotId,
+        app_ids: ["app_0123456789abcdef"],
+        mode: "kill",
+      },
+      {
+        snapshot_id: snapshotId,
+        app_ids: ["app_0123456789abcdef"],
+        mode: "force",
+        extra: 1,
+      },
+    ]) {
+      const resp = await postClose(app, bad);
+      expect(resp.status, JSON.stringify(bad)).toBe(400);
+    }
+  });
+
+  it("maps close-apps errors to HTTP statuses", async () => {
+    for (const [error, status, code] of [
+      [new LocalComputerNotFoundError(), 404, "LOCAL_COMPUTER_NOT_FOUND"],
+      [new LocalComputerOfflineError(), 503, "LOCAL_COMPUTER_OFFLINE"],
+      [
+        new LocalModelsCloseAppsError(
+          "CLOSE_APPS_UNSUPPORTED",
+          "upgrade",
+          false,
+        ),
+        409,
+        "CLOSE_APPS_UNSUPPORTED",
+      ],
+      [
+        new LocalModelsCloseAppsError(
+          "CLOSE_APPS_SNAPSHOT_STALE",
+          "stale",
+          false,
+        ),
+        409,
+        "CLOSE_APPS_SNAPSHOT_STALE",
+      ],
+      [
+        new LocalModelsCloseAppsError(
+          "CLOSE_APPS_APP_NOT_CLOSEABLE",
+          "blocked",
+          false,
+        ),
+        409,
+        "CLOSE_APPS_APP_NOT_CLOSEABLE",
+      ],
+      [
+        new LocalModelsCloseAppsError(
+          "LOCAL_MODELS_CLOSE_APPS_TIMEOUT",
+          "timeout",
+          true,
+        ),
+        504,
+        "LOCAL_MODEL_ACTION_UNCONFIRMED",
+      ],
+      [
+        new LocalModelsCloseAppsError("TOOL_FAILED", "failed", true),
+        502,
+        "LOCAL_MODEL_ACTION_FAILED",
+      ],
+      [
+        new LocalModelsCloseAppsError(
+          "LOCAL_MODEL_ACTION_FORBIDDEN",
+          "denied",
+          false,
+        ),
+        403,
+        "LOCAL_MODEL_ACTION_FORBIDDEN",
+      ],
+    ] as const) {
+      const resp = await postClose(
+        createCloseApp(async () => {
+          throw error;
+        }),
+        {
+          snapshot_id: snapshotId,
+          app_ids: ["app_0123456789abcdef"],
+          mode: "force",
+        },
+      );
+      expect(resp.status).toBe(status);
+      expect(await resp.json()).toEqual({ code });
     }
   });
 });

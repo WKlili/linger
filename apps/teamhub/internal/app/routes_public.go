@@ -195,6 +195,7 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/kit-update/actions", nil, session, a.actOnLocalComputerModelsKitUpdate),
 		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/local-models", nil, session, a.getLocalComputerModels),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/local-models", nil, session, a.refreshLocalComputerModels),
+		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/close-apps", nil, session, a.closeLocalComputerApps),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/:modelId/actions", nil, session, a.actOnLocalComputerModel),
 		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/local-speech", nil, session, a.requireLocalSpeech, a.getLocalComputerSpeech),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/local-speech", nil, session, a.requireLocalSpeech, a.refreshLocalComputerSpeech),

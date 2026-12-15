@@ -102,11 +102,14 @@ func legacyLocalAgentTargetIndex(models []httpapi.LocalModel) int {
 }
 
 var (
-	localModelIDPattern            = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
-	localModelPoolIDPattern        = regexp.MustCompile(`^(gpu:(0|[1-9][0-9]{0,2})|system|unified)$`)
-	localModelSourceURLPattern     = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
-	localModelGroupIDPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,119}$`)
-	localModelBlockedReasonPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	localModelIDPattern                  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
+	localModelPoolIDPattern              = regexp.MustCompile(`^(gpu:(0|[1-9][0-9]{0,2})|system|unified)$`)
+	localModelSourceURLPattern           = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
+	localModelGroupIDPattern             = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,119}$`)
+	localModelBlockedReasonPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	localModelSnapshotIDPattern          = regexp.MustCompile(`^[0-9a-f]{24,64}$`)
+	localModelExternalAppIDPattern       = regexp.MustCompile(`^app_[0-9a-f]{16}$`)
+	localModelExternalHolderTokenPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 )
 
 // localModelRefusalCodes maps the Computer's refusals a Human can act on to
@@ -145,6 +148,9 @@ var localModelsErrorMessages = map[httpapi.LocalModelsErrorCode]string{
 	httpapi.LocalModelsErrorCodeENGINEUPGRADEUNSUPPORTED:           "This Computer does not support in-place inference engine upgrades yet",
 	httpapi.LocalModelsErrorCodeMODELBUSY:                          "This model is currently answering an active request",
 	httpapi.LocalModelsErrorCodeAGENTHASACTIVERUNS:                 "Active Agent runs are using this model",
+	httpapi.LocalModelsErrorCodeCLOSEAPPSUNSUPPORTED:               "Update Linger and localmodels on this Computer to close apps from here",
+	httpapi.LocalModelsErrorCodeCLOSEAPPSSNAPSHOTSTALE:             "The app list has refreshed; select apps again to close them",
+	httpapi.LocalModelsErrorCodeCLOSEAPPSAPPNOTCLOSEABLE:           "One or more selected apps cannot be closed from Linger",
 	httpapi.LocalModelsErrorCodeLOCALMODELACTIONFAILED:             "The Computer could not start this action",
 	httpapi.LocalModelsErrorCodeLOCALMODELACTIONUNCONFIRMED:        "The Computer did not confirm the action in time",
 	httpapi.LocalModelsErrorCodeLOCALMODELSSERVICEUNAVAILABLE:      "Local models are unavailable",
@@ -161,13 +167,15 @@ var localModelsErrorStatuses = map[httpapi.LocalModelsErrorCode]int{
 // storedLocalModelsSnapshot reads a stored snapshot into the public shapes,
 // which match the internal ones field for field.
 type storedLocalModelsSnapshot struct {
-	Available   bool                                      `json:"available"`
-	Reason      *httpapi.LocalModelsViewUnavailableReason `json:"reason"`
-	ObservedAt  *time.Time                                `json:"observed_at"`
-	ToolVersion *string                                   `json:"tool_version"`
-	Pools       []httpapi.LocalModelPool                  `json:"pools"`
-	Models      []httpapi.LocalModel                      `json:"models"`
-	Debug       *httpapi.LocalModelsDebugInfo             `json:"debug,omitempty"`
+	Available         bool                                      `json:"available"`
+	Reason            *httpapi.LocalModelsViewUnavailableReason `json:"reason"`
+	ObservedAt        *time.Time                                `json:"observed_at"`
+	ToolVersion       *string                                   `json:"tool_version"`
+	SnapshotID        *string                                   `json:"snapshot_id,omitempty"`
+	SnapshotExpiresAt *time.Time                                `json:"snapshot_expires_at,omitempty"`
+	Pools             []httpapi.LocalModelPool                  `json:"pools"`
+	Models            []httpapi.LocalModel                      `json:"models"`
+	Debug             *httpapi.LocalModelsDebugInfo             `json:"debug,omitempty"`
 }
 
 // getLocalComputerModels shows a Computer's last reported model library to
@@ -226,6 +234,10 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 		return httpapi.LocalModelsView{}, err
 	}
 	view.Available, view.Reason, view.ObservedAt, view.ToolVersion = snapshot.Available, snapshot.Reason, snapshot.ObservedAt, snapshot.ToolVersion
+	if view.ViewerIsOwner {
+		view.SnapshotId = snapshot.SnapshotID
+		view.SnapshotExpiresAt = snapshot.SnapshotExpiresAt
+	}
 	if snapshot.Debug != nil {
 		debugCopy := *snapshot.Debug
 		if !view.ViewerIsOwner {
@@ -234,7 +246,25 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 		view.Debug = &debugCopy
 	}
 	if snapshot.Pools != nil {
-		view.Pools = snapshot.Pools
+		if view.ViewerIsOwner {
+			view.Pools = snapshot.Pools
+		} else {
+			pools := make([]httpapi.LocalModelPool, len(snapshot.Pools))
+			for i, pool := range snapshot.Pools {
+				if pool.ExternalHolders != nil {
+					stripped := make([]httpapi.LocalModelPoolExternalHolder, len(*pool.ExternalHolders))
+					for j, holder := range *pool.ExternalHolders {
+						stripped[j] = httpapi.LocalModelPoolExternalHolder{
+							Name:  holder.Name,
+							Bytes: holder.Bytes,
+						}
+					}
+					pool.ExternalHolders = &stripped
+				}
+				pools[i] = pool
+			}
+			view.Pools = pools
+		}
 	}
 	legacyAgentIndex := legacyLocalAgentTargetIndex(snapshot.Models)
 	for index, model := range snapshot.Models {
@@ -336,6 +366,102 @@ func (a *App) refreshLocalComputerModels(c *gin.Context) {
 			ComputerId: computerID, Action: httpapi.LocalModelsRefreshAcceptedRefresh,
 		})
 	})
+}
+
+// closeLocalComputerApps forwards an owner-authorized request to close
+// selected external desktop apps from a snapshot on the owner's Computer.
+func (a *App) closeLocalComputerApps(c *gin.Context) {
+	var request httpapi.LocalModelsCloseAppsRequest
+	if err := decodeJSON(c, &request); err != nil || !validLocalModelsCloseAppsRequest(request) {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Close-apps request is invalid")
+		return
+	}
+	tenantID, computerID := c.Param("tenantId"), c.Param("computerId")
+	viewerID, ok := a.spaceHuman(c, tenantID)
+	if !ok {
+		return
+	}
+	reader := a.localModelsReader()
+	management, hasManagement := a.localComputers.(roomagent.LocalModelsCloseAppsManagement)
+	if reader == nil || !hasManagement {
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELSSERVICEUNAVAILABLE)
+		return
+	}
+	computer, err := reader.GetLocalComputer(c.Request.Context(), computerID)
+	switch {
+	case errors.Is(err, agentruntimestate.ErrNotFound), errors.Is(err, agentruntimestate.ErrInvalid),
+		err == nil && computer.Owner.TenantID != tenantID:
+		a.writeError(c, http.StatusNotFound, "LOCAL_COMPUTER_NOT_FOUND", "Local Computer was not found")
+		return
+	case err != nil:
+		a.internalError(c, "read Local Computer for close-apps", err)
+		return
+	}
+	if computer.Owner.OwnerActorID != viewerID {
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELACTIONFORBIDDEN)
+		return
+	}
+	if !localComputerOnline(computer.Status, computer.LastSeenAt, time.Now()) {
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALCOMPUTEROFFLINE)
+		return
+	}
+	result, err := management.CloseLocalModelsApps(c.Request.Context(), roomagent.LocalModelsCloseAppsCommand{
+		TenantID:     tenantID,
+		OwnerActorID: viewerID,
+		ComputerID:   computerID,
+		SnapshotID:   request.SnapshotId,
+		AppIDs:       request.AppIds,
+		Mode:         string(request.Mode),
+	})
+	if err == nil && result != nil {
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, result)
+		return
+	}
+	var closeErr *roomagent.LocalModelsCloseAppsError
+	switch {
+	case errors.Is(err, roomagent.ErrLocalComputerNotFound):
+		a.writeError(c, http.StatusNotFound, "LOCAL_COMPUTER_NOT_FOUND", "Local Computer was not found")
+	case errors.Is(err, roomagent.ErrLocalComputerOffline):
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALCOMPUTEROFFLINE)
+	case errors.Is(err, roomagent.ErrLocalModelsTimeout):
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELACTIONUNCONFIRMED)
+	case errors.As(err, &closeErr):
+		switch closeErr.Code {
+		case "INVALID_REQUEST":
+			a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Close-apps request is invalid")
+		case "LOCAL_MODEL_ACTION_FORBIDDEN":
+			a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELACTIONFORBIDDEN)
+		case "CLOSE_APPS_UNSUPPORTED":
+			a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeCLOSEAPPSUNSUPPORTED)
+		case "CLOSE_APPS_SNAPSHOT_STALE":
+			a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeCLOSEAPPSSNAPSHOTSTALE)
+		case "CLOSE_APPS_APP_NOT_CLOSEABLE":
+			a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeCLOSEAPPSAPPNOTCLOSEABLE)
+		case "TOOL_NOT_INSTALLED":
+			a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELSUNAVAILABLE)
+		default:
+			a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELACTIONFAILED)
+		}
+	default:
+		a.logger.Error("local_models.close_apps_failed", "computer_id", computerID, "error", err)
+		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELSSERVICEUNAVAILABLE)
+	}
+}
+
+func validLocalModelsCloseAppsRequest(request httpapi.LocalModelsCloseAppsRequest) bool {
+	if !localModelSnapshotIDPattern.MatchString(request.SnapshotId) || !request.Mode.Valid() {
+		return false
+	}
+	if len(request.AppIds) == 0 || len(request.AppIds) > 32 {
+		return false
+	}
+	for index, id := range request.AppIds {
+		if !localModelExternalAppIDPattern.MatchString(id) || slices.Contains(request.AppIds[:index], id) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID string, unloadFirst []string, force bool, deferUntilIdle bool, forceTerminate bool, onAccepted func(computerID string)) {
@@ -593,6 +719,68 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 	}
 	if snapshot.Debug != nil && (!snapshot.Debug.Mode.Valid() || !snapshot.Debug.Source.Valid()) {
 		snapshot.Debug = nil
+	}
+	if snapshot.SnapshotId != nil {
+		trimmed := strings.TrimSpace(*snapshot.SnapshotId)
+		if localModelSnapshotIDPattern.MatchString(trimmed) {
+			snapshot.SnapshotId = &trimmed
+		} else {
+			snapshot.SnapshotId = nil
+			snapshot.SnapshotExpiresAt = nil
+		}
+	} else {
+		snapshot.SnapshotExpiresAt = nil
+	}
+	for i := range snapshot.Pools {
+		pool := &snapshot.Pools[i]
+		if pool.ExternalHolders == nil {
+			continue
+		}
+		sanitized := make([]teamhubinternal.LocalModelPoolExternalHolder, 0, min(len(*pool.ExternalHolders), 256))
+		for _, holder := range *pool.ExternalHolders {
+			if len(sanitized) >= 256 {
+				break
+			}
+			holder.Name = clipLocalModelString(strings.TrimSpace(holder.Name), 200)
+			if holder.Name == "" || holder.Bytes < 0 {
+				continue
+			}
+			if holder.AppId != nil {
+				id := strings.TrimSpace(*holder.AppId)
+				if localModelExternalAppIDPattern.MatchString(id) {
+					holder.AppId = &id
+				} else {
+					holder.AppId = nil
+				}
+			}
+			if holder.RamBytes != nil && *holder.RamBytes < 0 {
+				holder.RamBytes = nil
+			}
+			if holder.VramBytes != nil && *holder.VramBytes < 0 {
+				holder.VramBytes = nil
+			}
+			if holder.ProcessCount != nil && (*holder.ProcessCount < 1 || *holder.ProcessCount > 10000) {
+				holder.ProcessCount = nil
+			}
+			if holder.BlockReason != nil {
+				reason := strings.TrimSpace(*holder.BlockReason)
+				if localModelExternalHolderTokenPattern.MatchString(reason) {
+					holder.BlockReason = &reason
+				} else {
+					holder.BlockReason = nil
+				}
+			}
+			if holder.Category != nil {
+				category := strings.TrimSpace(*holder.Category)
+				if localModelExternalHolderTokenPattern.MatchString(category) {
+					holder.Category = &category
+				} else {
+					holder.Category = nil
+				}
+			}
+			sanitized = append(sanitized, holder)
+		}
+		pool.ExternalHolders = &sanitized
 	}
 	for i := range snapshot.Models {
 		model := &snapshot.Models[i]
@@ -924,9 +1112,40 @@ func validLocalModelsSnapshot(snapshot teamhubinternal.LocalModelsSnapshot) bool
 		(*snapshot.Host.ModelsDir == "" || utf8.RuneCountInString(*snapshot.Host.ModelsDir) > 4096) {
 		return false
 	}
+	if snapshot.SnapshotId != nil && !localModelSnapshotIDPattern.MatchString(*snapshot.SnapshotId) {
+		return false
+	}
 	for _, pool := range snapshot.Pools {
 		if !pool.Kind.Valid() {
 			return false
+		}
+		if pool.ExternalHolders != nil {
+			if len(*pool.ExternalHolders) > 256 {
+				return false
+			}
+			for _, holder := range *pool.ExternalHolders {
+				if holder.Name == "" || holder.Bytes < 0 {
+					return false
+				}
+				if holder.AppId != nil && !localModelExternalAppIDPattern.MatchString(*holder.AppId) {
+					return false
+				}
+				if holder.RamBytes != nil && *holder.RamBytes < 0 {
+					return false
+				}
+				if holder.VramBytes != nil && *holder.VramBytes < 0 {
+					return false
+				}
+				if holder.ProcessCount != nil && (*holder.ProcessCount < 1 || *holder.ProcessCount > 10000) {
+					return false
+				}
+				if holder.BlockReason != nil && !localModelExternalHolderTokenPattern.MatchString(*holder.BlockReason) {
+					return false
+				}
+				if holder.Category != nil && !localModelExternalHolderTokenPattern.MatchString(*holder.Category) {
+					return false
+				}
+			}
 		}
 	}
 	seen := make(map[string]bool, len(snapshot.Models))

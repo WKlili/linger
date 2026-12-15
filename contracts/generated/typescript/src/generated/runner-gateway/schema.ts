@@ -49,6 +49,9 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/CapabilityLocalModelsExecute",
         },
         {
+          $ref: "#/$defs/CapabilityLocalModelsCloseAppsExecute",
+        },
+        {
           $ref: "#/$defs/CapabilityLocalModelsKitExecute",
         },
         {
@@ -179,6 +182,12 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/CapabilityLocalModelsRefused",
         },
         {
+          $ref: "#/$defs/CapabilityLocalModelsCloseAppsSucceeded",
+        },
+        {
+          $ref: "#/$defs/CapabilityLocalModelsCloseAppsFailed",
+        },
+        {
           $ref: "#/$defs/CapabilityLocalModelsKitAccepted",
         },
         {
@@ -305,6 +314,7 @@ export const runnerGatewayEnvelopeSchema = {
         "model_gateway_unavailable",
         "byok_authentication_failed",
         "local_models_external_holders",
+        "local_models_memory_reclaim",
         "runtime_failure_detail",
         "operation_background_wait",
         "dynamic_reasoning_efforts",
@@ -2882,11 +2892,17 @@ export const runnerGatewayEnvelopeSchema = {
     },
     LocalModelPoolExternalHolder: {
       description:
-        "A desktop application outside localmodels holding pool memory, such as a browser, video player, or game, that the user could close.",
+        "A desktop application outside localmodels holding pool memory, such as a browser, video player, or game. Extended fields (app_id, ram_bytes, vram_bytes, process_count, can_close, block_reason, category) travel only when runner.welcome service_features names local_models_memory_reclaim.",
       type: "object",
       additionalProperties: false,
       required: ["name", "bytes"],
       properties: {
+        app_id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+          pattern: "^app_[0-9a-f]{16}$",
+        },
         name: {
           type: "string",
           minLength: 1,
@@ -2894,6 +2910,32 @@ export const runnerGatewayEnvelopeSchema = {
         },
         bytes: {
           $ref: "#/$defs/NonNegativeInteger",
+        },
+        ram_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        vram_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        process_count: {
+          type: "integer",
+          minimum: 1,
+          maximum: 10000,
+        },
+        can_close: {
+          type: "boolean",
+        },
+        block_reason: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+          pattern: "^[a-z0-9][a-z0-9._-]{0,63}$",
+        },
+        category: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+          pattern: "^[a-z0-9][a-z0-9._-]{0,63}$",
         },
       },
     },
@@ -2930,7 +2972,7 @@ export const runnerGatewayEnvelopeSchema = {
         },
         external_holders: {
           description:
-            "Closeable desktop applications holding this pool's memory, as localmodels reports them. [] means localmodels looked and found none; an absent field means not reported. Sent only when service_features declares local_models_external_holders.",
+            "Desktop applications holding this pool's memory, including protected apps. [] means localmodels looked and found none; an absent field means not reported. Sent only when service_features declares local_models_external_holders.",
           type: "array",
           minItems: 0,
           maxItems: 256,
@@ -3852,6 +3894,19 @@ export const runnerGatewayEnvelopeSchema = {
         observed_at: {
           $ref: "#/$defs/Timestamp",
         },
+        snapshot_id: {
+          description:
+            "Opaque snapshot handle binding external_holders app_ids for close-apps. Sent only when runner.welcome service_features names local_models_memory_reclaim.",
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+          pattern: "^[0-9a-f]{24,64}$",
+        },
+        snapshot_expires_at: {
+          description:
+            "Expiry timestamp of snapshot_id. Sent only when runner.welcome service_features names local_models_memory_reclaim.",
+          $ref: "#/$defs/Timestamp",
+        },
         tool_version: {
           type: "string",
           minLength: 1,
@@ -4113,6 +4168,200 @@ export const runnerGatewayEnvelopeSchema = {
             },
             outcome: {
               const: "refused",
+            },
+          },
+        },
+      ],
+    },
+    LocalModelsCloseAppsMode: {
+      enum: ["graceful", "force"],
+    },
+    LocalModelsCloseAppStatus: {
+      enum: ["closed", "still_running", "access_denied"],
+    },
+    LocalModelsCloseAppResult: {
+      type: "object",
+      additionalProperties: false,
+      required: ["app_id", "status"],
+      properties: {
+        app_id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+          pattern: "^app_[0-9a-f]{16}$",
+        },
+        name: {
+          type: "string",
+          minLength: 1,
+          maxLength: 200,
+        },
+        status: {
+          $ref: "#/$defs/LocalModelsCloseAppStatus",
+        },
+        reclaimed_ram_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        reclaimed_vram_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+      },
+    },
+    LocalModelsCloseAppsPoolSummary: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "available_bytes"],
+      properties: {
+        id: {
+          $ref: "#/$defs/LocalModelPoolId",
+        },
+        available_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        before_available_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        delta_available_bytes: {
+          type: "integer",
+          minimum: -9007199254740991,
+          maximum: 9007199254740991,
+        },
+      },
+    },
+    LocalModelsCloseAppsResult: {
+      type: "object",
+      additionalProperties: false,
+      required: ["snapshot_id", "mode", "all_closed", "results"],
+      properties: {
+        snapshot_id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+          pattern: "^[0-9a-f]{24,64}$",
+        },
+        mode: {
+          $ref: "#/$defs/LocalModelsCloseAppsMode",
+        },
+        all_closed: {
+          type: "boolean",
+        },
+        available_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        ram_available_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        vram_available_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        pools: {
+          type: "array",
+          maxItems: 16,
+          items: {
+            $ref: "#/$defs/LocalModelsCloseAppsPoolSummary",
+          },
+        },
+        results: {
+          type: "array",
+          maxItems: 32,
+          items: {
+            $ref: "#/$defs/LocalModelsCloseAppResult",
+          },
+        },
+      },
+    },
+    CapabilityLocalModelsCloseAppsExecute: {
+      description:
+        "Close selected external memory-holding apps on an owned Computer. Sent only to Computer 0.80.0 and later.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "snapshot_id", "app_ids", "mode"],
+          properties: {
+            type: {
+              const: "execute",
+            },
+            kind: {
+              const: "local_models_close_apps",
+            },
+            snapshot_id: {
+              type: "string",
+              minLength: 1,
+              maxLength: 128,
+              pattern: "^[0-9a-f]{24,64}$",
+            },
+            app_ids: {
+              type: "array",
+              minItems: 1,
+              maxItems: 32,
+              uniqueItems: true,
+              items: {
+                type: "string",
+                minLength: 1,
+                maxLength: 64,
+                pattern: "^app_[0-9a-f]{16}$",
+              },
+            },
+            mode: {
+              $ref: "#/$defs/LocalModelsCloseAppsMode",
+            },
+          },
+        },
+      ],
+    },
+    CapabilityLocalModelsCloseAppsSucceeded: {
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "outcome", "close_apps"],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "local_models_close_apps",
+            },
+            outcome: {
+              const: "succeeded",
+            },
+            close_apps: {
+              $ref: "#/$defs/LocalModelsCloseAppsResult",
+            },
+          },
+        },
+      ],
+    },
+    CapabilityLocalModelsCloseAppsFailed: {
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "outcome", "error"],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "local_models_close_apps",
+            },
+            outcome: {
+              const: "failed",
+            },
+            error: {
+              $ref: "#/$defs/AgentRunnerError",
             },
           },
         },

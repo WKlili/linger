@@ -1141,6 +1141,47 @@ paths:
           $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
         '504':
           $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/close-apps:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    post:
+      tags: [Local Computers]
+      operationId: closeLocalComputerApps
+      summary: Close selected memory-holding desktop apps on an owned Local Computer.
+      description: >-
+        Only the Computer owner may close external apps. TeamHub forwards the request to the
+        connected Computer, which runs two-stage graceful or force closing and refreshes its
+        local-models memory snapshot before answering with per-app outcomes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/local-models.yaml#/components/schemas/LocalModelsCloseAppsRequest'
+      responses:
+        '200':
+          description: Per-app close results and updated available memory summary.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-models.yaml#/components/schemas/LocalModelsCloseAppsResponse'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '502':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '503':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+        '504':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
   /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/actions:
     parameters:
       - $ref: '#/components/parameters/TenantId'

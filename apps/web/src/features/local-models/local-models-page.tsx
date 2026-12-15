@@ -77,6 +77,7 @@ import {
   FeaturedModelSpotlight,
   isFeaturedSpotlightDismissed,
 } from "./featured-model-spotlight";
+import { FreeUpMemoryDialog } from "./free-up-memory-dialog";
 import { AdvancedDialog } from "./local-model-details";
 import { LocalModelsKitUpdateBanner } from "./local-models-kit-update";
 import { ModelRow } from "./local-model-row";
@@ -124,6 +125,9 @@ import {
   buildModelGroups,
   downloadStopped,
   hostBlocker,
+  hasExternalHolders,
+  memoryTarget,
+  type MemoryTarget,
   joinList,
   loadCheck,
   modelEntries,
@@ -163,6 +167,7 @@ function isModelSourceOffline(
 
 type Dialog =
   | { kind: "advanced" }
+  | { kind: "freeMemory"; target?: MemoryTarget }
   | { kind: "makeRoom"; modelId: string; switchSource?: boolean }
   | { kind: "remove"; modelId: string }
   | { kind: "unload"; modelId: string }
@@ -739,6 +744,18 @@ function ComputerModels({
           computerPicker || showHeaderUtilities ? (
             <>
               {computerPicker}
+              {showHeaderUtilities &&
+              canRecheck &&
+              view &&
+              hasExternalHolders(view) ? (
+                <Button
+                  onClick={() => setDialog({ kind: "freeMemory" })}
+                  size="compact"
+                  tone="subtle"
+                >
+                  {t(m.freeUpMemory)}
+                </Button>
+              ) : null}
               {showHeaderUtilities && canRecheck ? (
                 <Button
                   loading={refresh.isPending}
@@ -1021,6 +1038,7 @@ function Library({
   const offline = computerOffline || view.computer.status === "offline";
   const readOnly = !view.viewer_is_owner;
   const canManageAgents = !readOnly;
+  const canFreeMemory = view.available && !readOnly && !offline;
   const piReady =
     !computer ||
     computer.runtimes.some(
@@ -1039,6 +1057,7 @@ function Library({
     code?: string;
     modelId: string;
     refusal?: LocalModelRefusalDetails;
+    switchSource?: boolean;
   } | null>(null);
   const [assignError, setAssignError] = useState<string | null>(null);
   const [pendingSwitch, setPendingSwitch] = useState<{
@@ -1137,6 +1156,7 @@ function Library({
       setFailure({
         code: error instanceof TeamHubError ? error.code : undefined,
         modelId: input.modelId,
+        switchSource: input.switchSource,
         refusal:
           error instanceof TeamHubError
             ? parseLocalModelRefusalDetails(error.details)
@@ -1431,10 +1451,13 @@ function Library({
     !requests.has(entry.model.id) &&
     !downloadStopped(entry.model) &&
     actionStatuses[action].includes(entry.status);
-  const dialogEntry =
-    dialog && "modelId" in dialog && dialog.modelId
-      ? find(dialog.modelId)
-      : undefined;
+  const dialogModelId =
+    dialog?.kind === "freeMemory"
+      ? dialog.target?.modelId
+      : dialog && "modelId" in dialog
+        ? dialog.modelId
+        : undefined;
+  const dialogEntry = dialogModelId ? find(dialogModelId) : undefined;
   const dialogPool = dialogEntry
     ? poolOf(view, dialogEntry.model.pool)
     : undefined;
@@ -1471,6 +1494,27 @@ function Library({
       onLocalModelIntent?.();
     }
     action.mutate(input);
+  }
+
+  function startAfterMakingRoom(
+    unloadFirst: string[],
+    switchAgentIds: string[],
+    force = false,
+  ) {
+    if (!dialogEntry || !confirmable(dialogEntry, "load")) return;
+    const switchSource =
+      dialog?.kind === "makeRoom"
+        ? dialog.switchSource
+        : dialog?.kind === "freeMemory" && dialog.target?.switchSource;
+    const agentIds = canSwitchAgents ? switchAgentIds : [];
+    const modelId = dialogEntry.model.id;
+    completedSwitchKeyRef.current = null;
+    setPendingSwitch(
+      switchSource || agentIds.length
+        ? { agentIds, modelId, switchSource }
+        : null,
+    );
+    act({ action: "load", force, modelId, switchSource, unloadFirst });
   }
 
   function load(entry: ModelEntry) {
@@ -1588,6 +1632,14 @@ function Library({
     const entry = group.defaultEntry;
     const modelId = entry.model.id;
     const selectedForAgents = isModelSelected(entry);
+    const showFreeMemory =
+      canFreeMemory &&
+      sections.myModels.includes(group) &&
+      (entry.status === "idle" || entry.status === "failed") &&
+      !downloadStopped(entry.model) &&
+      (entry.model.availability.reason?.code === "MEMORY_INSUFFICIENT" ||
+        entry.model.error?.code === "MEMORY_INSUFFICIENT" ||
+        entry.model.error?.code === "LOAD_NO_ROOM");
     const canUseForAgents = canUseModelForAgents(entry);
     // Only an engine update blocked on the driver offers it, in the details.
     const driverReason: DriverUpdateReason | undefined =
@@ -1608,6 +1660,15 @@ function Library({
         onCancel={() => act({ action: "cancel", modelId })}
         onCancelEngineUpgrade={() => act({ action: "cancel", modelId })}
         onDownload={() => act({ action: "download", modelId })}
+        onFreeMemory={
+          showFreeMemory
+            ? () =>
+                setDialog({
+                  kind: "freeMemory",
+                  target: memoryTarget(view, entry.model),
+                })
+            : undefined
+        }
         onLoad={() => load(entry)}
         onRemove={() => setDialog({ kind: "remove", modelId })}
         onToggle={() =>
@@ -1746,6 +1807,24 @@ function Library({
                         tone="secondary"
                       >
                         {t(commonMessages.retry)}
+                      </Button>
+                      <Button
+                        disabled={busy(failure.modelId)}
+                        onClick={() =>
+                          setDialog({
+                            kind: "freeMemory",
+                            target: memoryTarget(
+                              view,
+                              failedEntry.model,
+                              failure.refusal,
+                              failure.switchSource,
+                            ),
+                          })
+                        }
+                        size="compact"
+                        tone="secondary"
+                      >
+                        {t(m.freeUpMemory)}
                       </Button>
                       {failure.refusal?.canForce === true ? (
                         <Button
@@ -2032,6 +2111,26 @@ function Library({
       {dialog?.kind === "advanced" ? (
         <AdvancedDialog
           onClose={() => setDialog(null)}
+          onFreeMemory={
+            canFreeMemory && hasExternalHolders(view)
+              ? () => setDialog({ kind: "freeMemory" })
+              : undefined
+          }
+          tenantId={tenantId}
+          view={view}
+        />
+      ) : null}
+      {dialog?.kind === "freeMemory" && canFreeMemory ? (
+        <FreeUpMemoryDialog
+          onClose={() => setDialog(null)}
+          onRefresh={onRefresh}
+          onStart={
+            dialogEntry && confirmable(dialogEntry, "load") && !switching
+              ? () => startAfterMakingRoom([], [])
+              : undefined
+          }
+          rechecking={rechecking}
+          target={dialog.target}
           tenantId={tenantId}
           view={view}
         />
@@ -2055,47 +2154,24 @@ function Library({
           disabled={!confirmable(dialogEntry, "load")}
           entry={dialogEntry}
           onClose={() => setDialog(null)}
-          onConfirm={(unloadFirst, switchAgentIds) => {
-            completedSwitchKeyRef.current = null;
-            const switchSource =
-              dialog?.kind === "makeRoom" && Boolean(dialog.switchSource);
-            const nextAgentIds = canSwitchAgents ? switchAgentIds : [];
-            setPendingSwitch(
-              switchSource || nextAgentIds.length
-                ? {
-                    agentIds: nextAgentIds,
-                    modelId: dialogEntry.model.id,
-                    switchSource,
-                  }
-                : null,
-            );
-            act({
-              action: "load",
-              modelId: dialogEntry.model.id,
-              unloadFirst,
-            });
-          }}
-          onForceLoad={(unloadFirst, switchAgentIds) => {
-            completedSwitchKeyRef.current = null;
-            const switchSource =
-              dialog?.kind === "makeRoom" && Boolean(dialog.switchSource);
-            const nextAgentIds = canSwitchAgents ? switchAgentIds : [];
-            setPendingSwitch(
-              switchSource || nextAgentIds.length
-                ? {
-                    agentIds: nextAgentIds,
-                    modelId: dialogEntry.model.id,
-                    switchSource,
-                  }
-                : null,
-            );
-            act({
-              action: "load",
-              force: true,
-              modelId: dialogEntry.model.id,
-              unloadFirst,
-            });
-          }}
+          onConfirm={startAfterMakingRoom}
+          onForceLoad={(unloadFirst, switchAgentIds) =>
+            startAfterMakingRoom(unloadFirst, switchAgentIds, true)
+          }
+          onFreeMemory={
+            canFreeMemory
+              ? () =>
+                  setDialog({
+                    kind: "freeMemory",
+                    target: memoryTarget(
+                      view,
+                      dialogEntry.model,
+                      undefined,
+                      dialog?.kind === "makeRoom" && dialog.switchSource,
+                    ),
+                  })
+              : undefined
+          }
           switchSource={
             dialog?.kind === "makeRoom" && Boolean(dialog.switchSource)
           }

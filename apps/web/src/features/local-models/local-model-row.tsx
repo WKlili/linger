@@ -106,6 +106,7 @@ interface Handlers {
   onCancel: () => void;
   onDownload: () => void;
   onLoad: () => void;
+  onFreeMemory?: () => void;
   onRemove: () => void;
   onToggle: () => void;
   onUnload: () => void;
@@ -393,7 +394,7 @@ export function ModelRow({
     Boolean(handlers.onUseForAgents);
   // Keep metadata pills on the second header row when a secondary CTA shares
   // the action bar, so the model title keeps room on dual-engine hosts.
-  const inlineMeta = hasMeta && !showsSwitchButton;
+  const inlineMeta = hasMeta && !showsSwitchButton && !handlers.onFreeMemory;
   // A stopped download has no record to remove; discarding it deletes the
   // kept partial instead.
   const removable =
@@ -500,6 +501,19 @@ export function ModelRow({
             inlineMeta && "@2xl:col-start-3",
           )}
         >
+          {handlers.onFreeMemory && !requested ? (
+            <Button
+              disabled={disabled}
+              onClick={(event) => {
+                stopRowClick(event);
+                handlers.onFreeMemory?.();
+              }}
+              size="compact"
+              tone="subtle"
+            >
+              {t(m.freeUpMemory)}
+            </Button>
+          ) : null}
           {showsSwitchButton ? (
             <Button
               aria-label={t(m.useModelNamed, { name: model.name })}

@@ -438,12 +438,12 @@ export function ModelFacts({
   );
 }
 
-function PoolBar({
-  colorOf,
+export function PoolBar({
+  colorOf = () => componentColor,
   pool,
   view,
 }: {
-  colorOf: (holderId: string) => string;
+  colorOf?: (holderId: string) => string;
   pool: LocalModelPool;
   view: LocalModelsView;
 }) {
@@ -513,10 +513,12 @@ function PoolBar({
 /** Memory and hardware of one Computer, for people who want the numbers. */
 export function AdvancedDialog({
   onClose,
+  onFreeMemory,
   tenantId,
   view,
 }: {
   onClose: () => void;
+  onFreeMemory?: () => void;
   tenantId?: string;
   view: LocalModelsView;
 }) {
@@ -555,9 +557,16 @@ export function AdvancedDialog({
       <div className="space-y-5 px-5 py-4">
         {view.pools.length ? (
           <section>
-            <h3 className="mb-2 text-xs font-medium text-muted-foreground">
-              {t(m.factMemory)}
-            </h3>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h3 className="text-xs font-medium text-muted-foreground">
+                {t(m.factMemory)}
+              </h3>
+              {onFreeMemory ? (
+                <Button onClick={onFreeMemory} size="compact" tone="subtle">
+                  {t(m.freeUpMemory)}
+                </Button>
+              ) : null}
+            </div>
             <div className="divide-y divide-border/50 rounded-2xl bg-muted/35 px-3.5">
               {view.pools.map((pool) => (
                 <PoolBar

@@ -180,6 +180,9 @@ type Daemon struct {
 	// localModelsExternalHolders holds whether the current Agent Service
 	// declared serviceFeatureLocalModelsExternalHolders in its welcome.
 	localModelsExternalHolders atomic.Bool
+	// localModelsMemoryReclaim holds whether the current Agent Service declared
+	// serviceFeatureLocalModelsMemoryReclaim in its welcome.
+	localModelsMemoryReclaim atomic.Bool
 	// localModelsStorage holds whether the current Agent Service declared
 	// serviceFeatureLocalModelsStorage in its welcome.
 	localModelsStorage atomic.Bool

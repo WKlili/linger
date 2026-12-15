@@ -19,9 +19,16 @@ export type LocalModelEngineUpdate = Schemas["LocalModelEngineUpdate"];
 export type LocalModelActionRequest = Schemas["LocalModelActionRequest"];
 export type LocalModelAction = LocalModelActionRequest["action"];
 export type LocalModelsRefreshAccepted = Schemas["LocalModelsRefreshAccepted"];
+export type LocalModelsCloseAppsRequest =
+  Schemas["LocalModelsCloseAppsRequest"];
+export type LocalModelsCloseAppsResponse =
+  Schemas["LocalModelsCloseAppsResponse"];
+export type LocalModelsCloseAppResult = Schemas["LocalModelsCloseAppResult"];
 
 const localModelsPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models";
+const localModelsCloseAppsPath =
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/close-apps";
 const localModelActionPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/actions";
 
@@ -112,6 +119,7 @@ export interface LocalModelActionInput {
   force?: boolean;
   forceTerminate?: boolean;
   modelId: string;
+  switchSource?: boolean;
   unloadFirst?: string[];
 }
 
@@ -140,6 +148,29 @@ export function actOnLocalComputerModel(
     client.api.POST(localModelActionPath, {
       body,
       params: { path: { computerId, modelId, tenantId } },
+    }),
+  );
+}
+
+/** Identifies pending close-apps mutations for one Computer. */
+export function localModelsCloseAppsMutationKey(
+  tenantId: string,
+  computerId: string,
+) {
+  return ["teamhub", tenantId, "local-models-close-apps", computerId] as const;
+}
+
+/** Asks the Computer to close owner-selected external desktop apps synchronously. */
+export function closeLocalComputerApps(
+  client: TeamHubClient,
+  tenantId: string,
+  computerId: string,
+  body: LocalModelsCloseAppsRequest,
+) {
+  return teamHubData(
+    client.api.POST(localModelsCloseAppsPath, {
+      body,
+      params: { path: { computerId, tenantId } },
     }),
   );
 }

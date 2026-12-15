@@ -1052,6 +1052,45 @@ func (e LocalModelActionRefusalCode) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelsCloseAppStatus.
+const (
+	LocalModelsCloseAppStatusAccessDenied LocalModelsCloseAppStatus = "access_denied"
+	LocalModelsCloseAppStatusClosed       LocalModelsCloseAppStatus = "closed"
+	LocalModelsCloseAppStatusStillRunning LocalModelsCloseAppStatus = "still_running"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsCloseAppStatus enum.
+func (e LocalModelsCloseAppStatus) Valid() bool {
+	switch e {
+	case LocalModelsCloseAppStatusAccessDenied:
+		return true
+	case LocalModelsCloseAppStatusClosed:
+		return true
+	case LocalModelsCloseAppStatusStillRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelsCloseAppsMode.
+const (
+	LocalModelsCloseAppsModeForce    LocalModelsCloseAppsMode = "force"
+	LocalModelsCloseAppsModeGraceful LocalModelsCloseAppsMode = "graceful"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsCloseAppsMode enum.
+func (e LocalModelsCloseAppsMode) Valid() bool {
+	switch e {
+	case LocalModelsCloseAppsModeForce:
+		return true
+	case LocalModelsCloseAppsModeGraceful:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelsKitActionAckOutcome.
 const (
 	LocalModelsKitActionOutcomeAccepted LocalModelsKitActionAckOutcome = "accepted"
@@ -2967,6 +3006,59 @@ type LocalModelId = string
 // LocalModelPoolId A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
 type LocalModelPoolId = string
 
+// LocalModelsCloseAppResult defines model for LocalModelsCloseAppResult.
+type LocalModelsCloseAppResult struct {
+	AppId              string  `json:"app_id"`
+	Name               *string `json:"name,omitempty"`
+	ReclaimedRamBytes  *int64  `json:"reclaimed_ram_bytes,omitempty"`
+	ReclaimedVramBytes *int64  `json:"reclaimed_vram_bytes,omitempty"`
+
+	// Status Per-application outcome from localmodels close-apps.
+	Status LocalModelsCloseAppStatus `json:"status"`
+}
+
+// LocalModelsCloseAppStatus Per-application outcome from localmodels close-apps.
+type LocalModelsCloseAppStatus string
+
+// LocalModelsCloseAppsMode Two-stage close mode for reclaiming memory from external apps.
+type LocalModelsCloseAppsMode string
+
+// LocalModelsCloseAppsPoolSummary defines model for LocalModelsCloseAppsPoolSummary.
+type LocalModelsCloseAppsPoolSummary struct {
+	AvailableBytes       int64  `json:"available_bytes"`
+	BeforeAvailableBytes *int64 `json:"before_available_bytes,omitempty"`
+	DeltaAvailableBytes  *int64 `json:"delta_available_bytes,omitempty"`
+
+	// Id A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
+	Id LocalModelPoolId `json:"id"`
+}
+
+// LocalModelsCloseAppsRequest Close selected external desktop apps from a snapshot to reclaim memory.
+type LocalModelsCloseAppsRequest struct {
+	AppIds []string `json:"app_ids"`
+
+	// Mode Two-stage close mode for reclaiming memory from external apps.
+	Mode       LocalModelsCloseAppsMode `json:"mode"`
+	SnapshotId string                   `json:"snapshot_id"`
+}
+
+// LocalModelsCloseAppsResponse defines model for LocalModelsCloseAppsResponse.
+type LocalModelsCloseAppsResponse struct {
+	AllClosed      bool   `json:"all_closed"`
+	AvailableBytes *int64 `json:"available_bytes,omitempty"`
+
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+
+	// Mode Two-stage close mode for reclaiming memory from external apps.
+	Mode               LocalModelsCloseAppsMode           `json:"mode"`
+	Pools              *[]LocalModelsCloseAppsPoolSummary `json:"pools,omitempty"`
+	RamAvailableBytes  *int64                             `json:"ram_available_bytes,omitempty"`
+	Results            []LocalModelsCloseAppResult        `json:"results"`
+	SnapshotId         string                             `json:"snapshot_id"`
+	VramAvailableBytes *int64                             `json:"vram_available_bytes,omitempty"`
+}
+
 // LocalModelsKitActionAck The Computer's immediate answer to a localmodels kit update command.
 type LocalModelsKitActionAck struct {
 	Outcome LocalModelsKitActionAckOutcome `json:"outcome"`
@@ -4177,6 +4269,9 @@ type BadRequest = ErrorResponse
 // Conflict defines model for Conflict.
 type Conflict = ErrorResponse
 
+// Forbidden defines model for Forbidden.
+type Forbidden = ErrorResponse
+
 // MemoryError defines model for MemoryError.
 type MemoryError = MemoryErrorResponse
 
@@ -4331,6 +4426,9 @@ type ActOnLocalComputerModelsJSONRequestBody = LocalModelActionCommand
 
 // ActOnLocalComputerModelsKitJSONRequestBody defines body for ActOnLocalComputerModelsKit for application/json ContentType.
 type ActOnLocalComputerModelsKitJSONRequestBody = LocalModelsKitActionCommand
+
+// CloseLocalComputerAppsJSONRequestBody defines body for CloseLocalComputerApps for application/json ContentType.
+type CloseLocalComputerAppsJSONRequestBody = LocalModelsCloseAppsRequest
 
 // ActOnLocalComputerSpeechJSONRequestBody defines body for ActOnLocalComputerSpeech for application/json ContentType.
 type ActOnLocalComputerSpeechJSONRequestBody = LocalSpeechActionCommand
@@ -5424,6 +5522,11 @@ type ClientInterface interface {
 
 	ActOnLocalComputerModelsKit(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// CloseLocalComputerAppsWithBody request with any body
+	CloseLocalComputerAppsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CloseLocalComputerApps(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body CloseLocalComputerAppsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ActOnLocalComputerSpeechWithBody request with any body
 	ActOnLocalComputerSpeechWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -6348,6 +6451,30 @@ func (c *Client) ActOnLocalComputerModelsKitWithBody(ctx context.Context, tenant
 
 func (c *Client) ActOnLocalComputerModelsKit(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewActOnLocalComputerModelsKitRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CloseLocalComputerAppsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCloseLocalComputerAppsRequestWithBody(c.Server, tenantId, ownerActorId, computerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CloseLocalComputerApps(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body CloseLocalComputerAppsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCloseLocalComputerAppsRequest(c.Server, tenantId, ownerActorId, computerId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -8681,6 +8808,67 @@ func NewActOnLocalComputerModelsKitRequestWithBody(server string, tenantId Tenan
 	return req, nil
 }
 
+// NewCloseLocalComputerAppsRequest calls the generic CloseLocalComputerApps builder with application/json body
+func NewCloseLocalComputerAppsRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body CloseLocalComputerAppsJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCloseLocalComputerAppsRequestWithBody(server, tenantId, ownerActorId, computerId, "application/json", bodyReader)
+}
+
+// NewCloseLocalComputerAppsRequestWithBody generates requests for CloseLocalComputerApps with any type of body
+func NewCloseLocalComputerAppsRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-models/close-apps", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewActOnLocalComputerSpeechRequest calls the generic ActOnLocalComputerSpeech builder with application/json body
 func NewActOnLocalComputerSpeechRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerSpeechJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -9641,6 +9829,11 @@ type ClientWithResponsesInterface interface {
 	ActOnLocalComputerModelsKitWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsKitResponse, error)
 
 	ActOnLocalComputerModelsKitWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsKitResponse, error)
+
+	// CloseLocalComputerAppsWithBodyWithResponse request with any body
+	CloseLocalComputerAppsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CloseLocalComputerAppsResponse, error)
+
+	CloseLocalComputerAppsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body CloseLocalComputerAppsJSONRequestBody, reqEditors ...RequestEditorFn) (*CloseLocalComputerAppsResponse, error)
 
 	// ActOnLocalComputerSpeechWithBodyWithResponse request with any body
 	ActOnLocalComputerSpeechWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerSpeechResponse, error)
@@ -11216,6 +11409,44 @@ func (r ActOnLocalComputerModelsKitResponse) ContentType() string {
 	return ""
 }
 
+type CloseLocalComputerAppsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalModelsCloseAppsResponse
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON403      *Forbidden
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+	JSON504      *ErrorResponse
+}
+
+// Status returns HTTPResponse.Status
+func (r CloseLocalComputerAppsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CloseLocalComputerAppsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CloseLocalComputerAppsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ActOnLocalComputerSpeechResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -12304,6 +12535,23 @@ func (c *ClientWithResponses) ActOnLocalComputerModelsKitWithResponse(ctx contex
 		return nil, err
 	}
 	return ParseActOnLocalComputerModelsKitResponse(rsp)
+}
+
+// CloseLocalComputerAppsWithBodyWithResponse request with arbitrary body returning *CloseLocalComputerAppsResponse
+func (c *ClientWithResponses) CloseLocalComputerAppsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CloseLocalComputerAppsResponse, error) {
+	rsp, err := c.CloseLocalComputerAppsWithBody(ctx, tenantId, ownerActorId, computerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCloseLocalComputerAppsResponse(rsp)
+}
+
+func (c *ClientWithResponses) CloseLocalComputerAppsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body CloseLocalComputerAppsJSONRequestBody, reqEditors ...RequestEditorFn) (*CloseLocalComputerAppsResponse, error) {
+	rsp, err := c.CloseLocalComputerApps(ctx, tenantId, ownerActorId, computerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCloseLocalComputerAppsResponse(rsp)
 }
 
 // ActOnLocalComputerSpeechWithBodyWithResponse request with arbitrary body returning *ActOnLocalComputerSpeechResponse
@@ -14782,6 +15030,88 @@ func ParseActOnLocalComputerModelsKitResponse(rsp *http.Response) (*ActOnLocalCo
 			return nil, err
 		}
 		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCloseLocalComputerAppsResponse parses an HTTP response from a CloseLocalComputerAppsWithResponse call
+func ParseCloseLocalComputerAppsResponse(rsp *http.Response) (*CloseLocalComputerAppsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CloseLocalComputerAppsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalModelsCloseAppsResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
 
 	}
 

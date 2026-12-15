@@ -60,6 +60,7 @@ export function MakeRoomDialog({
   onClose,
   onConfirm,
   onForceLoad,
+  onFreeMemory,
   switchSource = false,
   view,
 }: {
@@ -70,6 +71,7 @@ export function MakeRoomDialog({
   entry: ModelEntry;
   onClose: () => void;
   onConfirm: (unloadIds: string[], switchAgentIds: string[]) => void;
+  onFreeMemory?: () => void;
   onForceLoad?: (unloadIds: string[], switchAgentIds: string[]) => void;
   /** Opened from Use on an idle model: confirming switches the model source once loaded. */
   switchSource?: boolean;
@@ -163,6 +165,16 @@ export function MakeRoomDialog({
               tone="secondary"
             >
               {t(m.actionLoadAnyway)}
+            </Button>
+          ) : null}
+          {!enough && onFreeMemory ? (
+            <Button
+              disabled={disabled}
+              onClick={onFreeMemory}
+              size="compact"
+              tone="primary"
+            >
+              {t(m.freeUpMemoryEllipsis)}
             </Button>
           ) : null}
         </>

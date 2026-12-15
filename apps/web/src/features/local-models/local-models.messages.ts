@@ -666,5 +666,59 @@ export const localModelsMessages = defineMessages("localModels", {
   upgradeEngineConfirmAfterReply: "Upgrade after current reply",
   upgradeEngineConfirmForceNow: "Stop active tasks & upgrade now",
 
-  // What freeing memory other apps hold would unlock.
+  // Memory reclaim and closing external apps.
+  refusalCloseAppsUnsupported:
+    "Update Linger and localmodels on this computer to close apps from here.",
+  refusalCloseAppsSnapshotStale:
+    "App list refreshed — select apps again to close them.",
+  refusalCloseAppsAppNotCloseable:
+    "One or more selected apps can't be closed from Linger.",
+  freeUpMemory: "Free up memory",
+  freeUpMemoryEllipsis: "Free up memory…",
+  freeUpMemoryTitleForModel: "Free up memory for {name}",
+  freeUpMemoryLegacyDescription:
+    "Quit apps on {computer}, then recheck memory here.",
+  freeUpMemoryProgressSummary: "{projected} / {need} available",
+  freeUpMemoryNeedMore: "Need {remaining} more",
+  freeUpMemoryEnough: "Enough memory",
+  freeUpMemoryCaption:
+    "Currently free: {have} · Selected to close: +{selected}",
+  freeUpMemorySelectedSummary: "Selected to close: {selected}",
+  freeUpMemoryAppsHeading: "Apps using memory",
+  freeUpMemoryProcessCount: {
+    one: "{count} process",
+    other: "{count} processes",
+  },
+  freeUpMemoryRamVramSplit: "{ram} RAM · {vram} VRAM",
+  freeUpMemoryEmpty: "No large apps are holding memory right now.",
+  freeUpMemoryBlockWslVm: "Managed by Windows Subsystem for Linux",
+  freeUpMemoryBlockElevatedAdmin: "Running with administrator privileges",
+  freeUpMemoryBlockSystemProtected: "Protected system process",
+  freeUpMemoryBlockOtherUser: "Owned by another user account",
+  freeUpMemoryBlockSelfProtected: "Required by Linger",
+  freeUpMemoryBlockGeneric: "Can't be closed from Linger",
+  freeUpMemoryCloseSelection: "Ask selected apps to close",
+  freeUpMemoryCloseSelected: {
+    one: "Ask {count} app to close",
+    other: "Ask {count} apps to close",
+  },
+  freeUpMemoryClosing: "Closing…",
+  freeUpMemoryStatusClosed: "Closed",
+  freeUpMemoryStatusStillRunning: "Still running",
+  freeUpMemoryStatusAccessDenied: "Access denied",
+  freeUpMemoryStillRunningNotice: {
+    one: "{names} didn't close yet. It may have unsaved work or ignore quit requests.",
+    other:
+      "{names} didn't close yet. They may have unsaved work or ignore quit requests.",
+  },
+  freeUpMemoryForceCloseEllipsis: "Force close…",
+  freeUpMemoryForceConfirmTitle: "Force close apps?",
+  freeUpMemoryForceConfirmBody:
+    "Force closing quits {names} immediately and unsaved changes may be lost.",
+  freeUpMemoryForceCloseCount: {
+    one: "Force close {count} app",
+    other: "Force close {count} apps",
+  },
+  freeUpMemoryForceClosing: "Force closing…",
+  freeUpMemoryStartModel: "Start {name}",
 });

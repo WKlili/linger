@@ -201,11 +201,21 @@ components:
     LocalModelPoolExternalHolder:
       description: >-
         A desktop application outside localmodels holding pool memory, such as
-        a browser, video player, or game, that the user could close.
+        a browser, video player, or game. Extended
+        actionable metadata (app_id, ram_bytes, vram_bytes, process_count,
+        can_close, block_reason, category) travels only when service_features
+        declares local_models_memory_reclaim and is omitted for non-owners in
+        the public view.
       type: object
       additionalProperties: false
       required: [name, bytes]
       properties:
+        app_id:
+          description: Stable opaque app handle bound to the snapshot_id; owner-only in the public view.
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^app_[0-9a-f]{16}$"
         name:
           type: string
           minLength: 1
@@ -214,6 +224,37 @@ components:
           type: integer
           format: int64
           minimum: 0
+        ram_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        vram_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        process_count:
+          type: integer
+          minimum: 1
+          maximum: 10000
+        can_close:
+          type: boolean
+        block_reason:
+          description: >-
+            Structured snake_case reason explaining why the app cannot be closed
+            from Linger (such as wsl_vm, elevated_admin, system_protected,
+            other_user, or self_protected).
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[a-z0-9][a-z0-9._-]{0,63}$"
+        category:
+          description: >-
+            Structured application category token (such as browser, ide,
+            ai_tool, vm_container, communication, creative, cli, or app).
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[a-z0-9][a-z0-9._-]{0,63}$"
     LocalModelPool:
       description: >-
         One place models load into. The system and unified budgets are 80% of
@@ -252,10 +293,9 @@ components:
             $ref: "#/components/schemas/LocalModelPoolHolder"
         external_holders:
           description: >-
-            Closeable desktop applications holding this pool's memory, as
-            localmodels reports them. An empty list means localmodels looked
-            and found no closeable app; absent means not reported, and the
-            rest of used_bytes is then not known to be other apps.
+            Desktop applications holding this pool's memory, including protected
+            apps. An empty list means localmodels looked and found none. An
+            absent field means the Computer did not report external holders.
           type: array
           maxItems: 256
           items:
@@ -1151,6 +1191,18 @@ components:
           description: Present only when available is false.
         observed_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
+        snapshot_id:
+          description: >-
+            Opaque snapshot token binding external_holders app_ids for
+            close-apps. Sent only when service_features declares
+            local_models_memory_reclaim.
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: "^[0-9a-f]{24,64}$"
+        snapshot_expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+          description: When snapshot_id expires for close-apps.
         tool_version:
           type: string
           minLength: 1
@@ -1391,9 +1443,131 @@ components:
         - ENGINE_UPGRADE_UNSUPPORTED
         - MODEL_BUSY
         - AGENT_HAS_ACTIVE_RUNS
+        - CLOSE_APPS_UNSUPPORTED
+        - CLOSE_APPS_SNAPSHOT_STALE
+        - CLOSE_APPS_APP_NOT_CLOSEABLE
         - LOCAL_MODEL_ACTION_FAILED
         - LOCAL_MODEL_ACTION_UNCONFIRMED
         - LOCAL_MODELS_SERVICE_UNAVAILABLE
+    LocalModelsCloseAppsMode:
+      description: Two-stage close mode for reclaiming memory from external apps.
+      type: string
+      enum: [graceful, force]
+      x-enum-varnames:
+        [LocalModelsCloseAppsModeGraceful, LocalModelsCloseAppsModeForce]
+    LocalModelsCloseAppStatus:
+      description: Per-application outcome from localmodels close-apps.
+      type: string
+      enum: [closed, still_running, access_denied]
+      x-enum-varnames:
+        [
+          LocalModelsCloseAppStatusClosed,
+          LocalModelsCloseAppStatusStillRunning,
+          LocalModelsCloseAppStatusAccessDenied,
+        ]
+    LocalModelsCloseAppsRequest:
+      description: Close selected external desktop apps from a snapshot to reclaim memory.
+      type: object
+      additionalProperties: false
+      required: [snapshot_id, app_ids, mode]
+      properties:
+        snapshot_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: "^[0-9a-f]{24,64}$"
+        app_ids:
+          type: array
+          minItems: 1
+          maxItems: 32
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+            pattern: "^app_[0-9a-f]{16}$"
+        mode:
+          $ref: "#/components/schemas/LocalModelsCloseAppsMode"
+    LocalModelsCloseAppResult:
+      type: object
+      additionalProperties: false
+      required: [app_id, status]
+      properties:
+        app_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^app_[0-9a-f]{16}$"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        status:
+          $ref: "#/components/schemas/LocalModelsCloseAppStatus"
+        reclaimed_ram_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        reclaimed_vram_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+    LocalModelsCloseAppsPoolSummary:
+      type: object
+      additionalProperties: false
+      required: [id, available_bytes]
+      properties:
+        id:
+          $ref: "#/components/schemas/LocalModelPoolId"
+        available_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        before_available_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        delta_available_bytes:
+          type: integer
+          format: int64
+    LocalModelsCloseAppsResponse:
+      type: object
+      additionalProperties: false
+      required: [computer_id, snapshot_id, mode, all_closed, results]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        snapshot_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: "^[0-9a-f]{24,64}$"
+        mode:
+          $ref: "#/components/schemas/LocalModelsCloseAppsMode"
+        all_closed:
+          type: boolean
+        available_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        ram_available_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        vram_available_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        pools:
+          type: array
+          maxItems: 16
+          items:
+            $ref: "#/components/schemas/LocalModelsCloseAppsPoolSummary"
+        results:
+          type: array
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/LocalModelsCloseAppResult"
     LocalModelsError:
       description: The common error body with error.code narrowed to LocalModelsErrorCode.
       type: object
@@ -1514,6 +1688,15 @@ components:
         observed_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
           description: When the Computer observed the snapshot; absent when it never sent one.
+        snapshot_id:
+          description: Opaque memory-reclaim snapshot token; omitted for non-owners.
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: "^[0-9a-f]{24,64}$"
+        snapshot_expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+          description: When snapshot_id expires; omitted for non-owners.
         tool_version:
           type: string
           minLength: 1

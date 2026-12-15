@@ -21,6 +21,7 @@ const (
 	statusSchema                 = "localmodels.library-status/v1"
 	eventSchema                  = "localmodels.library-event/v1"
 	upgradeEventSchema           = "localmodels.library-upgrade-event/v1"
+	closeAppsSchema              = "localmodels.close-apps/v1"
 	maxLocalModelsPools          = 65
 	maxLocalModelsSnapshotModels = 1024
 )
@@ -33,6 +34,9 @@ const (
 	CodeModelSourceUnsupported   = "MODEL_SOURCE_UNSUPPORTED"
 	CodeEngineUpgradeUnsupported = "ENGINE_UPGRADE_UNSUPPORTED"
 	CodeModelBusy                = "MODEL_BUSY"
+	CodeCloseAppsUnsupported     = "CLOSE_APPS_UNSUPPORTED"
+	CodeCloseAppsSnapshotStale   = "CLOSE_APPS_SNAPSHOT_STALE"
+	CodeCloseAppsAppNotCloseable = "CLOSE_APPS_APP_NOT_CLOSEABLE"
 )
 
 // errorCodes is the tool's closed error set (LocalModelErrorCode), plus
@@ -69,6 +73,8 @@ var (
 	modelIDPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
 	sourceURLPattern     = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
 	blockedReasonPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	snapshotIDPattern    = regexp.MustCompile(`^[0-9a-f]{24,64}$`)
+	externalAppIDPattern = regexp.MustCompile(`^app_[0-9a-f]{16}$`)
 )
 
 // ValidModelID reports whether id is a LocalModelId the tool may be given as
@@ -124,13 +130,15 @@ type libraryPool struct {
 // libraryStatus is localmodels.library-status/v1. Its host and model entries
 // already use the wire field names; pools gain kind and gpu_index here.
 type libraryStatus struct {
-	Schema      string                     `json:"schema"`
-	ToolVersion string                     `json:"tool_version"`
-	ObservedAt  string                     `json:"observed_at"`
-	Host        *wire.LocalModelHost       `json:"host"`
-	Pools       []json.RawMessage          `json:"pools"`
-	Models      []json.RawMessage          `json:"models"`
-	Debug       *wire.LocalModelsDebugInfo `json:"debug,omitempty"`
+	Schema            string                     `json:"schema"`
+	ToolVersion       string                     `json:"tool_version"`
+	ObservedAt        string                     `json:"observed_at"`
+	SnapshotID        json.RawMessage            `json:"snapshot_id,omitempty"`
+	SnapshotExpiresAt json.RawMessage            `json:"snapshot_expires_at,omitempty"`
+	Host              *wire.LocalModelHost       `json:"host"`
+	Pools             []json.RawMessage          `json:"pools"`
+	Models            []json.RawMessage          `json:"models"`
+	Debug             *wire.LocalModelsDebugInfo `json:"debug,omitempty"`
 }
 
 // mapStatus turns one library-status/v1 document into the wire snapshot.
@@ -175,8 +183,18 @@ func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot
 	if parsed, err := time.Parse(time.RFC3339Nano, status.ObservedAt); err == nil {
 		observedAt = parsed.UTC().Format(time.RFC3339Nano)
 	}
+	snapshotID := rawString(status.SnapshotID)
+	var snapshotExpiresAt string
+	if snapshotIDPattern.MatchString(snapshotID) {
+		if parsed, err := time.Parse(time.RFC3339Nano, rawString(status.SnapshotExpiresAt)); err == nil {
+			snapshotExpiresAt = parsed.UTC().Format(time.RFC3339Nano)
+		}
+	} else {
+		snapshotID = ""
+	}
 	snapshot := wire.LocalModelsSnapshot{
-		Available: true, ObservedAt: observedAt, ToolVersion: clip(status.ToolVersion, 64), Host: &host,
+		Available: true, ObservedAt: observedAt, ToolVersion: clip(status.ToolVersion, 64),
+		SnapshotID: snapshotID, SnapshotExpiresAt: snapshotExpiresAt, Host: &host,
 		Pools: make([]wire.LocalModelPool, 0, len(status.Pools)), Models: make([]wire.LocalModel, 0, len(status.Models)),
 		Debug: sanitizeDebugInfo(status.Debug),
 	}
@@ -710,13 +728,20 @@ func counter(value *float64) *uint64 {
 // maxWireInteger is the contract's NonNegativeInteger maximum.
 const maxWireInteger = 1<<53 - 1
 
-// externalHolder decodes one external_holders entry leniently: the list comes
-// from per-process OS GPU counters and is display-only, so a malformed entry is
-// dropped instead of failing the library or reaching the strict wire contract.
+// externalHolder decodes one external_holders entry leniently: malformed
+// optional metadata is stripped rather than failing the whole snapshot, and
+// raw process IDs are intentionally never decoded or forwarded off the host.
 func externalHolder(raw json.RawMessage) (wire.LocalModelPoolExternalHolder, bool) {
 	var holder struct {
-		Name  string      `json:"name"`
-		Bytes json.Number `json:"bytes"`
+		AppID        json.RawMessage `json:"app_id"`
+		Name         string          `json:"name"`
+		Bytes        json.Number     `json:"bytes"`
+		RamBytes     json.RawMessage `json:"ram_bytes"`
+		VramBytes    json.RawMessage `json:"vram_bytes"`
+		ProcessCount json.RawMessage `json:"process_count"`
+		CanClose     json.RawMessage `json:"can_close"`
+		BlockReason  json.RawMessage `json:"block_reason"`
+		Category     json.RawMessage `json:"category"`
 	}
 	if err := json.Unmarshal(raw, &holder); err != nil {
 		return wire.LocalModelPoolExternalHolder{}, false
@@ -726,7 +751,39 @@ func externalHolder(raw json.RawMessage) (wire.LocalModelPoolExternalHolder, boo
 	if name == "" || err != nil {
 		return wire.LocalModelPoolExternalHolder{}, false
 	}
-	return wire.LocalModelPoolExternalHolder{Name: name, Bytes: min(bytes, maxWireInteger)}, true
+	out := wire.LocalModelPoolExternalHolder{Name: name, Bytes: min(bytes, maxWireInteger)}
+	if appID := rawString(holder.AppID); externalAppIDPattern.MatchString(appID) {
+		out.AppID = appID
+	}
+	if ram, ok := parseNonNegativeUint64(holder.RamBytes); ok {
+		clamped := min(ram, maxWireInteger)
+		out.RamBytes = &clamped
+	}
+	if vram, ok := parseNonNegativeUint64(holder.VramBytes); ok {
+		clamped := min(vram, maxWireInteger)
+		out.VramBytes = &clamped
+	}
+	if count, ok := parseNonNegativeUint64(holder.ProcessCount); ok && count >= 1 && count <= 10000 {
+		out.ProcessCount = &count
+	}
+	if string(holder.CanClose) != "null" {
+		out.CanClose = rawBool(holder.CanClose)
+	}
+	if reason := rawString(holder.BlockReason); blockedReasonPattern.MatchString(reason) {
+		out.BlockReason = reason
+	}
+	if category := rawString(holder.Category); blockedReasonPattern.MatchString(category) {
+		out.Category = category
+	}
+	return out, true
+}
+
+func parseNonNegativeUint64(raw json.RawMessage) (uint64, bool) {
+	var value *uint64
+	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil || value == nil {
+		return 0, false
+	}
+	return *value, true
 }
 
 func bytesValue(value float64) uint64 {

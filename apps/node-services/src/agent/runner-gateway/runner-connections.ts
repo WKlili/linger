@@ -574,6 +574,7 @@ export class RunnerConnections {
               "model_gateway_unavailable",
               "byok_authentication_failed",
               "local_models_external_holders",
+              "local_models_memory_reclaim",
               "local_models_storage",
               "runtime_failure_detail",
               "operation_background_wait",
@@ -873,6 +874,15 @@ export class RunnerConnections {
       this.owners
         .capabilities()
         .receiveRuntimeSetupOutcome(connection, envelope);
+      return;
+    }
+    if (
+      envelope.type === "executed" &&
+      envelope.kind === "local_models_close_apps"
+    ) {
+      this.owners
+        .capabilities()
+        .receiveLocalModelsCloseAppsOutcome(connection, envelope);
       return;
     }
     if (envelope.type === "executed" && envelope.kind === "computer_tool") {

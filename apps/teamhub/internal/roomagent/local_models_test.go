@@ -109,3 +109,57 @@ func TestHTTPGatewayLocalModelsClientOverridesShortBaseTimeout(t *testing.T) {
 		t.Fatalf("ActOnLocalModels with dedicated timeout failed: refusal=%+v err=%v", refusal, err)
 	}
 }
+
+func TestHTTPGatewayCloseApps(t *testing.T) {
+	const snapshot = "0123456789abcdef0123456789abcdef"
+	const app = "app_0123456789abcdef"
+	command := LocalModelsCloseAppsCommand{
+		TenantID: "tenant_1", OwnerActorID: "actor_owner", ComputerID: "computer_1",
+		SnapshotID: snapshot, AppIDs: []string{app}, Mode: "graceful",
+	}
+	for _, tc := range []struct {
+		name     string
+		status   int
+		body     string
+		wantCode string
+	}{
+		{"success", http.StatusOK, `{"computer_id":"computer_1","snapshot_id":"0123456789abcdef0123456789abcdef","mode":"graceful","all_closed":false,"results":[{"app_id":"app_0123456789abcdef","status":"still_running"}]}`, ""},
+		{"wrong_computer", http.StatusOK, `{"computer_id":"computer_2","snapshot_id":"0123456789abcdef0123456789abcdef","mode":"graceful","all_closed":true,"results":[]}`, "LOCAL_MODEL_ACTION_FAILED"},
+		{"stale", http.StatusConflict, `{"error":{"code":"CLOSE_APPS_SNAPSHOT_STALE","message":"expired","request_id":"r"}}`, "CLOSE_APPS_SNAPSHOT_STALE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/tenants/tenant_1/owners/actor_owner/local-computers/computer_1/local-models/close-apps" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				ids, _ := body["app_ids"].([]any)
+				if len(body) != 3 || body["snapshot_id"] != snapshot || body["mode"] != "graceful" || len(ids) != 1 || ids[0] != app {
+					t.Errorf("unexpected request body: %v", body)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(server.Close)
+			gateway, err := NewHTTPGateway(server.URL, "test", server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := gateway.CloseLocalModelsApps(t.Context(), command)
+			if tc.wantCode != "" {
+				var refused *LocalModelsCloseAppsError
+				if !errors.As(err, &refused) || refused.Code != tc.wantCode {
+					t.Fatalf("err=%v, want %s", err, tc.wantCode)
+				}
+				return
+			}
+			if err != nil || len(result.Results) != 1 || result.Results[0].AppId != app || result.Results[0].Status != "still_running" {
+				t.Fatalf("result=%+v, err=%v", result, err)
+			}
+		})
+	}
+}

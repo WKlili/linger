@@ -281,6 +281,11 @@ take precedence.
   `local_models` (`load`) requires Computer 0.70.0 or later
   (`FIRST_LOCAL_MODELS_FORCE_LOAD_COMPUTER_VERSION`), because an older Computer
   rejects unknown envelope fields and closes the connection.
+- `local_models_memory_reclaim` lets the Daemon include opaque snapshot
+  and app IDs, resource totals, and close permissions in `runner.local_models`.
+  Only the Computer owner can request `local_models_close_apps`. The gateway
+  checks the current connection and Computer 0.80.0 floor before dispatch
+  and waits up to 30 seconds for per-app outcomes.
 - `local_models_storage` is advertised to every Computer (a Daemon ignores an
   unknown feature); a Daemon talking to an older Agent Service strips
   `host.models_dir`, `host.models_dir_exists`, and per-model `storage` from

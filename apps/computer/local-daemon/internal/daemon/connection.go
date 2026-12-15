@@ -298,6 +298,15 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 				slog.Warn("local_models.outcome_not_sent", "error", err)
 			}
 		}()
+	case protocol.CommandCapabilityLocalModelsCloseApps:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("Local models close-apps command uses a stale connection epoch")
+		}
+		go func() {
+			if err := d.handleLocalModelsCloseAppsCommand(connectionCtx, stream, command); err != nil {
+				slog.Warn("local_models.close_apps_outcome_not_sent", "error", err)
+			}
+		}()
 	case protocol.CommandCapabilityLocalModelsKit:
 		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
 			return errors.New("Local models kit command uses a stale connection epoch")
@@ -429,6 +438,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.localModelsEngine.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsEngine))
 	d.localModelsConcurrencyProbe.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsConcurrencyProbe))
 	d.localModelsExternalHolders.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsExternalHolders))
+	d.localModelsMemoryReclaim.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsMemoryReclaim))
 	d.localModelsStorage.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsStorage))
 	d.localModelsAdmissionV2.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsAdmissionV2))
 	d.localModelsCatalogV2.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsCatalogV2))
@@ -664,6 +674,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.localModelsEngine.Store(false)
 		d.localModelsConcurrencyProbe.Store(false)
 		d.localModelsExternalHolders.Store(false)
+		d.localModelsMemoryReclaim.Store(false)
 		d.localModelsStorage.Store(false)
 		d.localModelsAdmissionV2.Store(false)
 		d.localModelsCatalogV2.Store(false)

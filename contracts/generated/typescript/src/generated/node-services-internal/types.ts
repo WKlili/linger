@@ -127,6 +127,30 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/close-apps": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Close selected memory-holding apps on an owned Local Computer
+     * @description Agent Service sends execute with kind local_models_close_apps and returns the Computer's per-app close results after it refreshes its local-models snapshot.
+     */
+    post: operations["closeLocalComputerApps"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models-kit-actions": {
     parameters: {
       query?: never;
@@ -1979,6 +2003,54 @@ export interface components {
       refusal?: components["schemas"]["LocalModelActionRefusal"];
     };
     /**
+     * @description Two-stage close mode for reclaiming memory from external apps.
+     * @enum {string}
+     */
+    LocalModelsCloseAppsMode: "graceful" | "force";
+    /** @description Close selected external desktop apps from a snapshot to reclaim memory. */
+    LocalModelsCloseAppsRequest: {
+      snapshot_id: string;
+      app_ids: string[];
+      mode: components["schemas"]["LocalModelsCloseAppsMode"];
+    };
+    LocalModelsCloseAppsPoolSummary: {
+      id: components["schemas"]["LocalModelPoolId"];
+      /** Format: int64 */
+      available_bytes: number;
+      /** Format: int64 */
+      before_available_bytes?: number;
+      /** Format: int64 */
+      delta_available_bytes?: number;
+    };
+    /**
+     * @description Per-application outcome from localmodels close-apps.
+     * @enum {string}
+     */
+    LocalModelsCloseAppStatus: "closed" | "still_running" | "access_denied";
+    LocalModelsCloseAppResult: {
+      app_id: string;
+      name?: string;
+      status: components["schemas"]["LocalModelsCloseAppStatus"];
+      /** Format: int64 */
+      reclaimed_ram_bytes?: number;
+      /** Format: int64 */
+      reclaimed_vram_bytes?: number;
+    };
+    LocalModelsCloseAppsResponse: {
+      computer_id: components["schemas"]["Id"];
+      snapshot_id: string;
+      mode: components["schemas"]["LocalModelsCloseAppsMode"];
+      all_closed: boolean;
+      /** Format: int64 */
+      available_bytes?: number;
+      /** Format: int64 */
+      ram_available_bytes?: number;
+      /** Format: int64 */
+      vram_available_bytes?: number;
+      pools?: components["schemas"]["LocalModelsCloseAppsPoolSummary"][];
+      results: components["schemas"]["LocalModelsCloseAppResult"][];
+    };
+    /**
      * @description Action the owner can trigger on a Computer's localmodels kit updater.
      * @enum {string}
      */
@@ -3022,6 +3094,15 @@ export interface components {
         "application/json": components["schemas"]["ErrorResponse"];
       };
     };
+    /** @description The authenticated principal cannot perform this action in the Tenant or Run. */
+    Forbidden: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["ErrorResponse"];
+      };
+    };
     /** @description Typed internal service failure. */
     DocumentInternalError: {
       headers: {
@@ -3265,6 +3346,50 @@ export interface operations {
       409: components["responses"]["Conflict"];
       502: components["responses"]["BadGateway"];
       503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  closeLocalComputerApps: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalModelsCloseAppsRequest"];
+      };
+    };
+    responses: {
+      /** @description Per-app close results from the Computer. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelsCloseAppsResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+      /** @description Closing external apps timed out waiting for the Computer. */
+      504: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
     };
   };
   actOnLocalComputerModelsKit: {

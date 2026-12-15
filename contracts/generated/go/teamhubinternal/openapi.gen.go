@@ -4793,7 +4793,7 @@ type LocalModelOffloadMode string
 
 // LocalModelPool One place models load into. The system and unified budgets are 80% of RAM, as localmodels computes them.
 type LocalModelPool struct {
-	// ExternalHolders Closeable desktop applications holding this pool's memory, as localmodels reports them. An empty list means localmodels looked and found no closeable app; absent means not reported, and the rest of used_bytes is then not known to be other apps.
+	// ExternalHolders Desktop applications holding this pool's memory, including protected apps. An empty list means localmodels looked and found none. An absent field means the Computer did not report external holders.
 	ExternalHolders *[]LocalModelPoolExternalHolder `json:"external_holders,omitempty"`
 
 	// GpuIndex Present only for kind gpu; matches LocalModelGpu.index.
@@ -4810,10 +4810,22 @@ type LocalModelPool struct {
 // LocalModelPoolKind defines model for LocalModelPool.Kind.
 type LocalModelPoolKind string
 
-// LocalModelPoolExternalHolder A desktop application outside localmodels holding pool memory, such as a browser, video player, or game, that the user could close.
+// LocalModelPoolExternalHolder A desktop application outside localmodels holding pool memory, such as a browser, video player, or game. Extended actionable metadata (app_id, ram_bytes, vram_bytes, process_count, can_close, block_reason, category) travels only when service_features declares local_models_memory_reclaim and is omitted for non-owners in the public view.
 type LocalModelPoolExternalHolder struct {
-	Bytes int64  `json:"bytes"`
-	Name  string `json:"name"`
+	// AppId Stable opaque app handle bound to the snapshot_id; owner-only in the public view.
+	AppId *string `json:"app_id,omitempty"`
+
+	// BlockReason Structured snake_case reason explaining why the app cannot be closed from Linger (such as wsl_vm, elevated_admin, system_protected, other_user, or self_protected).
+	BlockReason *string `json:"block_reason,omitempty"`
+	Bytes       int64   `json:"bytes"`
+	CanClose    *bool   `json:"can_close,omitempty"`
+
+	// Category Structured application category token (such as browser, ide, ai_tool, vm_container, communication, creative, cli, or app).
+	Category     *string `json:"category,omitempty"`
+	Name         string  `json:"name"`
+	ProcessCount *int    `json:"process_count,omitempty"`
+	RamBytes     *int64  `json:"ram_bytes,omitempty"`
+	VramBytes    *int64  `json:"vram_bytes,omitempty"`
 }
 
 // LocalModelPoolHolder Something holding pool memory. A component is a foundation service such as an embedding, reranker, or speech model; it is never a model row.
@@ -4968,10 +4980,16 @@ type LocalModelsSnapshot struct {
 	Models []LocalModel    `json:"models"`
 
 	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
-	ObservedAt  Timestamp                     `json:"observed_at"`
-	Pools       []LocalModelPool              `json:"pools"`
-	Reason      *LocalModelsUnavailableReason `json:"reason,omitempty"`
-	ToolVersion *string                       `json:"tool_version,omitempty"`
+	ObservedAt Timestamp                     `json:"observed_at"`
+	Pools      []LocalModelPool              `json:"pools"`
+	Reason     *LocalModelsUnavailableReason `json:"reason,omitempty"`
+
+	// SnapshotExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	SnapshotExpiresAt *Timestamp `json:"snapshot_expires_at,omitempty"`
+
+	// SnapshotId Opaque snapshot token binding external_holders app_ids for close-apps. Sent only when service_features declares local_models_memory_reclaim.
+	SnapshotId  *string `json:"snapshot_id,omitempty"`
+	ToolVersion *string `json:"tool_version,omitempty"`
 }
 
 // LocalModelsUnavailableCode Why a Computer reports no model library. TOOL_NOT_INSTALLED: its Computer config names no localmodels tool. TOOL_FAILED: the tool did not answer library status.

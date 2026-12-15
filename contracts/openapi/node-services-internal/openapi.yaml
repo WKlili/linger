@@ -244,6 +244,53 @@ paths:
           $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
       security:
         - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/close-apps:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    post:
+      summary: Close selected memory-holding apps on an owned Local Computer
+      description:
+        Agent Service sends execute with kind local_models_close_apps and
+        returns the Computer's per-app close results after it refreshes its
+        local-models snapshot.
+      operationId: closeLocalComputerApps
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/local-models.yaml#/components/schemas/LocalModelsCloseAppsRequest
+      responses:
+        "200":
+          description: Per-app close results from the Computer.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/local-models.yaml#/components/schemas/LocalModelsCloseAppsResponse
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "403":
+          $ref: ../components/common.yaml#/components/responses/Forbidden
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+        "504":
+          description: Closing external apps timed out waiting for the Computer.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/common.yaml#/components/schemas/ErrorResponse
+      security:
+        - agentManagementBearer: []
   /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models-kit-actions:
     parameters:
       - $ref: "#/components/parameters/TenantId"

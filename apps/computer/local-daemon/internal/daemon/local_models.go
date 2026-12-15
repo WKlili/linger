@@ -65,6 +65,13 @@ const serviceFeatureLocalModelsConcurrencyProbe = "local_models_concurrency_prob
 // services close the connection on unknown LocalModelPool properties.
 const serviceFeatureLocalModelsExternalHolders = "local_models_external_holders"
 
+// serviceFeatureLocalModelsMemoryReclaim in runner.welcome's service_features
+// says the Agent Service accepts snapshot_id, snapshot_expires_at, and extended
+// external_holders metadata (app_id, ram_bytes, vram_bytes, process_count,
+// can_close, block_reason, category) on LocalModelsSnapshot frames. Older
+// services enforce additionalProperties: false and close the connection on them.
+const serviceFeatureLocalModelsMemoryReclaim = "local_models_memory_reclaim"
+
 // serviceFeatureLocalModelsStorage in runner.welcome's service_features says
 // the Agent Service accepts host.models_dir, host.models_dir_exists, and
 // per-model storage on LocalModelsSnapshot frames. Older services close the
@@ -635,6 +642,9 @@ func (d *Daemon) PublishLocalModels(snapshot wire.LocalModelsSnapshot) {
 	if !d.localModelsExternalHolders.Load() {
 		snapshot = stripLocalModelsExternalHolders(snapshot)
 	}
+	if !d.localModelsMemoryReclaim.Load() {
+		snapshot = stripLocalModelsMemoryReclaim(snapshot)
+	}
 	if !d.localModelsStorage.Load() {
 		snapshot = stripLocalModelsStorage(snapshot)
 	}
@@ -795,6 +805,121 @@ func (d *Daemon) acceptsLocalModels(stream transport.Stream) bool {
 	return d.localModelsStream != nil && d.localModelsStream == stream
 }
 
+type localModelAppsCloser interface {
+	CloseApps(ctx context.Context, req localmodels.CloseAppsRequest, deadline time.Time) (wire.LocalModelsCloseAppsResult, error)
+}
+
+func (d *Daemon) handleLocalModelsCloseAppsCommand(ctx context.Context, stream transport.Stream, command protocol.Command) error {
+	var request wire.CapabilityLocalModelsCloseAppsExecute
+	if err := json.Unmarshal(command.Payload, &request); err != nil {
+		return errors.New("invalid local models close-apps command")
+	}
+	expiresAt, err := time.Parse(time.RFC3339Nano, request.ExpiresAt)
+	if err != nil {
+		return errors.New("invalid local models close-apps command expiry")
+	}
+	if !expiresAt.After(time.Now()) {
+		slog.Info("local_models.close_apps_command_expired", "mode", request.Mode)
+		return nil
+	}
+	sendFailed := func(code, message string, retryable bool) error {
+		frame := wire.CapabilityLocalModelsCloseAppsFailed{
+			ProtocolVersion: request.ProtocolVersion,
+			CommandID:       request.CommandID,
+			RunnerID:        request.RunnerID,
+			TenantID:        request.TenantID,
+			OwnerActorID:    request.OwnerActorID,
+			ConnectionEpoch: request.ConnectionEpoch,
+			ExpiresAt:       request.ExpiresAt,
+			Type:            wire.TypeExecuted,
+			Kind:            wire.KindLocalModelsCloseApps,
+			Outcome:         wire.OutcomeFailed,
+			Error: wire.AgentRunnerError{
+				Code:      code,
+				Message:   message,
+				Retryable: retryable,
+			},
+		}
+		payload, err := json.Marshal(frame)
+		if err != nil {
+			return err
+		}
+		return stream.Send(ctx, protocol.Event{
+			Type:            protocol.EventCapabilityLocalModelsCloseAppsFailed,
+			ProtocolVersion: command.ProtocolVersion,
+			CommandID:       command.CommandID,
+			RunnerID:        command.RunnerID,
+			TenantID:        request.TenantID,
+			OwnerActorID:    request.OwnerActorID,
+			ConnectionEpoch: command.ConnectionEpoch,
+			SentAt:          time.Now().UTC(),
+			Payload:         payload,
+		})
+	}
+	if request.RunnerID != d.computerID || !d.ownedBy(request.TenantID, request.OwnerActorID) {
+		slog.Warn("local_models.close_apps_rejected", "reason", "owner")
+		return sendFailed("LOCAL_MODEL_ACTION_FORBIDDEN", "Only the Computer owner can close apps to free memory.", false)
+	}
+	closeReq := localmodels.CloseAppsRequest{
+		SnapshotID: request.SnapshotID,
+		AppIDs:     request.AppIDs,
+		Mode:       request.Mode,
+	}
+	if !localmodels.ValidCloseAppsRequest(closeReq) {
+		slog.Warn("local_models.close_apps_rejected", "reason", "shape")
+		return sendFailed("INVALID_REQUEST", "The close-apps request is invalid.", false)
+	}
+	if d.localModels == nil {
+		return sendFailed(localmodels.CodeToolNotInstalled, "The localmodels tool is not installed on this Computer.", false)
+	}
+	closer, ok := d.localModels.(localModelAppsCloser)
+	if !ok {
+		return sendFailed(localmodels.CodeCloseAppsUnsupported, "This Computer does not support closing apps from Linger.", false)
+	}
+	slog.Info("local_models.close_apps_received", "mode", closeReq.Mode, "app_count", len(closeReq.AppIDs))
+	result, err := closer.CloseApps(ctx, closeReq, expiresAt)
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || !expiresAt.After(time.Now()) {
+			return err
+		}
+		var closeErr *localmodels.CloseAppsError
+		if errors.As(err, &closeErr) {
+			slog.Info("local_models.close_apps_failed", "mode", closeReq.Mode, "code", closeErr.Code)
+			return sendFailed(closeErr.Code, closeErr.Message, closeErr.Retryable)
+		}
+		slog.Warn("local_models.close_apps_failed", "mode", closeReq.Mode, "error", err)
+		return sendFailed(localmodels.CodeToolFailed, "The Computer could not close the selected apps.", true)
+	}
+	frame := wire.CapabilityLocalModelsCloseAppsSucceeded{
+		ProtocolVersion: request.ProtocolVersion,
+		CommandID:       request.CommandID,
+		RunnerID:        request.RunnerID,
+		TenantID:        request.TenantID,
+		OwnerActorID:    request.OwnerActorID,
+		ConnectionEpoch: request.ConnectionEpoch,
+		ExpiresAt:       request.ExpiresAt,
+		Type:            wire.TypeExecuted,
+		Kind:            wire.KindLocalModelsCloseApps,
+		Outcome:         wire.OutcomeSucceeded,
+		CloseApps:       result,
+	}
+	payload, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	return stream.Send(ctx, protocol.Event{
+		Type:            protocol.EventCapabilityLocalModelsCloseAppsSucceeded,
+		ProtocolVersion: command.ProtocolVersion,
+		CommandID:       command.CommandID,
+		RunnerID:        command.RunnerID,
+		TenantID:        request.TenantID,
+		OwnerActorID:    request.OwnerActorID,
+		ConnectionEpoch: command.ConnectionEpoch,
+		SentAt:          time.Now().UTC(),
+		Payload:         payload,
+	})
+}
+
 // downgradeLocalModelsSnapshot strips diagnostic fields and maps newer codes to
 // legacy equivalents when talking to an Agent Service that did not announce
 // serviceFeatureLocalModelsDiagnostics.
@@ -876,6 +1001,34 @@ func stripLocalModelsExternalHolders(snapshot wire.LocalModelsSnapshot) wire.Loc
 	pools := make([]wire.LocalModelPool, len(snapshot.Pools))
 	for i, pool := range snapshot.Pools {
 		pool.ExternalHolders = nil
+		pools[i] = pool
+	}
+	snapshot.Pools = pools
+	return snapshot
+}
+
+// stripLocalModelsMemoryReclaim strips snapshot_id, snapshot_expires_at, and
+// extended external_holders metadata while keeping legacy {name, bytes}
+// entries for Agent Services that announced local_models_external_holders
+// without local_models_memory_reclaim.
+func stripLocalModelsMemoryReclaim(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
+	snapshot.SnapshotID = ""
+	snapshot.SnapshotExpiresAt = ""
+	if len(snapshot.Pools) == 0 {
+		return snapshot
+	}
+	pools := make([]wire.LocalModelPool, len(snapshot.Pools))
+	for i, pool := range snapshot.Pools {
+		if len(pool.ExternalHolders) > 0 {
+			legacy := make([]wire.LocalModelPoolExternalHolder, len(pool.ExternalHolders))
+			for j, holder := range pool.ExternalHolders {
+				legacy[j] = wire.LocalModelPoolExternalHolder{
+					Name:  holder.Name,
+					Bytes: holder.Bytes,
+				}
+			}
+			pool.ExternalHolders = legacy
+		}
 		pools[i] = pool
 	}
 	snapshot.Pools = pools

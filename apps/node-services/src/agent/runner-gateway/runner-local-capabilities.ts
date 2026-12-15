@@ -7,6 +7,8 @@ import type {
   CapabilityBrowserFailed,
   CapabilityComputerPermissionFailed,
   CapabilityComputerPermissionSucceeded,
+  CapabilityLocalModelsCloseAppsFailed,
+  CapabilityLocalModelsCloseAppsSucceeded,
   CapabilityModelSourceFailed,
   CapabilityModelSourceSucceeded,
   CapabilityRuntimeSetupFailed,
@@ -14,6 +16,7 @@ import type {
   CapabilitySkillsScanned,
   DaemonToAgentEnvelope,
   DownloadSourceState,
+  LocalModelsCloseAppsResult,
   ModelSourceStatus,
 } from "@linger/wire-contracts/runner-gateway/types";
 import {
@@ -25,6 +28,7 @@ import {
   FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
   FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION,
+  FIRST_LOCAL_MODELS_CLOSE_APPS_COMPUTER_VERSION,
   FIRST_MODEL_SOURCE_COMPUTER_VERSION,
   FIRST_RUNTIME_SETUP_COMPUTER_VERSION,
   isComputerVersionAtLeast,
@@ -34,6 +38,7 @@ import {
   LocalComputerOfflineError,
   LocalComputerPermissionError,
   LocalDownloadSourceError,
+  LocalModelsCloseAppsError,
   LocalModelSourceError,
   LocalRuntimeSetupError,
   LocalSkillOperationError,
@@ -42,6 +47,7 @@ import {
   type LocalComputerPermissionCommand,
   type LocalComputerPermissionStatus,
   type LocalDownloadSourceCommand,
+  type LocalModelsCloseAppsCommand,
   type LocalModelSourceCommand,
   type LocalRuntimeSetupCommand,
   type LocalRuntimeSetupStatus,
@@ -137,6 +143,21 @@ export class RunnerLocalCapabilities {
       readonly action: LocalRuntimeSetupCommand["action"];
       readonly resolve: (
         outcome: CapabilityRuntimeSetupSucceeded | CapabilityRuntimeSetupFailed,
+      ) => void;
+      readonly reject: (error: unknown) => void;
+    }
+  >();
+
+  readonly #closeAppsWaiters = new Map<
+    string,
+    {
+      readonly connection: ConnectedRunner;
+      readonly tenantId: string;
+      readonly ownerActorId: string;
+      readonly resolve: (
+        outcome:
+          | CapabilityLocalModelsCloseAppsSucceeded
+          | CapabilityLocalModelsCloseAppsFailed,
       ) => void;
       readonly reject: (error: unknown) => void;
     }
@@ -679,7 +700,106 @@ export class RunnerLocalCapabilities {
     return result.status;
   }
 
-  /** Fails every browser, permission, model-source, download-source, runtime-setup, and local-skill command waiting on this connection. */
+  /** Sends one synchronous close-apps command to free host memory for local models. */
+  async closeLocalModelsApps(
+    command: LocalModelsCloseAppsCommand,
+  ): Promise<LocalModelsCloseAppsResult> {
+    command.signal?.throwIfAborted();
+    const connection = this.owners
+      .connections()
+      .getConnection(command.computerId);
+    if (!isServingConnection(connection)) {
+      throw new LocalComputerOfflineError();
+    }
+    if (
+      connection.tenantOwners.get(command.tenantId) !== command.ownerActorId
+    ) {
+      throw new LocalModelsCloseAppsError(
+        "LOCAL_MODEL_ACTION_FORBIDDEN",
+        "Only the Computer owner can close apps.",
+        false,
+      );
+    }
+    if (
+      !isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_LOCAL_MODELS_CLOSE_APPS_COMPUTER_VERSION,
+      )
+    ) {
+      throw new LocalModelsCloseAppsError(
+        "CLOSE_APPS_UNSUPPORTED",
+        "Local Computer must be upgraded to close apps from Linger",
+        false,
+      );
+    }
+    const commandId = this.context.createId();
+    const envelope = parseAgentToDaemonEnvelope({
+      type: "execute",
+      kind: "local_models_close_apps",
+      protocol_version: RUNNER_GATEWAY_PROTOCOL_VERSION,
+      command_id: commandId,
+      runner_id: command.computerId,
+      tenant_id: command.tenantId,
+      owner_actor_id: command.ownerActorId,
+      connection_epoch: connection.connectionEpoch,
+      expires_at: new Date(
+        Date.now() + LOCAL_MODELS_CLOSE_APPS_TIMEOUT_MS,
+      ).toISOString(),
+      snapshot_id: command.snapshotId,
+      app_ids: [...command.appIds],
+      mode: command.mode,
+    });
+    const signal = command.signal;
+    let onAbort: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = new Promise<
+      | CapabilityLocalModelsCloseAppsSucceeded
+      | CapabilityLocalModelsCloseAppsFailed
+    >((resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new LocalModelsCloseAppsError(
+            "LOCAL_MODELS_CLOSE_APPS_TIMEOUT",
+            "Local Computer did not answer the close-apps command in time",
+            true,
+          ),
+        );
+      }, LOCAL_MODELS_CLOSE_APPS_TIMEOUT_MS);
+      timer.unref();
+      onAbort = () => reject(signal?.reason);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.#closeAppsWaiters.set(commandId, {
+        connection,
+        tenantId: command.tenantId,
+        ownerActorId: command.ownerActorId,
+        resolve,
+        reject,
+      });
+    });
+    let result:
+      | CapabilityLocalModelsCloseAppsSucceeded
+      | CapabilityLocalModelsCloseAppsFailed;
+    try {
+      [, result] = await Promise.all([
+        this.owners.connections().sendToCurrentRunner(envelope),
+        outcome,
+      ]);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+      this.#closeAppsWaiters.delete(commandId);
+    }
+    if (result.outcome === "failed") {
+      throw new LocalModelsCloseAppsError(
+        result.error.code,
+        result.error.message,
+        result.error.retryable,
+      );
+    }
+    return result.close_apps;
+  }
+
+  /** Fails every browser, permission, model-source, download-source, runtime-setup, close-apps, and local-skill command waiting on this connection. */
   rejectConnectionWaiters(connection: ConnectedRunner): void {
     for (const [commandId, waiter] of this.#browserWaiters) {
       if (waiter.connection !== connection) continue;
@@ -704,6 +824,11 @@ export class RunnerLocalCapabilities {
     for (const [commandId, waiter] of this.#runtimeSetupWaiters) {
       if (waiter.connection !== connection) continue;
       this.#runtimeSetupWaiters.delete(commandId);
+      waiter.reject(new LocalComputerOfflineError());
+    }
+    for (const [commandId, waiter] of this.#closeAppsWaiters) {
+      if (waiter.connection !== connection) continue;
+      this.#closeAppsWaiters.delete(commandId);
       waiter.reject(new LocalComputerOfflineError());
     }
     for (const [commandId, waiters] of this.#localSkillWaiters) {
@@ -1007,6 +1132,36 @@ export class RunnerLocalCapabilities {
     this.#runtimeSetupWaiters.delete(envelope.command_id);
     waiter.resolve(envelope);
   }
+
+  receiveLocalModelsCloseAppsOutcome(
+    connection: ConnectedRunner,
+    envelope:
+      | CapabilityLocalModelsCloseAppsSucceeded
+      | CapabilityLocalModelsCloseAppsFailed,
+  ): void {
+    if (
+      envelope.connection_epoch !== connection.connectionEpoch ||
+      connection.tenantOwners.get(envelope.tenant_id) !==
+        envelope.owner_actor_id
+    ) {
+      throw new RunnerGatewayProtocolError(
+        "Runner local models close-apps outcome identity mismatch",
+      );
+    }
+    const waiter = this.#closeAppsWaiters.get(envelope.command_id);
+    if (!waiter) return;
+    if (
+      waiter.connection !== connection ||
+      waiter.tenantId !== envelope.tenant_id ||
+      waiter.ownerActorId !== envelope.owner_actor_id
+    ) {
+      throw new RunnerGatewayProtocolError(
+        "Runner local models close-apps command identity mismatch",
+      );
+    }
+    this.#closeAppsWaiters.delete(envelope.command_id);
+    waiter.resolve(envelope);
+  }
 }
 
 export const isLocalSkillOutcome = (
@@ -1022,6 +1177,7 @@ const COMPUTER_PERMISSION_TIMEOUT_MS = 30_000;
 const MODEL_SOURCE_STATUS_TIMEOUT_MS = 45_000;
 const MODEL_SOURCE_APPLY_TIMEOUT_MS = 180_000;
 const RUNTIME_SETUP_TIMEOUT_MS = 35_000;
+const LOCAL_MODELS_CLOSE_APPS_TIMEOUT_MS = 30_000;
 
 const requireLocalSkillScan = (
   outcome: LocalSkillOutcome,

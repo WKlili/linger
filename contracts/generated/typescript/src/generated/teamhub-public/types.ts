@@ -830,6 +830,29 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/close-apps": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Close selected memory-holding desktop apps on an owned Local Computer.
+     * @description Only the Computer owner may close external apps. TeamHub forwards the request to the connected Computer, which runs two-stage graceful or force closing and refreshes its local-models memory snapshot before answering with per-app outcomes.
+     */
+    post: operations["closeLocalComputerApps"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/actions": {
     parameters: {
       query?: never;
@@ -5580,11 +5603,23 @@ export interface components {
       /** Format: int64 */
       bytes: number;
     };
-    /** @description A desktop application outside localmodels holding pool memory, such as a browser, video player, or game, that the user could close. */
+    /** @description A desktop application outside localmodels holding pool memory, such as a browser, video player, or game. Extended actionable metadata (app_id, ram_bytes, vram_bytes, process_count, can_close, block_reason, category) travels only when service_features declares local_models_memory_reclaim and is omitted for non-owners in the public view. */
     LocalModelPoolExternalHolder: {
+      /** @description Stable opaque app handle bound to the snapshot_id; owner-only in the public view. */
+      app_id?: string;
       name: string;
       /** Format: int64 */
       bytes: number;
+      /** Format: int64 */
+      ram_bytes?: number;
+      /** Format: int64 */
+      vram_bytes?: number;
+      process_count?: number;
+      can_close?: boolean;
+      /** @description Structured snake_case reason explaining why the app cannot be closed from Linger (such as wsl_vm, elevated_admin, system_protected, other_user, or self_protected). */
+      block_reason?: string;
+      /** @description Structured application category token (such as browser, ide, ai_tool, vm_container, communication, creative, cli, or app). */
+      category?: string;
     };
     /** @description One place models load into. The system and unified budgets are 80% of RAM, as localmodels computes them. */
     LocalModelPool: {
@@ -5598,7 +5633,7 @@ export interface components {
       /** Format: int64 */
       used_bytes: number;
       holders: components["schemas"]["LocalModelPoolHolder"][];
-      /** @description Closeable desktop applications holding this pool's memory, as localmodels reports them. An empty list means localmodels looked and found no closeable app; absent means not reported, and the rest of used_bytes is then not known to be other apps. */
+      /** @description Desktop applications holding this pool's memory, including protected apps. An empty list means localmodels looked and found none. An absent field means the Computer did not report external holders. */
       external_holders?: components["schemas"]["LocalModelPoolExternalHolder"][];
     };
     /** @description Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M. */
@@ -6061,6 +6096,10 @@ export interface components {
       reason?: components["schemas"]["LocalModelsViewUnavailableReason"];
       /** @description When the Computer observed the snapshot; absent when it never sent one. */
       observed_at?: components["schemas"]["Timestamp"];
+      /** @description Opaque memory-reclaim snapshot token; omitted for non-owners. */
+      snapshot_id?: string;
+      /** @description When snapshot_id expires; omitted for non-owners. */
+      snapshot_expires_at?: components["schemas"]["Timestamp"];
       tool_version?: string;
       pools: components["schemas"]["LocalModelPool"][];
       models: components["schemas"]["LocalModelView"][];
@@ -6093,6 +6132,9 @@ export interface components {
       | "ENGINE_UPGRADE_UNSUPPORTED"
       | "MODEL_BUSY"
       | "AGENT_HAS_ACTIVE_RUNS"
+      | "CLOSE_APPS_UNSUPPORTED"
+      | "CLOSE_APPS_SNAPSHOT_STALE"
+      | "CLOSE_APPS_APP_NOT_CLOSEABLE"
       | "LOCAL_MODEL_ACTION_FAILED"
       | "LOCAL_MODEL_ACTION_UNCONFIRMED"
       | "LOCAL_MODELS_SERVICE_UNAVAILABLE";
@@ -6108,6 +6150,54 @@ export interface components {
     };
     LocalModelsErrorResponse: {
       error: components["schemas"]["LocalModelsError"];
+    };
+    /**
+     * @description Two-stage close mode for reclaiming memory from external apps.
+     * @enum {string}
+     */
+    LocalModelsCloseAppsMode: "graceful" | "force";
+    /** @description Close selected external desktop apps from a snapshot to reclaim memory. */
+    LocalModelsCloseAppsRequest: {
+      snapshot_id: string;
+      app_ids: string[];
+      mode: components["schemas"]["LocalModelsCloseAppsMode"];
+    };
+    LocalModelsCloseAppsPoolSummary: {
+      id: components["schemas"]["LocalModelPoolId"];
+      /** Format: int64 */
+      available_bytes: number;
+      /** Format: int64 */
+      before_available_bytes?: number;
+      /** Format: int64 */
+      delta_available_bytes?: number;
+    };
+    /**
+     * @description Per-application outcome from localmodels close-apps.
+     * @enum {string}
+     */
+    LocalModelsCloseAppStatus: "closed" | "still_running" | "access_denied";
+    LocalModelsCloseAppResult: {
+      app_id: string;
+      name?: string;
+      status: components["schemas"]["LocalModelsCloseAppStatus"];
+      /** Format: int64 */
+      reclaimed_ram_bytes?: number;
+      /** Format: int64 */
+      reclaimed_vram_bytes?: number;
+    };
+    LocalModelsCloseAppsResponse: {
+      computer_id: components["schemas"]["Id"];
+      snapshot_id: string;
+      mode: components["schemas"]["LocalModelsCloseAppsMode"];
+      all_closed: boolean;
+      /** Format: int64 */
+      available_bytes?: number;
+      /** Format: int64 */
+      ram_available_bytes?: number;
+      /** Format: int64 */
+      vram_available_bytes?: number;
+      pools?: components["schemas"]["LocalModelsCloseAppsPoolSummary"][];
+      results: components["schemas"]["LocalModelsCloseAppResult"][];
     };
     /** @description A Human's action on one model. The click is the approval; there is no separate confirm step on the Computer. unload_first and force only with load; defer_until_idle and force_terminate only with upgrade_engine. */
     LocalModelActionRequest: {
@@ -11871,6 +11961,41 @@ export interface operations {
           "application/json": components["schemas"]["LocalModelsRefreshAccepted"];
         };
       };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["LocalModelsRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["LocalModelsRefused"];
+      502: components["responses"]["LocalModelsRefused"];
+      503: components["responses"]["LocalModelsRefused"];
+      504: components["responses"]["LocalModelsRefused"];
+    };
+  };
+  closeLocalComputerApps: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalModelsCloseAppsRequest"];
+      };
+    };
+    responses: {
+      /** @description Per-app close results and updated available memory summary. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelsCloseAppsResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthenticated"];
       403: components["responses"]["LocalModelsRefused"];
       404: components["responses"]["NotFound"];

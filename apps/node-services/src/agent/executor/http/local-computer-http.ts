@@ -1,5 +1,6 @@
 import { type Context, Hono } from "hono";
 import * as AgentManagementRoutes from "@linger/wire-contracts/node-services-internal/server";
+import type { components } from "@linger/wire-contracts/node-services-internal/types";
 import type { ByokConfigInput } from "@linger/wire-contracts/runner-gateway/types";
 import {
   isManagedSetupRuntime,
@@ -11,6 +12,7 @@ import {
   LocalBrowserConnectionError,
   LocalComputerPermissionError,
   LocalDownloadSourceError,
+  LocalModelsCloseAppsError,
   LocalModelSourceError,
   LocalRuntimeSetupError,
   LocalSkillOperationError,
@@ -51,6 +53,7 @@ import { isLocalModelId } from "@linger/service-kit/local-model-id";
 
 type LocalComputerHttpStatus =
   | 400
+  | 403
   | 404
   | 405
   | 409
@@ -100,6 +103,7 @@ export interface LocalComputerRouteHandlers {
     context: Context,
   ): Promise<Response> | Response;
   actOnLocalComputerModels(context: Context): Promise<Response> | Response;
+  closeLocalComputerApps(context: Context): Promise<Response> | Response;
   actOnLocalComputerModelsKit(context: Context): Promise<Response> | Response;
   actOnLocalComputerSpeech(context: Context): Promise<Response> | Response;
   transcribeLocalAsr(context: Context): Promise<Response> | Response;
@@ -315,6 +319,36 @@ export const createLocalComputerRouteHandlers = (options: {
       });
     } catch (error) {
       throw localModelsRequestError(error);
+    }
+  },
+  closeLocalComputerApps: async (context) => {
+    const management = requireLocalComputerManagement(
+      options.localComputerManagement,
+    );
+    if (!management.closeLocalModelsApps) {
+      throw new LocalComputerHttpError(
+        503,
+        "LOCAL_MODELS_SERVICE_UNAVAILABLE",
+        "Local models memory reclaim is unavailable",
+      );
+    }
+    const body = parseLocalModelsCloseAppsRequest(
+      await options.readJsonBody(context),
+    );
+    const computerId = options.pathId(context, "computerId");
+    try {
+      const result = await management.closeLocalModelsApps({
+        tenantId: options.pathId(context, "tenantId"),
+        ownerActorId: options.pathId(context, "ownerActorId"),
+        computerId,
+        snapshotId: body.snapshot_id,
+        appIds: body.app_ids,
+        mode: body.mode,
+        signal: context.req.raw.signal,
+      });
+      return writeJson(context, 200, { ...result, computer_id: computerId });
+    } catch (error) {
+      throw localModelsCloseAppsRequestError(error);
     }
   },
   actOnLocalComputerModelsKit: async (context) => {
@@ -1445,6 +1479,16 @@ export function registerLocalComputerTtsRoutes(
   app.all(synthesizePath, (context) => methodNotAllowed(context, "POST"));
 }
 
+export function registerLocalComputerCloseAppsRoutes(
+  app: Hono,
+  handlers: Pick<LocalComputerRouteHandlers, "closeLocalComputerApps">,
+): void {
+  const path =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/local-models/close-apps";
+  app.post(path, handlers.closeLocalComputerApps);
+  app.all(path, (context) => methodNotAllowed(context, "POST"));
+}
+
 const LOCAL_MODEL_ACTIONS: ReadonlySet<unknown> = new Set([
   "download",
   "cancel",
@@ -1547,6 +1591,93 @@ const localModelsRequestError = (error: unknown): Error => {
   return error instanceof Error
     ? error
     : new Error("Local models action failed");
+};
+
+const CLOSE_APPS_SNAPSHOT_ID_PATTERN = /^[0-9a-f]{24,64}$/u;
+const CLOSE_APPS_APP_ID_PATTERN = /^app_[0-9a-f]{16}$/u;
+
+const parseLocalModelsCloseAppsRequest = (
+  value: unknown,
+): components["schemas"]["LocalModelsCloseAppsRequest"] => {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["app_ids", "mode", "snapshot_id"]) ||
+    typeof value.snapshot_id !== "string" ||
+    !CLOSE_APPS_SNAPSHOT_ID_PATTERN.test(value.snapshot_id) ||
+    (value.mode !== "graceful" && value.mode !== "force") ||
+    !Array.isArray(value.app_ids) ||
+    value.app_ids.length < 1 ||
+    value.app_ids.length > 32 ||
+    !value.app_ids.every(
+      (id): id is string =>
+        typeof id === "string" && CLOSE_APPS_APP_ID_PATTERN.test(id),
+    ) ||
+    new Set(value.app_ids).size !== value.app_ids.length
+  ) {
+    throw new LocalComputerHttpError(
+      400,
+      "INVALID_REQUEST",
+      "Close-apps request is invalid",
+    );
+  }
+  return {
+    snapshot_id: value.snapshot_id,
+    app_ids: value.app_ids,
+    mode: value.mode,
+  };
+};
+
+const localModelsCloseAppsRequestError = (error: unknown): Error => {
+  if (error instanceof LocalComputerNotFoundError) {
+    return new LocalComputerHttpError(
+      404,
+      "LOCAL_COMPUTER_NOT_FOUND",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerOfflineError) {
+    return new LocalComputerHttpError(
+      503,
+      "LOCAL_COMPUTER_OFFLINE",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerCapabilityError) {
+    return new LocalComputerHttpError(
+      409,
+      "CLOSE_APPS_UNSUPPORTED",
+      error.message,
+    );
+  }
+  if (error instanceof LocalModelsCloseAppsError) {
+    if (error.code === "LOCAL_MODELS_CLOSE_APPS_TIMEOUT") {
+      return new LocalComputerHttpError(
+        504,
+        "LOCAL_MODEL_ACTION_UNCONFIRMED",
+        error.message,
+      );
+    }
+    if (error.code === "LOCAL_MODEL_ACTION_FORBIDDEN") {
+      return new LocalComputerHttpError(403, error.code, error.message);
+    }
+    if (error.code === "INVALID_REQUEST") {
+      return new LocalComputerHttpError(400, error.code, error.message);
+    }
+    if (
+      error.code === "CLOSE_APPS_UNSUPPORTED" ||
+      error.code === "CLOSE_APPS_SNAPSHOT_STALE" ||
+      error.code === "CLOSE_APPS_APP_NOT_CLOSEABLE" ||
+      error.code === "TOOL_NOT_INSTALLED"
+    ) {
+      return new LocalComputerHttpError(409, error.code, error.message);
+    }
+    return new LocalComputerHttpError(
+      502,
+      "LOCAL_MODEL_ACTION_FAILED",
+      error.message,
+    );
+  }
+  return error instanceof Error ? error : new Error("Close-apps failed");
 };
 
 const LOCAL_MODELS_KIT_ACTIONS: ReadonlySet<unknown> = new Set([

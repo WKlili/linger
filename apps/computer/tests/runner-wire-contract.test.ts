@@ -165,6 +165,15 @@ const agentFrames = [
   },
   {
     type: "execute",
+    kind: "local_models_close_apps",
+    ...localCapability,
+    command_id: "capability-close-apps-1",
+    snapshot_id: "0123456789abcdef0123456789abcdef",
+    app_ids: ["app_0123456789abcdef"],
+    mode: "graceful",
+  },
+  {
+    type: "execute",
     kind: "local_models_kit",
     ...localCapability,
     action: "apply",

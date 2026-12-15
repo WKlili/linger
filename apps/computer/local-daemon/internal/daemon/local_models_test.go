@@ -31,6 +31,9 @@ type fakeLocalModels struct {
 	nativeJSONSchema map[string]bool
 	engines          map[string]string
 	piSpecs          map[string]localmodels.DirectPiModelSpec
+	closeAppsReqs    []localmodels.CloseAppsRequest
+	closeAppsResult  wire.LocalModelsCloseAppsResult
+	closeAppsErr     error
 }
 
 func (f *fakeLocalModels) Act(_ context.Context, action localmodels.Action, _ time.Time) (*wire.LocalModelActionRefusal, bool) {
@@ -99,6 +102,13 @@ func (f *fakeLocalModels) PiSpecForModel(piModel string) (localmodels.DirectPiMo
 	defer f.mu.Unlock()
 	spec, ok := f.piSpecs[piModel]
 	return spec, ok
+}
+
+func (f *fakeLocalModels) CloseApps(_ context.Context, req localmodels.CloseAppsRequest, _ time.Time) (wire.LocalModelsCloseAppsResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closeAppsReqs = append(f.closeAppsReqs, req)
+	return f.closeAppsResult, f.closeAppsErr
 }
 
 func TestLocalModelsCommandAnswersAcceptedOrRefused(t *testing.T) {
@@ -991,5 +1001,113 @@ func TestLocalModelsCommandRoutesUpgradeEngineAndGatesRefusals(t *testing.T) {
 	_, frame = send(map[string]any{"action": "upgrade_engine", "model_id": "qwen3-4b:Q4_K_M"})
 	if refusal, _ := frame["refusal"].(map[string]any); refusal["code"] != "JOB_RUNNING" {
 		t.Fatalf("expected MODEL_BUSY downgraded to JOB_RUNNING without feature, got %+v", refusal)
+	}
+}
+
+func TestPublishLocalModelsGatesMemoryReclaimFields(t *testing.T) {
+	ram, count := uint64(2<<30), uint64(4)
+	canClose := true
+	snapshot := wire.LocalModelsSnapshot{
+		Available:         true,
+		ObservedAt:        "2026-12-15T10:00:00Z",
+		SnapshotID:        "0123456789abcdef0123456789abcdef",
+		SnapshotExpiresAt: "2026-12-15T10:01:00Z",
+		Pools: []wire.LocalModelPool{{
+			ID: "system", Kind: "system", TotalBytes: 16 << 30, UsedBytes: 8 << 30,
+			Holders: []wire.LocalModelPoolHolder{},
+			ExternalHolders: []wire.LocalModelPoolExternalHolder{{
+				AppID: "app_0123456789abcdef", Name: "Chrome", Bytes: 2 << 30,
+				RamBytes: &ram, ProcessCount: &count, CanClose: &canClose, Category: "browser",
+			}},
+		}},
+		Models: []wire.LocalModel{},
+	}
+	publish := func(extHolders, memoryReclaim bool) map[string]any {
+		t.Helper()
+		stream := &browserEventStream{}
+		d := &Daemon{computerID: "computer", protocolVersion: protocol.Version, localModelsStream: stream}
+		d.localModelsExternalHolders.Store(extHolders)
+		d.localModelsMemoryReclaim.Store(memoryReclaim)
+		d.PublishLocalModels(snapshot)
+		var frame struct {
+			LocalModels map[string]any `json:"local_models"`
+		}
+		if err := json.Unmarshal(stream.events[0].Payload, &frame); err != nil {
+			t.Fatal(err)
+		}
+		return frame.LocalModels
+	}
+
+	legacy := publish(true, false)
+	if _, ok := legacy["snapshot_id"]; ok {
+		t.Fatalf("legacy service received snapshot_id: %+v", legacy)
+	}
+	pools := legacy["pools"].([]any)
+	holders := pools[0].(map[string]any)["external_holders"].([]any)
+	first := holders[0].(map[string]any)
+	if first["name"] != "Chrome" || first["app_id"] != nil || first["can_close"] != nil {
+		t.Fatalf("legacy service received extended holder fields: %+v", first)
+	}
+	if snapshot.SnapshotID == "" || snapshot.Pools[0].ExternalHolders[0].AppID == "" {
+		t.Fatal("stripping mutated caller snapshot")
+	}
+
+	current := publish(true, true)
+	if current["snapshot_id"] != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("current service lost snapshot_id: %+v", current)
+	}
+	curHolder := current["pools"].([]any)[0].(map[string]any)["external_holders"].([]any)[0].(map[string]any)
+	if curHolder["app_id"] != "app_0123456789abcdef" || curHolder["can_close"] != true || curHolder["category"] != "browser" {
+		t.Fatalf("current service lost extended holder fields: %+v", curHolder)
+	}
+}
+
+func TestHandleLocalModelsCloseAppsCommandOwnerAndErrors(t *testing.T) {
+	library := &fakeLocalModels{
+		closeAppsResult: wire.LocalModelsCloseAppsResult{
+			SnapshotID: "0123456789abcdef0123456789abcdef",
+			Mode:       "graceful",
+			AllClosed:  true,
+			Results:    []wire.LocalModelsCloseAppResult{{AppID: "app_0123456789abcdef", Name: "Chrome", Status: "closed"}},
+		},
+	}
+	d := &Daemon{computerID: "computer", localModels: library, owners: []ComputerOwner{{TenantID: "tenant", OwnerActorID: "owner"}}}
+	expires := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
+	send := func(owner string) (protocol.Event, map[string]any) {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{
+			"type": "execute", "kind": "local_models_close_apps", "protocol_version": "2", "command_id": "cmd-close",
+			"runner_id": "computer", "tenant_id": "tenant", "owner_actor_id": owner, "connection_epoch": 5, "expires_at": expires,
+			"snapshot_id": "0123456789abcdef0123456789abcdef", "app_ids": []string{"app_0123456789abcdef"}, "mode": "graceful",
+		})
+		stream := &browserEventStream{}
+		command := protocol.Command{Type: protocol.CommandCapabilityLocalModelsCloseApps, ProtocolVersion: "2", CommandID: "cmd-close", RunnerID: "computer", ConnectionEpoch: 5, Payload: payload}
+		if err := d.handleLocalModelsCloseAppsCommand(t.Context(), stream, command); err != nil {
+			t.Fatal(err)
+		}
+		var frame map[string]any
+		if err := json.Unmarshal(stream.events[0].Payload, &frame); err != nil {
+			t.Fatal(err)
+		}
+		return stream.events[0], frame
+	}
+
+	ev, frame := send("not-owner")
+	if ev.Type != protocol.EventCapabilityLocalModelsCloseAppsFailed || frame["error"].(map[string]any)["code"] != "LOCAL_MODEL_ACTION_FORBIDDEN" {
+		t.Fatalf("non-owner response = %s %+v", ev.Type, frame)
+	}
+	if len(library.closeAppsReqs) != 0 {
+		t.Fatal("non-owner reached CloseApps")
+	}
+
+	ev, frame = send("owner")
+	if ev.Type != protocol.EventCapabilityLocalModelsCloseAppsSucceeded || frame["outcome"] != "succeeded" {
+		t.Fatalf("owner response = %s %+v", ev.Type, frame)
+	}
+
+	library.closeAppsErr = &localmodels.CloseAppsError{Code: localmodels.CodeCloseAppsSnapshotStale, Message: "expired"}
+	ev, frame = send("owner")
+	if ev.Type != protocol.EventCapabilityLocalModelsCloseAppsFailed || frame["error"].(map[string]any)["code"] != localmodels.CodeCloseAppsSnapshotStale {
+		t.Fatalf("stale error response = %s %+v", ev.Type, frame)
 	}
 }

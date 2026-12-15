@@ -21,7 +21,7 @@ info:
     prepared (target operation or provider), cancel (target operation,
     model_invoke or local_tts_stream), execute and executed (kind
     session_compact, model_invoke, computer_tool, skills_scan, browser_connect,
-    computer_permission, local_models, local_models_kit, local_speech_action,
+    computer_permission, local_models, local_models_close_apps, local_models_kit, local_speech_action,
     local_asr_transcribe, local_tts_action, local_tts_synthesize,
     local_tts_stream, model_source, download_source, runtime_setup,
     debug_history or cli_credential), local_tts.stream_chunk, agent_runner.state
@@ -112,6 +112,15 @@ info:
     catalog rows travel only after a runner.welcome whose service_features names
     local_models_forward_compat, which an Agent Service advertises only after
     TeamHub accepts those shapes.
+    Memory reclaim metadata (snapshot_id, snapshot_expires_at, and extended
+    external_holders fields app_id, ram_bytes, vram_bytes, process_count,
+    can_close, block_reason, category) travels in runner.local_models only after
+    a runner.welcome whose service_features names local_models_memory_reclaim;
+    otherwise the Daemon strips those fields for older Agent Services. Raw PIDs
+    never leave the Computer. execute with kind local_models_close_apps closes
+    selected external memory holders synchronously in graceful or force mode and
+    is sent only to Computer 0.80.0 and later; an older Computer closes the
+    connection on a command kind it cannot decode.
     execute with kind local_models_kit checks for, applies, rolls back, or
     dismisses a decoupled localmodels kit update on the Computer. The Computer
     answers executed with outcome accepted or refused at once and pushes

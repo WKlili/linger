@@ -2879,6 +2879,45 @@ func (e LocalModelStorageFileRole) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelsCloseAppStatus.
+const (
+	LocalModelsCloseAppStatusAccessDenied LocalModelsCloseAppStatus = "access_denied"
+	LocalModelsCloseAppStatusClosed       LocalModelsCloseAppStatus = "closed"
+	LocalModelsCloseAppStatusStillRunning LocalModelsCloseAppStatus = "still_running"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsCloseAppStatus enum.
+func (e LocalModelsCloseAppStatus) Valid() bool {
+	switch e {
+	case LocalModelsCloseAppStatusAccessDenied:
+		return true
+	case LocalModelsCloseAppStatusClosed:
+		return true
+	case LocalModelsCloseAppStatusStillRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelsCloseAppsMode.
+const (
+	LocalModelsCloseAppsModeForce    LocalModelsCloseAppsMode = "force"
+	LocalModelsCloseAppsModeGraceful LocalModelsCloseAppsMode = "graceful"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsCloseAppsMode enum.
+func (e LocalModelsCloseAppsMode) Valid() bool {
+	switch e {
+	case LocalModelsCloseAppsModeForce:
+		return true
+	case LocalModelsCloseAppsModeGraceful:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelsComputerStatus.
 const (
 	LocalModelsComputerOffline LocalModelsComputerStatus = "offline"
@@ -2939,6 +2978,9 @@ func (e LocalModelsDebugInfoSource) Valid() bool {
 // Defines values for LocalModelsErrorCode.
 const (
 	LocalModelsErrorCodeAGENTHASACTIVERUNS                 LocalModelsErrorCode = "AGENT_HAS_ACTIVE_RUNS"
+	LocalModelsErrorCodeCLOSEAPPSAPPNOTCLOSEABLE           LocalModelsErrorCode = "CLOSE_APPS_APP_NOT_CLOSEABLE"
+	LocalModelsErrorCodeCLOSEAPPSSNAPSHOTSTALE             LocalModelsErrorCode = "CLOSE_APPS_SNAPSHOT_STALE"
+	LocalModelsErrorCodeCLOSEAPPSUNSUPPORTED               LocalModelsErrorCode = "CLOSE_APPS_UNSUPPORTED"
 	LocalModelsErrorCodeENGINEUPGRADEUNSUPPORTED           LocalModelsErrorCode = "ENGINE_UPGRADE_UNSUPPORTED"
 	LocalModelsErrorCodeLOCALCOMPUTEROFFLINE               LocalModelsErrorCode = "LOCAL_COMPUTER_OFFLINE"
 	LocalModelsErrorCodeLOCALMODELACTIONFAILED             LocalModelsErrorCode = "LOCAL_MODEL_ACTION_FAILED"
@@ -2963,6 +3005,12 @@ const (
 func (e LocalModelsErrorCode) Valid() bool {
 	switch e {
 	case LocalModelsErrorCodeAGENTHASACTIVERUNS:
+		return true
+	case LocalModelsErrorCodeCLOSEAPPSAPPNOTCLOSEABLE:
+		return true
+	case LocalModelsErrorCodeCLOSEAPPSSNAPSHOTSTALE:
+		return true
+	case LocalModelsErrorCodeCLOSEAPPSUNSUPPORTED:
 		return true
 	case LocalModelsErrorCodeENGINEUPGRADEUNSUPPORTED:
 		return true
@@ -9039,7 +9087,7 @@ type LocalModelOffloadMode string
 
 // LocalModelPool One place models load into. The system and unified budgets are 80% of RAM, as localmodels computes them.
 type LocalModelPool struct {
-	// ExternalHolders Closeable desktop applications holding this pool's memory, as localmodels reports them. An empty list means localmodels looked and found no closeable app; absent means not reported, and the rest of used_bytes is then not known to be other apps.
+	// ExternalHolders Desktop applications holding this pool's memory, including protected apps. An empty list means localmodels looked and found none. An absent field means the Computer did not report external holders.
 	ExternalHolders *[]LocalModelPoolExternalHolder `json:"external_holders,omitempty"`
 
 	// GpuIndex Present only for kind gpu; matches LocalModelGpu.index.
@@ -9056,10 +9104,22 @@ type LocalModelPool struct {
 // LocalModelPoolKind defines model for LocalModelPool.Kind.
 type LocalModelPoolKind string
 
-// LocalModelPoolExternalHolder A desktop application outside localmodels holding pool memory, such as a browser, video player, or game, that the user could close.
+// LocalModelPoolExternalHolder A desktop application outside localmodels holding pool memory, such as a browser, video player, or game. Extended actionable metadata (app_id, ram_bytes, vram_bytes, process_count, can_close, block_reason, category) travels only when service_features declares local_models_memory_reclaim and is omitted for non-owners in the public view.
 type LocalModelPoolExternalHolder struct {
-	Bytes int64  `json:"bytes"`
-	Name  string `json:"name"`
+	// AppId Stable opaque app handle bound to the snapshot_id; owner-only in the public view.
+	AppId *string `json:"app_id,omitempty"`
+
+	// BlockReason Structured snake_case reason explaining why the app cannot be closed from Linger (such as wsl_vm, elevated_admin, system_protected, other_user, or self_protected).
+	BlockReason *string `json:"block_reason,omitempty"`
+	Bytes       int64   `json:"bytes"`
+	CanClose    *bool   `json:"can_close,omitempty"`
+
+	// Category Structured application category token (such as browser, ide, ai_tool, vm_container, communication, creative, cli, or app).
+	Category     *string `json:"category,omitempty"`
+	Name         string  `json:"name"`
+	ProcessCount *int    `json:"process_count,omitempty"`
+	RamBytes     *int64  `json:"ram_bytes,omitempty"`
+	VramBytes    *int64  `json:"vram_bytes,omitempty"`
 }
 
 // LocalModelPoolHolder Something holding pool memory. A component is a foundation service such as an embedding, reranker, or speech model; it is never a model row.
@@ -9162,6 +9222,59 @@ type LocalModelView struct {
 
 	// UsedBy Active Agents placed on this Computer with runtime pi whose runtime model is this model's gateway model.
 	UsedBy []LocalModelUser `json:"used_by"`
+}
+
+// LocalModelsCloseAppResult defines model for LocalModelsCloseAppResult.
+type LocalModelsCloseAppResult struct {
+	AppId              string  `json:"app_id"`
+	Name               *string `json:"name,omitempty"`
+	ReclaimedRamBytes  *int64  `json:"reclaimed_ram_bytes,omitempty"`
+	ReclaimedVramBytes *int64  `json:"reclaimed_vram_bytes,omitempty"`
+
+	// Status Per-application outcome from localmodels close-apps.
+	Status LocalModelsCloseAppStatus `json:"status"`
+}
+
+// LocalModelsCloseAppStatus Per-application outcome from localmodels close-apps.
+type LocalModelsCloseAppStatus string
+
+// LocalModelsCloseAppsMode Two-stage close mode for reclaiming memory from external apps.
+type LocalModelsCloseAppsMode string
+
+// LocalModelsCloseAppsPoolSummary defines model for LocalModelsCloseAppsPoolSummary.
+type LocalModelsCloseAppsPoolSummary struct {
+	AvailableBytes       int64  `json:"available_bytes"`
+	BeforeAvailableBytes *int64 `json:"before_available_bytes,omitempty"`
+	DeltaAvailableBytes  *int64 `json:"delta_available_bytes,omitempty"`
+
+	// Id A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
+	Id LocalModelPoolId `json:"id"`
+}
+
+// LocalModelsCloseAppsRequest Close selected external desktop apps from a snapshot to reclaim memory.
+type LocalModelsCloseAppsRequest struct {
+	AppIds []string `json:"app_ids"`
+
+	// Mode Two-stage close mode for reclaiming memory from external apps.
+	Mode       LocalModelsCloseAppsMode `json:"mode"`
+	SnapshotId string                   `json:"snapshot_id"`
+}
+
+// LocalModelsCloseAppsResponse defines model for LocalModelsCloseAppsResponse.
+type LocalModelsCloseAppsResponse struct {
+	AllClosed      bool   `json:"all_closed"`
+	AvailableBytes *int64 `json:"available_bytes,omitempty"`
+
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+
+	// Mode Two-stage close mode for reclaiming memory from external apps.
+	Mode               LocalModelsCloseAppsMode           `json:"mode"`
+	Pools              *[]LocalModelsCloseAppsPoolSummary `json:"pools,omitempty"`
+	RamAvailableBytes  *int64                             `json:"ram_available_bytes,omitempty"`
+	Results            []LocalModelsCloseAppResult        `json:"results"`
+	SnapshotId         string                             `json:"snapshot_id"`
+	VramAvailableBytes *int64                             `json:"vram_available_bytes,omitempty"`
 }
 
 // LocalModelsComputer defines model for LocalModelsComputer.
@@ -9343,11 +9456,17 @@ type LocalModelsView struct {
 	Models []LocalModelView      `json:"models"`
 
 	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
-	ObservedAt    *Timestamp                        `json:"observed_at,omitempty"`
-	Pools         []LocalModelPool                  `json:"pools"`
-	Reason        *LocalModelsViewUnavailableReason `json:"reason,omitempty"`
-	ToolVersion   *string                           `json:"tool_version,omitempty"`
-	ViewerIsOwner bool                              `json:"viewer_is_owner"`
+	ObservedAt *Timestamp                        `json:"observed_at,omitempty"`
+	Pools      []LocalModelPool                  `json:"pools"`
+	Reason     *LocalModelsViewUnavailableReason `json:"reason,omitempty"`
+
+	// SnapshotExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	SnapshotExpiresAt *Timestamp `json:"snapshot_expires_at,omitempty"`
+
+	// SnapshotId Opaque memory-reclaim snapshot token; omitted for non-owners.
+	SnapshotId    *string `json:"snapshot_id,omitempty"`
+	ToolVersion   *string `json:"tool_version,omitempty"`
+	ViewerIsOwner bool    `json:"viewer_is_owner"`
 }
 
 // LocalModelsViewUnavailableReason defines model for LocalModelsViewUnavailableReason.
@@ -13756,6 +13875,9 @@ type PutLocalComputerBrowserConnectionJSONRequestBody = BrowserConnectionConfigu
 
 // PostLocalComputerBrowserPairingJSONRequestBody defines body for PostLocalComputerBrowserPairing for application/json ContentType.
 type PostLocalComputerBrowserPairingJSONRequestBody = BrowserPairingStartRequest
+
+// CloseLocalComputerAppsJSONRequestBody defines body for CloseLocalComputerApps for application/json ContentType.
+type CloseLocalComputerAppsJSONRequestBody = LocalModelsCloseAppsRequest
 
 // SetLocalComputerDownloadSourceJSONRequestBody defines body for SetLocalComputerDownloadSource for application/json ContentType.
 type SetLocalComputerDownloadSourceJSONRequestBody = DownloadSourcePreferenceRequest

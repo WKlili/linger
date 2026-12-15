@@ -294,6 +294,275 @@ afterEach(() => {
   delete (window as { lingerDesktop?: unknown }).lingerDesktop;
 });
 
+describe("Free up memory", () => {
+  const snapshot = "a".repeat(32);
+  const refreshed = "b".repeat(32);
+  const path = `${viewPath}/close-apps`;
+  const browser = {
+    app_id: "app_0000000000000001",
+    name: "Browser",
+    bytes: gb(4),
+    ram_bytes: gb(2),
+    vram_bytes: gb(4),
+    process_count: 3,
+    can_close: true,
+  };
+  const editor = {
+    app_id: "app_0000000000000002",
+    name: "Editor",
+    bytes: gb(2),
+    can_close: true,
+  };
+  const blocked = {
+    app_id: "app_0000000000000003",
+    name: "System",
+    bytes: gb(1),
+    can_close: false,
+    block_reason: "system_protected",
+  };
+  const model = localModel({
+    id: "test-model",
+    name: "Test model",
+    state: "idle",
+    memory_bytes: gb(12),
+    availability: {
+      downloadable: true,
+      reason: {
+        code: "MEMORY_INSUFFICIENT",
+        have_bytes: gb(4),
+        need_bytes: gb(10),
+        memory_kind: "vram",
+      },
+    },
+  });
+  const pool = {
+    ...gpuPool(0, 16),
+    used_bytes: gb(11),
+    external_holders: [browser, editor, blocked],
+  };
+  const view = labView({
+    models: [modelView(model)],
+    pools: [pool],
+    snapshot_id: snapshot,
+  });
+
+  it.each([true, false])(
+    "confirms force only for survivors and starts from refreshed memory (still listed: %s)",
+    async (listed) => {
+      const fixture = setup([view]);
+      const calls: unknown[] = [];
+      fixture.runtime.server.on("POST", path, ({ body }) => {
+        calls.push(body);
+        const first = calls.length === 1;
+        fixture.views["computer-lab"] = {
+          ...view,
+          snapshot_id: first ? refreshed : "c".repeat(32),
+          pools: [
+            {
+              ...pool,
+              used_bytes: gb(first ? 8 : 5),
+              external_holders:
+                first && listed ? [{ ...editor, bytes: 1 }] : [],
+            },
+          ],
+        };
+        return Response.json({
+          computer_id: "computer-lab",
+          snapshot_id: first || !listed ? snapshot : refreshed,
+          mode: first ? "graceful" : "force",
+          all_closed: !first,
+          results: first
+            ? [
+                { app_id: browser.app_id, status: "closed" },
+                { app_id: editor.app_id, status: "still_running" },
+              ]
+            : [{ app_id: editor.app_id, status: "closed" }],
+        });
+      });
+      await renderPage(fixture);
+      await findModels();
+      fireEvent.click(
+        within(card("Test model")).getByRole("button", {
+          name: "Free up memory",
+        }),
+      );
+      const dialog = within(
+        screen.getByRole("dialog", { name: "Free up memory for Test model" }),
+      );
+      expect(dialog.getByText("4 GB / 10 GB available")).toBeVisible();
+      expect(
+        dialog.getByText("3 processes · 2 GB RAM · 4 GB VRAM"),
+      ).toBeVisible();
+      expect(dialog.getByRole("checkbox", { name: "System" })).toBeDisabled();
+      expect(dialog.getByText("Protected system process")).toBeVisible();
+      fireEvent.click(dialog.getByRole("checkbox", { name: "Browser" }));
+      expect(dialog.getByText("Need 2 GB more")).toBeVisible();
+      fireEvent.click(dialog.getByRole("checkbox", { name: "Editor" }));
+      expect(dialog.getByText("Enough memory")).toBeVisible();
+      expect(
+        dialog.queryByRole("button", { name: "Start Test model" }),
+      ).toBeNull();
+      fireEvent.click(
+        dialog.getByRole("button", { name: "Ask 2 apps to close" }),
+      );
+      expect(await dialog.findByText("Still running")).toBeVisible();
+      expect(dialog.getByText("Closed")).toBeVisible();
+      expect(await dialog.findByText("8 GB / 10 GB available")).toBeVisible();
+      expect(calls).toEqual([
+        {
+          app_ids: [browser.app_id, editor.app_id],
+          mode: "graceful",
+          snapshot_id: snapshot,
+        },
+      ]);
+      fireEvent.click(dialog.getByRole("button", { name: "Force close…" }));
+      expect(
+        screen.getByText(
+          "Force closing quits Editor immediately and unsaved changes may be lost.",
+        ),
+      ).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(calls).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Force close…" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Force close 1 app" }),
+      );
+      await waitFor(() =>
+        expect(calls[1]).toEqual({
+          app_ids: [editor.app_id],
+          mode: "force",
+          snapshot_id: listed ? refreshed : snapshot,
+        }),
+      );
+      const updated = within(
+        await screen.findByRole("dialog", {
+          name: "Free up memory for Test model",
+        }),
+      );
+      const start = await updated.findByRole("button", {
+        name: "Start Test model",
+      });
+      expect(updated.queryByText("Force close…")).toBeNull();
+      fireEvent.click(start);
+      await waitFor(() =>
+        expect(fixture.actions).toEqual([
+          {
+            body: { action: "load" },
+            computerId: "computer-lab",
+            modelId: model.id,
+          },
+        ]),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
+  it("clears stale selection and requests a new snapshot from Make room", async () => {
+    const fixture = setup([view]);
+    fixture.runtime.server.on("POST", path, () =>
+      teamHubErrorResponse(409, "CLOSE_APPS_SNAPSHOT_STALE"),
+    );
+    await renderPage(fixture);
+    await findModels();
+    fireEvent.click(
+      within(card("Test model")).getByRole("button", {
+        name: "Start Test model",
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Free up memory…" }));
+    const before = fixture.refreshes.length;
+    const dialog = within(screen.getByRole("dialog"));
+    const checkbox = dialog.getByRole("checkbox", { name: "Browser" });
+    fireEvent.click(checkbox);
+    fireEvent.click(dialog.getByRole("button", { name: "Ask 1 app to close" }));
+    expect(
+      await dialog.findByText(
+        "App list refreshed — select apps again to close them.",
+      ),
+    ).toBeVisible();
+    expect(checkbox).not.toBeChecked();
+    await waitFor(() =>
+      expect(fixture.refreshes.length).toBeGreaterThan(before),
+    );
+    expect(dialog.queryByText("Force close…")).toBeNull();
+  });
+
+  it("shows access denied without a force action and rechecks standalone memory", async () => {
+    const fixture = setup([labView({ pools: [pool], snapshot_id: snapshot })]);
+    fixture.runtime.server.on("POST", path, () =>
+      Response.json({
+        computer_id: "computer-lab",
+        snapshot_id: snapshot,
+        mode: "graceful",
+        all_closed: false,
+        results: [{ app_id: browser.app_id, status: "access_denied" }],
+      }),
+    );
+    await renderPage(fixture);
+    await findModels();
+    fireEvent.click(screen.getByRole("button", { name: "Free up memory" }));
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.click(dialog.getByRole("checkbox", { name: "Browser" }));
+    expect(dialog.getByText("Selected to close: 6 GB")).toBeVisible();
+    fireEvent.click(dialog.getByRole("button", { name: "Ask 1 app to close" }));
+    expect(await dialog.findByText("Access denied")).toBeVisible();
+    expect(dialog.queryByText("Force close…")).toBeNull();
+  });
+
+  it("keeps legacy holders read-only in Details and lets owners recheck", async () => {
+    const fixture = setup([
+      labView({
+        pools: [
+          { ...pool, external_holders: [{ name: "Browser", bytes: gb(1) }] },
+        ],
+      }),
+    ]);
+    await renderPage(fixture);
+    await findModels();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Free up memory",
+      }),
+    );
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText("Browser")).toBeVisible();
+    expect(dialog.queryByRole("checkbox")).toBeNull();
+    expect(dialog.getByText(/Quit apps on lab-118/)).toBeVisible();
+    const before = fixture.refreshes.length;
+    fireEvent.click(dialog.getByRole("button", { name: "Recheck memory" }));
+    await waitFor(() =>
+      expect(fixture.refreshes.length).toBeGreaterThan(before),
+    );
+  });
+
+  it.each(["offline", "read-only"])(
+    "hides reclaim actions when %s",
+    async (state) => {
+      await renderPage(
+        setup([
+          {
+            ...view,
+            viewer_is_owner: state !== "read-only",
+            computer: {
+              ...view.computer,
+              status: state === "offline" ? "offline" : "online",
+            },
+          },
+        ]),
+      );
+      await findModels();
+      expect(
+        screen.queryByRole("button", { name: "Free up memory" }),
+      ).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Details" }));
+      expect(
+        screen.queryByRole("button", { name: "Free up memory" }),
+      ).toBeNull();
+    },
+  );
+});
+
 describe("LocalModelsPage", () => {
   it("lists every model once with its status, as the Computer reported it", async () => {
     await renderPage(setup());
@@ -6884,6 +7153,13 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(alert).toHaveTextContent(
       "Qwen3.8 27B: Needs 10.6 GB more free memory (8 GB free, 18.6 GB minimum required).",
     );
+
+    fireEvent.click(
+      within(alert).getByRole("button", { name: "Free up memory" }),
+    );
+    const reclaim = within(screen.getByRole("dialog"));
+    expect(reclaim.getByText("8 GB / 18.6 GB available")).toBeVisible();
+    fireEvent.click(reclaim.getByRole("button", { name: "Close" }));
 
     // Retrying from the inline banner sends another live load attempt.
     fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));

@@ -7,6 +7,7 @@ import type {
   DebugHistoryInspectionRequest,
   DebugHistoryInspectionResult,
   LocalMcpRelayDescriptor,
+  LocalModelsCloseAppsResult,
   RunnerHello,
 } from "@linger/wire-contracts/runner-gateway/types";
 import { AgentRunnerLifecycle } from "./agent-runner-lifecycle.js";
@@ -17,6 +18,7 @@ import {
   type LocalComputerPermissionCommand,
   type LocalComputerPermissionStatus,
   type LocalDownloadSourceCommand,
+  type LocalModelsCloseAppsCommand,
   type LocalModelSourceCommand,
   type LocalPlacementRequirement,
   type LocalReasoningEffort,
@@ -433,6 +435,12 @@ export class RunnerGateway
     command: LocalModelActionCommand,
   ): Promise<LocalModelActionAck> {
     return this.#localModels.act(command);
+  }
+
+  async closeLocalModelsApps(
+    command: LocalModelsCloseAppsCommand,
+  ): Promise<LocalModelsCloseAppsResult> {
+    return this.#capabilities.closeLocalModelsApps(command);
   }
 
   async actOnLocalModelsKit(

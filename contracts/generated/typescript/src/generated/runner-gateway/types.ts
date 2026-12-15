@@ -15,6 +15,7 @@ export type AgentToDaemonEnvelope =
   | CapabilityBrowserConnect
   | CapabilityComputerPermission
   | CapabilityLocalModelsExecute
+  | CapabilityLocalModelsCloseAppsExecute
   | CapabilityLocalModelsKitExecute
   | CapabilityLocalSpeechActionExecute
   | CapabilityLocalAsrTranscribeExecute
@@ -52,6 +53,7 @@ export type ServiceFeature =
   | "model_gateway_unavailable"
   | "byok_authentication_failed"
   | "local_models_external_holders"
+  | "local_models_memory_reclaim"
   | "runtime_failure_detail"
   | "operation_background_wait"
   | "dynamic_reasoning_efforts"
@@ -189,6 +191,22 @@ export type CapabilityLocalModelsExecute = LocalSkillCommandIdentity & {
  * Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
  */
 export type LocalModelId = string;
+/**
+ * Close selected external memory-holding apps on an owned Computer. Sent only to Computer 0.80.0 and later.
+ */
+export type CapabilityLocalModelsCloseAppsExecute =
+  LocalSkillCommandIdentity & {
+    type: "execute";
+    kind: "local_models_close_apps";
+    snapshot_id: string;
+    /**
+     * @minItems 1
+     * @maxItems 32
+     */
+    app_ids: [string, ...string[]];
+    mode: LocalModelsCloseAppsMode;
+  };
+export type LocalModelsCloseAppsMode = "graceful" | "force";
 /**
  * Ask the Computer to check for, apply, roll back, or dismiss a localmodels kit update. The Computer answers at once with accepted or refused; progress and outcomes arrive as runner.local_models_kit status frames.
  */
@@ -424,6 +442,8 @@ export type DaemonToAgentEnvelope =
   | CapabilityComputerPermissionFailed
   | CapabilityLocalModelsAccepted
   | CapabilityLocalModelsRefused
+  | CapabilityLocalModelsCloseAppsSucceeded
+  | CapabilityLocalModelsCloseAppsFailed
   | CapabilityLocalModelsKitAccepted
   | CapabilityLocalModelsKitRefused
   | CapabilityLocalSpeechActionAccepted
@@ -854,6 +874,23 @@ export type LocalModelActionRefusalCode =
   | "TOOL_FAILED"
   | "ENGINE_UPGRADE_UNSUPPORTED"
   | "MODEL_BUSY";
+export type CapabilityLocalModelsCloseAppsSucceeded =
+  LocalSkillCommandIdentity & {
+    type: "executed";
+    kind: "local_models_close_apps";
+    outcome: "succeeded";
+    close_apps: LocalModelsCloseAppsResult;
+  };
+export type LocalModelsCloseAppStatus =
+  | "closed"
+  | "still_running"
+  | "access_denied";
+export type CapabilityLocalModelsCloseAppsFailed = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_models_close_apps";
+  outcome: "failed";
+  error: AgentRunnerError;
+};
 /**
  * The Computer accepted the localmodels kit update action.
  */
@@ -1967,6 +2004,14 @@ export interface LocalModelsSnapshot {
   available: boolean;
   reason?: LocalModelsUnavailableReason;
   observed_at: Timestamp;
+  /**
+   * Opaque snapshot handle binding external_holders app_ids for close-apps. Sent only when runner.welcome service_features names local_models_memory_reclaim.
+   */
+  snapshot_id?: string;
+  /**
+   * Expiry timestamp of snapshot_id. Sent only when runner.welcome service_features names local_models_memory_reclaim.
+   */
+  snapshot_expires_at?: string;
   tool_version?: string;
   host?: LocalModelHost;
   /**
@@ -2042,7 +2087,7 @@ export interface LocalModelPool {
    */
   holders: LocalModelPoolHolder[];
   /**
-   * Closeable desktop applications holding this pool's memory, as localmodels reports them. [] means localmodels looked and found none; an absent field means not reported. Sent only when service_features declares local_models_external_holders.
+   * Desktop applications holding this pool's memory, including protected apps. [] means localmodels looked and found none; an absent field means not reported. Sent only when service_features declares local_models_external_holders.
    *
    * @minItems 0
    * @maxItems 256
@@ -2059,11 +2104,18 @@ export interface LocalModelPoolHolder {
   bytes: NonNegativeInteger;
 }
 /**
- * A desktop application outside localmodels holding pool memory, such as a browser, video player, or game, that the user could close.
+ * A desktop application outside localmodels holding pool memory, such as a browser, video player, or game. Extended fields (app_id, ram_bytes, vram_bytes, process_count, can_close, block_reason, category) travel only when runner.welcome service_features names local_models_memory_reclaim.
  */
 export interface LocalModelPoolExternalHolder {
+  app_id?: string;
   name: string;
   bytes: NonNegativeInteger;
+  ram_bytes?: NonNegativeInteger;
+  vram_bytes?: NonNegativeInteger;
+  process_count?: number;
+  can_close?: boolean;
+  block_reason?: string;
+  category?: string;
 }
 /**
  * One validated chat model of the catalog on this platform, with its state on this Computer. Bytes everywhere; the reader formats them.
@@ -3443,6 +3495,199 @@ export interface LocalModelActionRefusal {
    * With LOAD_NO_ROOM. Sent only when runner.welcome service_features names local_models_admission_v2.
    */
   can_force?: boolean;
+}
+export interface LocalModelsCloseAppsResult {
+  snapshot_id: string;
+  mode: LocalModelsCloseAppsMode;
+  all_closed: boolean;
+  available_bytes?: NonNegativeInteger;
+  ram_available_bytes?: NonNegativeInteger;
+  vram_available_bytes?: NonNegativeInteger;
+  /**
+   * @maxItems 16
+   */
+  pools?:
+    | []
+    | [LocalModelsCloseAppsPoolSummary]
+    | [LocalModelsCloseAppsPoolSummary, LocalModelsCloseAppsPoolSummary]
+    | [
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+      ]
+    | [
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+      ]
+    | [
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+      ]
+    | [
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+      ]
+    | [
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+      ]
+    | [
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+      ]
+    | [
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+      ]
+    | [
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+      ]
+    | [
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+      ]
+    | [
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+      ]
+    | [
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+      ]
+    | [
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+      ]
+    | [
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+      ]
+    | [
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+        LocalModelsCloseAppsPoolSummary,
+      ];
+  /**
+   * @maxItems 32
+   */
+  results: LocalModelsCloseAppResult[];
+}
+export interface LocalModelsCloseAppsPoolSummary {
+  id: LocalModelPoolId;
+  available_bytes: NonNegativeInteger;
+  before_available_bytes?: NonNegativeInteger;
+  delta_available_bytes?: number;
+}
+export interface LocalModelsCloseAppResult {
+  app_id: string;
+  name?: string;
+  status: LocalModelsCloseAppStatus;
+  reclaimed_ram_bytes?: NonNegativeInteger;
+  reclaimed_vram_bytes?: NonNegativeInteger;
 }
 export interface LocalModelsKitActionRefusal {
   code: LocalModelsKitActionRefusalCode;

@@ -55,37 +55,38 @@ const (
 
 // Message discriminators within one type.
 const (
-	KindCLICredential      = "cli_credential"
-	KindDebugHistory       = "debug_history"
-	KindSkillsScan         = "skills_scan"
-	KindBrowserConnect     = "browser_connect"
-	KindComputerPermission = "computer_permission"
-	KindLocalModels        = "local_models"
-	KindLocalModelsKit     = "local_models_kit"
-	KindLocalSpeechAction  = "local_speech_action"
-	KindLocalAsrTranscribe = "local_asr_transcribe"
-	KindLocalTtsAction     = "local_tts_action"
-	KindLocalTtsSynthesize = "local_tts_synthesize"
-	KindLocalTtsStream     = "local_tts_stream"
-	KindModelSource        = "model_source"
-	KindDownloadSource     = "download_source"
-	KindRuntimeSetup       = "runtime_setup"
-	TargetOperation        = "operation"
-	TargetProvider         = "provider"
-	KindSessionCompact     = "session_compact"
-	KindModelInvoke        = "model_invoke"
-	TargetModelInvoke      = "model_invoke"
-	TargetLocalTtsStream   = "local_tts_stream"
-	KindComputerTool       = "computer_tool"
-	StateReady             = "ready"
-	StateRemoved           = "removed"
-	StateFailed            = "failed"
-	OutcomeSucceeded       = "succeeded"
-	OutcomeFailed          = "failed"
-	OutcomeAccepted        = "accepted"
-	OutcomeRefused         = "refused"
-	OutcomeRejected        = "rejected"
-	OutcomeClosed          = "closed"
+	KindCLICredential        = "cli_credential"
+	KindDebugHistory         = "debug_history"
+	KindSkillsScan           = "skills_scan"
+	KindBrowserConnect       = "browser_connect"
+	KindComputerPermission   = "computer_permission"
+	KindLocalModels          = "local_models"
+	KindLocalModelsCloseApps = "local_models_close_apps"
+	KindLocalModelsKit       = "local_models_kit"
+	KindLocalSpeechAction    = "local_speech_action"
+	KindLocalAsrTranscribe   = "local_asr_transcribe"
+	KindLocalTtsAction       = "local_tts_action"
+	KindLocalTtsSynthesize   = "local_tts_synthesize"
+	KindLocalTtsStream       = "local_tts_stream"
+	KindModelSource          = "model_source"
+	KindDownloadSource       = "download_source"
+	KindRuntimeSetup         = "runtime_setup"
+	TargetOperation          = "operation"
+	TargetProvider           = "provider"
+	KindSessionCompact       = "session_compact"
+	KindModelInvoke          = "model_invoke"
+	TargetModelInvoke        = "model_invoke"
+	TargetLocalTtsStream     = "local_tts_stream"
+	KindComputerTool         = "computer_tool"
+	StateReady               = "ready"
+	StateRemoved             = "removed"
+	StateFailed              = "failed"
+	OutcomeSucceeded         = "succeeded"
+	OutcomeFailed            = "failed"
+	OutcomeAccepted          = "accepted"
+	OutcomeRefused           = "refused"
+	OutcomeRejected          = "rejected"
+	OutcomeClosed            = "closed"
 )
 
 // Message names one frame shape by its type and the constant fields that
@@ -109,6 +110,7 @@ var AgentToDaemonMessages = []Message{
 	{Name: "CapabilityBrowserConnect", Type: "execute", Match: map[string]string{"kind": "browser_connect"}},
 	{Name: "CapabilityComputerPermission", Type: "execute", Match: map[string]string{"kind": "computer_permission"}},
 	{Name: "CapabilityLocalModelsExecute", Type: "execute", Match: map[string]string{"kind": "local_models"}},
+	{Name: "CapabilityLocalModelsCloseAppsExecute", Type: "execute", Match: map[string]string{"kind": "local_models_close_apps"}},
 	{Name: "CapabilityLocalModelsKitExecute", Type: "execute", Match: map[string]string{"kind": "local_models_kit"}},
 	{Name: "CapabilityLocalSpeechActionExecute", Type: "execute", Match: map[string]string{"kind": "local_speech_action"}},
 	{Name: "CapabilityLocalAsrTranscribeExecute", Type: "execute", Match: map[string]string{"kind": "local_asr_transcribe"}},
@@ -155,6 +157,8 @@ var DaemonToAgentMessages = []Message{
 	{Name: "CapabilityComputerPermissionFailed", Type: "executed", Match: map[string]string{"kind": "computer_permission", "outcome": "failed"}},
 	{Name: "CapabilityLocalModelsAccepted", Type: "executed", Match: map[string]string{"kind": "local_models", "outcome": "accepted"}},
 	{Name: "CapabilityLocalModelsRefused", Type: "executed", Match: map[string]string{"kind": "local_models", "outcome": "refused"}},
+	{Name: "CapabilityLocalModelsCloseAppsSucceeded", Type: "executed", Match: map[string]string{"kind": "local_models_close_apps", "outcome": "succeeded"}},
+	{Name: "CapabilityLocalModelsCloseAppsFailed", Type: "executed", Match: map[string]string{"kind": "local_models_close_apps", "outcome": "failed"}},
 	{Name: "CapabilityLocalModelsKitAccepted", Type: "executed", Match: map[string]string{"kind": "local_models_kit", "outcome": "accepted"}},
 	{Name: "CapabilityLocalModelsKitRefused", Type: "executed", Match: map[string]string{"kind": "local_models_kit", "outcome": "refused"}},
 	{Name: "CapabilityLocalSpeechActionAccepted", Type: "executed", Match: map[string]string{"kind": "local_speech_action", "outcome": "accepted"}},
@@ -1524,8 +1528,15 @@ func (LocalModelPoolHolder) RequiredFields() []string { return []string{"kind", 
 
 // LocalModelPoolExternalHolder mirrors the LocalModelPoolExternalHolder schema shape.
 type LocalModelPoolExternalHolder struct {
-	Name  string `json:"name"`
-	Bytes uint64 `json:"bytes"`
+	AppID        string  `json:"app_id,omitempty"`
+	Name         string  `json:"name"`
+	Bytes        uint64  `json:"bytes"`
+	RamBytes     *uint64 `json:"ram_bytes,omitempty"`
+	VramBytes    *uint64 `json:"vram_bytes,omitempty"`
+	ProcessCount *uint64 `json:"process_count,omitempty"`
+	CanClose     *bool   `json:"can_close,omitempty"`
+	BlockReason  string  `json:"block_reason,omitempty"`
+	Category     string  `json:"category,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModelPoolExternalHolder.
@@ -1845,14 +1856,16 @@ func (LocalModelsUnavailableReason) RequiredFields() []string { return []string{
 
 // LocalModelsSnapshot mirrors the LocalModelsSnapshot schema shape.
 type LocalModelsSnapshot struct {
-	Available   bool                          `json:"available"`
-	Reason      *LocalModelsUnavailableReason `json:"reason,omitempty"`
-	ObservedAt  string                        `json:"observed_at"`
-	ToolVersion string                        `json:"tool_version,omitempty"`
-	Host        *LocalModelHost               `json:"host,omitempty"`
-	Pools       []LocalModelPool              `json:"pools"`
-	Models      []LocalModel                  `json:"models"`
-	Debug       *LocalModelsDebugInfo         `json:"debug,omitempty"`
+	Available         bool                          `json:"available"`
+	Reason            *LocalModelsUnavailableReason `json:"reason,omitempty"`
+	ObservedAt        string                        `json:"observed_at"`
+	SnapshotID        string                        `json:"snapshot_id,omitempty"`
+	SnapshotExpiresAt string                        `json:"snapshot_expires_at,omitempty"`
+	ToolVersion       string                        `json:"tool_version,omitempty"`
+	Host              *LocalModelHost               `json:"host,omitempty"`
+	Pools             []LocalModelPool              `json:"pools"`
+	Models            []LocalModel                  `json:"models"`
+	Debug             *LocalModelsDebugInfo         `json:"debug,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModelsSnapshot.
@@ -1960,6 +1973,133 @@ func (CapabilityLocalModelsRefused) FixedFields() map[string]string {
 // RequiredFields lists the keys a CapabilityLocalModelsRefused must carry.
 func (CapabilityLocalModelsRefused) RequiredFields() []string {
 	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "refusal", "outcome"}
+}
+
+// LocalModelsCloseAppResult mirrors the LocalModelsCloseAppResult schema shape.
+type LocalModelsCloseAppResult struct {
+	AppID              string  `json:"app_id"`
+	Name               string  `json:"name,omitempty"`
+	Status             string  `json:"status"`
+	ReclaimedRamBytes  *uint64 `json:"reclaimed_ram_bytes,omitempty"`
+	ReclaimedVramBytes *uint64 `json:"reclaimed_vram_bytes,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelsCloseAppResult.
+func (LocalModelsCloseAppResult) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelsCloseAppResult must carry.
+func (LocalModelsCloseAppResult) RequiredFields() []string { return []string{"app_id", "status"} }
+
+// LocalModelsCloseAppsPoolSummary mirrors the LocalModelsCloseAppsPoolSummary schema shape.
+type LocalModelsCloseAppsPoolSummary struct {
+	ID                   string  `json:"id"`
+	AvailableBytes       uint64  `json:"available_bytes"`
+	BeforeAvailableBytes *uint64 `json:"before_available_bytes,omitempty"`
+	DeltaAvailableBytes  *int64  `json:"delta_available_bytes,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelsCloseAppsPoolSummary.
+func (LocalModelsCloseAppsPoolSummary) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelsCloseAppsPoolSummary must carry.
+func (LocalModelsCloseAppsPoolSummary) RequiredFields() []string {
+	return []string{"id", "available_bytes"}
+}
+
+// LocalModelsCloseAppsResult mirrors the LocalModelsCloseAppsResult schema shape.
+type LocalModelsCloseAppsResult struct {
+	SnapshotID         string                            `json:"snapshot_id"`
+	Mode               string                            `json:"mode"`
+	AllClosed          bool                              `json:"all_closed"`
+	AvailableBytes     *uint64                           `json:"available_bytes,omitempty"`
+	RamAvailableBytes  *uint64                           `json:"ram_available_bytes,omitempty"`
+	VramAvailableBytes *uint64                           `json:"vram_available_bytes,omitempty"`
+	Pools              []LocalModelsCloseAppsPoolSummary `json:"pools,omitempty"`
+	Results            []LocalModelsCloseAppResult       `json:"results"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelsCloseAppsResult.
+func (LocalModelsCloseAppsResult) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelsCloseAppsResult must carry.
+func (LocalModelsCloseAppsResult) RequiredFields() []string {
+	return []string{"snapshot_id", "mode", "all_closed", "results"}
+}
+
+// CapabilityLocalModelsCloseAppsExecute mirrors the CapabilityLocalModelsCloseAppsExecute schema shape.
+type CapabilityLocalModelsCloseAppsExecute struct {
+	ProtocolVersion string   `json:"protocol_version"`
+	CommandID       string   `json:"command_id"`
+	RunnerID        string   `json:"runner_id"`
+	TenantID        string   `json:"tenant_id"`
+	OwnerActorID    string   `json:"owner_actor_id"`
+	ConnectionEpoch uint64   `json:"connection_epoch"`
+	ExpiresAt       string   `json:"expires_at"`
+	Type            string   `json:"type"`
+	Kind            string   `json:"kind"`
+	SnapshotID      string   `json:"snapshot_id"`
+	AppIDs          []string `json:"app_ids"`
+	Mode            string   `json:"mode"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsCloseAppsExecute.
+func (CapabilityLocalModelsCloseAppsExecute) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "execute", "kind": "local_models_close_apps"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalModelsCloseAppsExecute must carry.
+func (CapabilityLocalModelsCloseAppsExecute) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "snapshot_id", "app_ids", "mode"}
+}
+
+// CapabilityLocalModelsCloseAppsSucceeded mirrors the CapabilityLocalModelsCloseAppsSucceeded schema shape.
+type CapabilityLocalModelsCloseAppsSucceeded struct {
+	ProtocolVersion string                     `json:"protocol_version"`
+	CommandID       string                     `json:"command_id"`
+	RunnerID        string                     `json:"runner_id"`
+	TenantID        string                     `json:"tenant_id"`
+	OwnerActorID    string                     `json:"owner_actor_id"`
+	ConnectionEpoch uint64                     `json:"connection_epoch"`
+	ExpiresAt       string                     `json:"expires_at"`
+	Type            string                     `json:"type"`
+	Kind            string                     `json:"kind"`
+	Outcome         string                     `json:"outcome"`
+	CloseApps       LocalModelsCloseAppsResult `json:"close_apps"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsCloseAppsSucceeded.
+func (CapabilityLocalModelsCloseAppsSucceeded) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_models_close_apps", "outcome": "succeeded"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalModelsCloseAppsSucceeded must carry.
+func (CapabilityLocalModelsCloseAppsSucceeded) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "close_apps"}
+}
+
+// CapabilityLocalModelsCloseAppsFailed mirrors the CapabilityLocalModelsCloseAppsFailed schema shape.
+type CapabilityLocalModelsCloseAppsFailed struct {
+	ProtocolVersion string           `json:"protocol_version"`
+	CommandID       string           `json:"command_id"`
+	RunnerID        string           `json:"runner_id"`
+	TenantID        string           `json:"tenant_id"`
+	OwnerActorID    string           `json:"owner_actor_id"`
+	ConnectionEpoch uint64           `json:"connection_epoch"`
+	ExpiresAt       string           `json:"expires_at"`
+	Type            string           `json:"type"`
+	Kind            string           `json:"kind"`
+	Outcome         string           `json:"outcome"`
+	Error           AgentRunnerError `json:"error"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsCloseAppsFailed.
+func (CapabilityLocalModelsCloseAppsFailed) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_models_close_apps", "outcome": "failed"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalModelsCloseAppsFailed must carry.
+func (CapabilityLocalModelsCloseAppsFailed) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "error"}
 }
 
 // RunnerLocalModels mirrors the RunnerLocalModels schema shape.

@@ -19,6 +19,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
+	"github.com/simplexai-labs/linger/contracts-go/nodeservicesinternal"
 	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -986,13 +987,21 @@ func (f *fakeLocalModelAgentController) TerminateComputerModelWork(_ context.Con
 
 type fakeLocalComputerManager struct {
 	roomagent.LocalComputerManagement
-	commands []roomagent.LocalModelActionCommand
-	refusal  *roomagent.LocalModelActionRefusal
+	commands        []roomagent.LocalModelActionCommand
+	refusal         *roomagent.LocalModelActionRefusal
+	closeAppsCmds   []roomagent.LocalModelsCloseAppsCommand
+	closeAppsResult *nodeservicesinternal.LocalModelsCloseAppsResponse
+	closeAppsErr    error
 }
 
 func (f *fakeLocalComputerManager) ActOnLocalModels(_ context.Context, cmd roomagent.LocalModelActionCommand) (*roomagent.LocalModelActionRefusal, error) {
 	f.commands = append(f.commands, cmd)
 	return f.refusal, nil
+}
+
+func (f *fakeLocalComputerManager) CloseLocalModelsApps(_ context.Context, cmd roomagent.LocalModelsCloseAppsCommand) (*nodeservicesinternal.LocalModelsCloseAppsResponse, error) {
+	f.closeAppsCmds = append(f.closeAppsCmds, cmd)
+	return f.closeAppsResult, f.closeAppsErr
 }
 
 func TestActOnLocalComputerModelUpgradeEngineFlow(t *testing.T) {
@@ -1165,6 +1174,173 @@ func TestActOnLocalComputerModelUpgradeEngineFlow(t *testing.T) {
 			rec := call(app, "actor_owner", "idle:Q4", `{"action":"upgrade_engine"}`)
 			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"`+code+`"`) {
 				t.Fatalf("code=%s: status=%d body=%s", code, rec.Code, rec.Body.String())
+			}
+		}
+	})
+}
+
+func TestLocalModelsViewStripsMemoryReclaimFieldsForNonOwner(t *testing.T) {
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	seen := now.Add(-5 * time.Second)
+	rawSnapshot := `{
+		"available": true,
+		"observed_at": "2026-12-15T10:00:00Z",
+		"snapshot_id": "0123456789abcdef0123456789abcdef",
+		"snapshot_expires_at": "2026-12-15T10:01:00Z",
+		"pools": [{
+			"id": "system",
+			"kind": "system",
+			"total_bytes": 34359738368,
+			"used_bytes": 10737418240,
+			"holders": [],
+			"external_holders": [{
+				"app_id": "app_0123456789abcdef",
+				"name": "Chrome",
+				"bytes": 4294967296,
+				"ram_bytes": 4294967296,
+				"process_count": 8,
+				"can_close": true,
+				"category": "browser"
+			}]
+		}],
+		"models": []
+	}`
+	record := agentruntimestate.LocalModelsRecord{
+		ComputerID: "computer_1", DisplayName: "Studio", Status: "online", LastSeenAt: &seen,
+		Owner:    agentruntimestate.LocalComputerOwner{TenantID: "tenant_1", OwnerActorID: "actor_owner"},
+		Snapshot: json.RawMessage(rawSnapshot),
+	}
+
+	ownerView, err := localModelsView(record, "actor_owner", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ownerView.SnapshotId == nil || *ownerView.SnapshotId != "0123456789abcdef0123456789abcdef" || ownerView.SnapshotExpiresAt == nil {
+		t.Fatalf("owner missing snapshot_id: %+v", ownerView)
+	}
+	ownerHolder := (*ownerView.Pools[0].ExternalHolders)[0]
+	if ownerHolder.AppId == nil || *ownerHolder.AppId != "app_0123456789abcdef" || ownerHolder.CanClose == nil || !*ownerHolder.CanClose {
+		t.Fatalf("owner missing extended holder metadata: %+v", ownerHolder)
+	}
+
+	memberView, err := localModelsView(record, "actor_member", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if memberView.SnapshotId != nil || memberView.SnapshotExpiresAt != nil {
+		t.Fatalf("non-owner received snapshot_id: %+v", memberView)
+	}
+	memberHolder := (*memberView.Pools[0].ExternalHolders)[0]
+	if memberHolder.Name != "Chrome" || memberHolder.Bytes != 4294967296 || memberHolder.AppId != nil || memberHolder.CanClose != nil || memberHolder.ProcessCount != nil || memberHolder.Category != nil {
+		t.Fatalf("non-owner received stripped fields: %+v", memberHolder)
+	}
+}
+
+func TestCloseLocalComputerAppsAuthValidationAndErrors(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	now := time.Now().UTC()
+	seen := now.Add(-5 * time.Second)
+	computer := agentruntimestate.LocalComputer{
+		ComputerID: "computer_1", Status: "online", LastSeenAt: &seen,
+		Owner: agentruntimestate.LocalComputerOwner{TenantID: "tenant_1", OwnerActorID: "actor_owner"},
+	}
+	validBody := `{"snapshot_id":"0123456789abcdef0123456789abcdef","app_ids":["app_0123456789abcdef"],"mode":"graceful"}`
+
+	call := func(app *App, viewerActorID, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		req := httptest.NewRequest(http.MethodPost, "/v0/tenants/tenant_1/local-computers/computer_1/local-models/close-apps", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+		c.Params = gin.Params{
+			{Key: "tenantId", Value: "tenant_1"},
+			{Key: "computerId", Value: "computer_1"},
+		}
+		c.Set("request_id", "req-close")
+		c.Set(principalKey, principal{
+			Session: store.GetActiveSessionRow{HumanTenantID: "tenant_1", HumanActorID: viewerActorID},
+		})
+		app.closeLocalComputerApps(c)
+		return rec
+	}
+
+	t.Run("non_owner_is_forbidden", func(t *testing.T) {
+		mgr := &fakeLocalComputerManager{}
+		app := &App{
+			logger:                  slog.Default(),
+			localModelRuntimeReader: &fakeLocalModelRuntimeReader{computer: computer},
+			localComputers:          mgr,
+		}
+		rec := call(app, "actor_member", validBody)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"LOCAL_MODEL_ACTION_FORBIDDEN"`) {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if len(mgr.closeAppsCmds) != 0 {
+			t.Fatal("non-owner reached CloseLocalModelsApps")
+		}
+	})
+
+	t.Run("invalid_body_returns_400", func(t *testing.T) {
+		mgr := &fakeLocalComputerManager{}
+		app := &App{
+			logger:                  slog.Default(),
+			localModelRuntimeReader: &fakeLocalModelRuntimeReader{computer: computer},
+			localComputers:          mgr,
+		}
+		rec := call(app, "actor_owner", `{"snapshot_id":"bad","app_ids":[],"mode":"graceful"}`)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("owner_succeeds_and_returns_response", func(t *testing.T) {
+		avail := int64(12 << 30)
+		mgr := &fakeLocalComputerManager{
+			closeAppsResult: &nodeservicesinternal.LocalModelsCloseAppsResponse{
+				ComputerId:     "computer_1",
+				SnapshotId:     "0123456789abcdef0123456789abcdef",
+				Mode:           nodeservicesinternal.LocalModelsCloseAppsModeGraceful,
+				AllClosed:      true,
+				AvailableBytes: &avail,
+				Results: []nodeservicesinternal.LocalModelsCloseAppResult{{
+					AppId:  "app_0123456789abcdef",
+					Status: nodeservicesinternal.LocalModelsCloseAppStatusClosed,
+				}},
+			},
+		}
+		app := &App{
+			logger:                  slog.Default(),
+			localModelRuntimeReader: &fakeLocalModelRuntimeReader{computer: computer},
+			localComputers:          mgr,
+		}
+		rec := call(app, "actor_owner", validBody)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"computer_id":"computer_1"`) || !strings.Contains(rec.Body.String(), `"all_closed":true`) {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("structured_errors_map_correctly", func(t *testing.T) {
+		for _, tc := range []struct {
+			err        error
+			wantStatus int
+			wantCode   string
+		}{
+			{&roomagent.LocalModelsCloseAppsError{Code: "LOCAL_MODEL_ACTION_FORBIDDEN"}, http.StatusForbidden, "LOCAL_MODEL_ACTION_FORBIDDEN"},
+			{&roomagent.LocalModelsCloseAppsError{Code: "CLOSE_APPS_UNSUPPORTED"}, http.StatusConflict, "CLOSE_APPS_UNSUPPORTED"},
+			{&roomagent.LocalModelsCloseAppsError{Code: "CLOSE_APPS_SNAPSHOT_STALE"}, http.StatusConflict, "CLOSE_APPS_SNAPSHOT_STALE"},
+			{&roomagent.LocalModelsCloseAppsError{Code: "CLOSE_APPS_APP_NOT_CLOSEABLE"}, http.StatusConflict, "CLOSE_APPS_APP_NOT_CLOSEABLE"},
+			{roomagent.ErrLocalModelsTimeout, http.StatusGatewayTimeout, "LOCAL_MODEL_ACTION_UNCONFIRMED"},
+		} {
+			mgr := &fakeLocalComputerManager{closeAppsErr: tc.err}
+			app := &App{
+				logger:                  slog.Default(),
+				localModelRuntimeReader: &fakeLocalModelRuntimeReader{computer: computer},
+				localComputers:          mgr,
+			}
+			rec := call(app, "actor_owner", validBody)
+			if rec.Code != tc.wantStatus || !strings.Contains(rec.Body.String(), `"`+tc.wantCode+`"`) {
+				t.Fatalf("err=%v: status=%d body=%s", tc.err, rec.Code, rec.Body.String())
 			}
 		}
 	})

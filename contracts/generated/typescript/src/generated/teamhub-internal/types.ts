@@ -2968,11 +2968,23 @@ export interface components {
       /** Format: int64 */
       bytes: number;
     };
-    /** @description A desktop application outside localmodels holding pool memory, such as a browser, video player, or game, that the user could close. */
+    /** @description A desktop application outside localmodels holding pool memory, such as a browser, video player, or game. Extended actionable metadata (app_id, ram_bytes, vram_bytes, process_count, can_close, block_reason, category) travels only when service_features declares local_models_memory_reclaim and is omitted for non-owners in the public view. */
     LocalModelPoolExternalHolder: {
+      /** @description Stable opaque app handle bound to the snapshot_id; owner-only in the public view. */
+      app_id?: string;
       name: string;
       /** Format: int64 */
       bytes: number;
+      /** Format: int64 */
+      ram_bytes?: number;
+      /** Format: int64 */
+      vram_bytes?: number;
+      process_count?: number;
+      can_close?: boolean;
+      /** @description Structured snake_case reason explaining why the app cannot be closed from Linger (such as wsl_vm, elevated_admin, system_protected, other_user, or self_protected). */
+      block_reason?: string;
+      /** @description Structured application category token (such as browser, ide, ai_tool, vm_container, communication, creative, cli, or app). */
+      category?: string;
     };
     /** @description One place models load into. The system and unified budgets are 80% of RAM, as localmodels computes them. */
     LocalModelPool: {
@@ -2986,7 +2998,7 @@ export interface components {
       /** Format: int64 */
       used_bytes: number;
       holders: components["schemas"]["LocalModelPoolHolder"][];
-      /** @description Closeable desktop applications holding this pool's memory, as localmodels reports them. An empty list means localmodels looked and found no closeable app; absent means not reported, and the rest of used_bytes is then not known to be other apps. */
+      /** @description Desktop applications holding this pool's memory, including protected apps. An empty list means localmodels looked and found none. An absent field means the Computer did not report external holders. */
       external_holders?: components["schemas"]["LocalModelPoolExternalHolder"][];
     };
     /** @description Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M. */
@@ -3436,6 +3448,10 @@ export interface components {
       /** @description Present only when available is false. */
       reason?: components["schemas"]["LocalModelsUnavailableReason"];
       observed_at: components["schemas"]["Timestamp"];
+      /** @description Opaque snapshot token binding external_holders app_ids for close-apps. Sent only when service_features declares local_models_memory_reclaim. */
+      snapshot_id?: string;
+      /** @description When snapshot_id expires for close-apps. */
+      snapshot_expires_at?: components["schemas"]["Timestamp"];
       tool_version?: string;
       /** @description Present when available. */
       host?: components["schemas"]["LocalModelHost"];

@@ -416,6 +416,8 @@ func capabilityAliases(capability string) []string {
 		return []string{"library_unload_all", "library_unload", "stack_down_all", "full_shutdown", "fullShutdown"}
 	case "engine_upgrade":
 		return []string{"engine_upgrade", "engineUpgrade", "library_upgrade", "library_upgrade_v1"}
+	case "close-apps":
+		return []string{"close-apps", "memoryReclaim", "memory_reclaim"}
 	default:
 		return []string{capability}
 	}
@@ -484,7 +486,7 @@ func (t *Tool) HasCapabilityFromDisk(capability string) (supported bool, known b
 }
 
 // HasSubcommandFromDisk checks whether the installed kit's tool.json manifest
-// or module tree includes the CLI module for subcommand ("speech" or "tts")
+// or module tree includes the CLI module for a supported subcommand
 // without spawning Python. known is false when neither manifest assets nor a
 // Python module tree is present on disk (e.g., synthetic test fixtures).
 func (t *Tool) HasSubcommandFromDisk(subcommand string) (supported bool, known bool) {
@@ -500,6 +502,8 @@ func (t *Tool) HasSubcommandFromDisk(subcommand string) (supported bool, known b
 		cliModule = "localmodels/speech_cli.py"
 	case "tts":
 		cliModule = "localmodels/tts_cli.py"
+	case "close-apps":
+		cliModule = "localmodels/close_apps_cli.py"
 	default:
 		return false, false
 	}
