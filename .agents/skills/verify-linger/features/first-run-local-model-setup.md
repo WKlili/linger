@@ -59,7 +59,7 @@ node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --help
 ### `SETUP-01` — Cold-start launch, intro handoff, kit download, SHA-256 verification & sealing
 
 - **Platforms:** `Linux x64`, `macOS arm64`, `Windows x64`
-- **Source & contracts:** `apps/desktop/src/main/setup-window.ts`, `apps/desktop/src/shell/setup.html`, `packages/local-installation/src/localmodels-tool.ts`, `apps/desktop/distribution/*.json` (`localmodelsTool` `0.2.0`).
+- **Source & contracts:** `apps/desktop/src/main/setup-window.ts`, `apps/desktop/src/shell/setup.html`, `packages/local-installation/src/localmodels-tool.ts`, `apps/desktop/distribution/*.json` (`localmodelsTool` `0.2.4rc6`).
 - **Preconditions:** Packaged Desktop build verified against `SHA256SUMS.txt`; empty isolated `LINGER_HOME`, `LINGER_DESKTOP_USER_DATA`, and `LINGER_BRIDGE_STATE_DIR`; outbound network access (or pre-bundled kit archive via `LINGER_LOCALMODELS_TOOL_ARCHIVE`).
 - **Procedure:**
   1. Launch Desktop with `--remote-debugging-port=<port>` and attach Playwright CDP to the `app://setup/` target.

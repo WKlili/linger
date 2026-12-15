@@ -364,7 +364,7 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
         outcomes,
         verifiedUnreachable: [
           "SETUP-01..SETUP-12 (requires packaged Electron Desktop app and isolated LINGER_HOME; run verify-models-setup-live.mjs)",
-          "MOD-CAT-02..05, MOD-DL-01..05, MOD-INT-01..03, MOD-NET-01..05, MOD-LIFE-01..07, MOD-BYOK-01..07, MOD-VOICE-02..04, MOD-VOICE-06, MOD-WEB-01, MOD-WEB-04 (requires online enrolled Local Computer >= 0.75.0 with GPU/Metal and localmodels kit 0.2.0; run verify-models-setup-live.mjs)",
+          "MOD-CAT-02..05, MOD-DL-01..05, MOD-INT-01..03, MOD-NET-01..05, MOD-LIFE-01..07, MOD-BYOK-01..07, MOD-VOICE-02..04, MOD-VOICE-06, MOD-WEB-01, MOD-WEB-04 (requires online enrolled Local Computer >= 0.75.0 with GPU/Metal and localmodels kit 0.2.4rc6; run verify-models-setup-live.mjs)",
         ],
       },
       null,
