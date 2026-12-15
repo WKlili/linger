@@ -135,6 +135,10 @@ export interface DesktopVersionInfo {
   readonly appVersion: string;
   readonly channel: UpdateChannel;
   readonly lastSeenChangelogVersion?: string;
+  readonly completedUpdate?: {
+    readonly version: string;
+    readonly fromVersion?: string;
+  };
   readonly rollbackNotice?: {
     readonly fromVersion: string;
     readonly toVersion: string;

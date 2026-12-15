@@ -2381,4 +2381,150 @@ describe("ReleaseOrchestratorModule & HealthWatchdogModule", () => {
       await host.stop("quit");
     }
   });
+
+  it("records completedUpdate upon 2+1 commit and clears it on dismiss or post-commit rollback", async () => {
+    const home = await makeTempDir("linger-orch-completed-");
+    const store = new BundleStoreModule({ home, target: "darwin-arm64" });
+    const watchdog = new HealthWatchdogModule();
+    const bus = new EventBus();
+    const orch = new ReleaseOrchestratorModule({
+      activeOperations: () => 0,
+      completePauseMs: 0,
+      rollbackPauseMs: 0,
+      healthGateTimeoutMs: 100,
+      healthGateIntervalMs: 10,
+      observationWindowMs: 5_000,
+      observationMaxCrashes: 2,
+      observationPollIntervalMs: 5_000,
+      restartServices: async () => {},
+      buildHealthProbes: () => [{ name: "web", check: async () => true }],
+    });
+    const host = new ModuleHost(
+      [
+        {
+          name: "Config",
+          dependsOn: [],
+          start: async () => {},
+          stop: async () => {},
+        },
+        store,
+        watchdog,
+        orch,
+      ],
+      {
+        config: new ConfigStore(path.join(home, "config.json")),
+        log: noopLog,
+        bus,
+      },
+    );
+    await host.start();
+    try {
+      await store.writeReleaseDescriptor(makeRelease("0.2.5", { web: "1" }));
+      await store.beginPending({
+        appVersion: "0.2.5",
+        releaseFile: "releases/0.2.5/release.json",
+        updatedAt: new Date().toISOString(),
+      });
+      await store.commitPending();
+
+      await store.writeReleaseDescriptor(makeRelease("0.2.6", { web: "2" }));
+      await orch.onBundleStaged("0.2.6");
+      expect(orch.completedUpdate()).toBeUndefined();
+
+      expect(await orch.applyStaged()).toBe(true);
+      expect(orch.completedUpdate()).toEqual({
+        version: "0.2.6",
+        fromVersion: "0.2.5",
+      });
+
+      orch.dismissCompletedUpdate("0.2.5");
+      expect(orch.completedUpdate()).toEqual({
+        version: "0.2.6",
+        fromVersion: "0.2.5",
+      });
+      orch.dismissCompletedUpdate("0.2.6");
+      expect(orch.completedUpdate()).toBeUndefined();
+
+      // Commit a backend release and then trigger a post-commit crash-watchdog
+      // rollback: completedUpdate must be cleared so a failed release never
+      // surfaces an "Updated to Linger 0.2.7" completion toast.
+      await store.writeReleaseDescriptor(
+        makeRelease("0.2.7", { backend: "3" }),
+      );
+      await orch.onBundleStaged("0.2.7");
+      expect(await orch.applyStaged()).toBe(true);
+      expect(orch.completedUpdate()).toEqual({
+        version: "0.2.7",
+        fromVersion: "0.2.6",
+      });
+      expect(watchdog.isObserving("0.2.7")).toBe(true);
+
+      expect(await watchdog.recordCrash("node-services", "OOM")).toBe(false);
+      expect(await watchdog.recordCrash("node-services", "OOM")).toBe(true);
+      expect(orch.completedUpdate()).toBeUndefined();
+      expect(orch.rollbackNotice()).toMatchObject({
+        fromVersion: "0.2.7",
+        toVersion: "0.2.6",
+      });
+    } finally {
+      await host.stop("quit");
+    }
+  });
+
+  it("clears #stagingPromise when onBundleStaged settles and keeps waitForStaging non-rejecting", async () => {
+    const home = await makeTempDir("linger-orch-wait-staging-");
+    const store = new BundleStoreModule({ home, target: "darwin-arm64" });
+    const watchdog = new HealthWatchdogModule();
+    const bus = new EventBus();
+    const orch = new ReleaseOrchestratorModule({
+      activeOperations: () => 0,
+      restartServices: async () => {},
+      buildHealthProbes: () => [{ name: "web", check: async () => true }],
+    });
+    const host = new ModuleHost(
+      [
+        {
+          name: "Config",
+          dependsOn: [],
+          start: async () => {},
+          stop: async () => {},
+        },
+        store,
+        watchdog,
+        orch,
+      ],
+      {
+        config: new ConfigStore(path.join(home, "config.json")),
+        log: noopLog,
+        bus,
+      },
+    );
+    await host.start();
+    try {
+      let rejectRead!: (err: Error) => void;
+      const readSpy = vi.spyOn(store, "readRelease").mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectRead = reject;
+          }),
+      );
+
+      bus.emit("bundle.staged", "0.2.6", ["web"]);
+      const inFlightWait = orch.waitForStaging();
+      let settled = false;
+      void inFlightWait.then(() => {
+        settled = true;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+
+      rejectRead(new Error("transient read failure"));
+      await expect(inFlightWait).resolves.toBeUndefined();
+      // Subsequent calls must not reuse the rejected staging promise.
+      await expect(orch.waitForStaging()).resolves.toBeUndefined();
+      expect(readSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await host.stop("quit");
+    }
+  });
 });

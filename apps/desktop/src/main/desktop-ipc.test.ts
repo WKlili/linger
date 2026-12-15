@@ -100,12 +100,22 @@ const fixture = async (
     check: vi.fn(async () => {}),
   };
   let orchestratorState: OrchestratorState = { kind: "idle" };
+  let completedUpdate:
+    | { readonly version: string; readonly fromVersion?: string }
+    | undefined;
   const orchestrator = {
     ...stubModule("ReleaseOrchestrator"),
     state: () => orchestratorState,
     applyStaged: vi.fn(async () => {}),
     rollbackNotice: () => undefined,
     dismissRollbackNotice: vi.fn(),
+    completedUpdate: () => completedUpdate,
+    dismissCompletedUpdate: vi.fn((version?: string) => {
+      if (!completedUpdate) return;
+      if (version && completedUpdate.version !== version) return;
+      completedUpdate = undefined;
+    }),
+    waitForStaging: vi.fn(async () => {}),
   };
   const diagnostics = {
     ...stubModule("Diagnostics"),
@@ -278,6 +288,13 @@ const fixture = async (
   const setBundleManagesUpdates = (managed: boolean) => {
     bundleManagesUpdates = managed;
   };
+  const setCompletedUpdate = (
+    next:
+      | { readonly version: string; readonly fromVersion?: string }
+      | undefined,
+  ) => {
+    completedUpdate = next;
+  };
   return {
     host,
     bus,
@@ -302,6 +319,7 @@ const fixture = async (
     setBundleUpdate,
     setOrchestrator,
     setBundleManagesUpdates,
+    setCompletedUpdate,
     invoke,
     invokeSubframe,
     windows,
@@ -1171,6 +1189,56 @@ describe("DesktopIpcModule changelog", () => {
     await f.invoke(IPC.updateCheck);
     expect(f.bundleUpdater.check).toHaveBeenCalledOnce();
     expect(f.updater.check).not.toHaveBeenCalled();
+    await f.host.stop("quit");
+  });
+
+  it("exposes one-time completedUpdate in updateInfo and clears it via markChangelogSeen", async () => {
+    const f = await fixture(
+      {},
+      { withV2Updaters: true, shellVersion: "0.2.5" },
+    );
+    f.setCompletedUpdate({ version: "0.2.6", fromVersion: "0.2.5" });
+    expect(await f.invoke(IPC.updateInfo)).toMatchObject({
+      shellVersion: "0.2.5",
+      completedUpdate: { version: "0.2.6", fromVersion: "0.2.5" },
+    });
+
+    const afterSeen = await f.invoke(
+      IPC.updateMarkChangelogSeen,
+      SERVER,
+      "0.2.6",
+    );
+    expect(f.orchestrator.dismissCompletedUpdate).toHaveBeenCalledWith("0.2.6");
+    expect(afterSeen).toMatchObject({ lastSeenChangelogVersion: "0.2.6" });
+    expect(afterSeen).not.toHaveProperty("completedUpdate");
+    await f.host.stop("quit");
+  });
+
+  it("waits for ReleaseOrchestrator staging before resolving updateCheck", async () => {
+    const f = await fixture(
+      {},
+      { withV2Updaters: true, shellVersion: "0.2.5" },
+    );
+    let resolveStaging!: () => void;
+    f.orchestrator.waitForStaging.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveStaging = resolve;
+        }),
+    );
+
+    let settled = false;
+    const checkPromise = Promise.resolve(f.invoke(IPC.updateCheck)).then(() => {
+      settled = true;
+    });
+    await vi.waitFor(() =>
+      expect(f.orchestrator.waitForStaging).toHaveBeenCalledOnce(),
+    );
+    expect(settled).toBe(false);
+
+    resolveStaging();
+    await checkPromise;
+    expect(settled).toBe(true);
     await f.host.stop("quit");
   });
 });

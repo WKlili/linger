@@ -47,6 +47,10 @@ export interface DesktopVersionInfo {
   readonly appVersion?: string;
   readonly channel?: "stable" | "beta" | "canary";
   readonly lastSeenChangelogVersion?: string;
+  readonly completedUpdate?: {
+    readonly version: string;
+    readonly fromVersion?: string;
+  };
   readonly rollbackNotice?: {
     readonly fromVersion: string;
     readonly toVersion: string;
@@ -102,6 +106,10 @@ export interface DesktopUpdate {
   // cannot apply the update itself.
   install(): void;
   check(): void;
+}
+
+export function normalizeVersion(version: string): string {
+  return version.trim().replace(/^v/i, "");
 }
 
 function desktopShellApi(): DesktopShellApi | undefined {

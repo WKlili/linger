@@ -95,6 +95,17 @@ function installMockUpdater(options: {
   const getChangelog = vi.fn(
     options.getChangelog ?? (async () => options.changelog ?? null),
   );
+  const markChangelogSeen = vi.fn(async (version: string) => {
+    currentInfo = {
+      ...currentInfo,
+      lastSeenChangelogVersion: version,
+      completedUpdate:
+        currentInfo.completedUpdate?.version === version
+          ? undefined
+          : currentInfo.completedUpdate,
+    };
+    return currentInfo;
+  });
   const getState = vi.fn(async () => options.initialState);
   const getInfo = vi.fn(async () => currentInfo);
   const onState = vi.fn((cb: (next: DesktopUpdateState) => void) => {
@@ -115,6 +126,7 @@ function installMockUpdater(options: {
       check,
       dismissRollbackNotice,
       getChangelog,
+      markChangelogSeen,
     },
   };
 
@@ -123,6 +135,7 @@ function installMockUpdater(options: {
     check,
     dismissRollbackNotice,
     getChangelog,
+    markChangelogSeen,
     setInfo: (next: DesktopVersionInfo) => {
       currentInfo = next;
     },
@@ -166,45 +179,100 @@ describe("DesktopUpdate v12 orb and macOS sheet", () => {
     ).toBe(true);
   });
 
-  it("hides the orb when idle or checking, and opens an up-to-date sheet via openDesktopUpdatePanel()", async () => {
+  it("silently checks when idle via openDesktopUpdatePanel(), shows an auto-dismissing up-to-date capsule instead of a dialog, and opens the dialog only if an update or error arrives", async () => {
+    let resolveCheck!: () => void;
     const mock = installMockUpdater({
       initialState: { kind: "idle" },
       changelog: SAMPLE_FEED,
     });
-    render(<DesktopUpdateEntry />);
-
-    await waitFor(() => expect(openDesktopUpdatePanel()).toBe(true));
-    const dialog = await screen.findByRole("dialog", { name: "Linger 0.1.16" });
-    expect(screen.queryByTestId("desktop-update-orb")).toBeNull();
-    expect(within(dialog).getByText("Linger is up to date")).toBeVisible();
-    expect(within(dialog).getByText("Current 0.1.16")).toBeVisible();
-
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "Check for Updates" }),
+    mock.check.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCheck = resolve;
+        }),
     );
+    const { unmount } = render(<DesktopUpdateEntry />);
+
+    // Wait for runtime to subscribe, then trigger manual check while idle.
+    await waitFor(() => expect(openDesktopUpdatePanel()).toBe(true));
+    expect(screen.queryByTestId("desktop-update-orb")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(mock.check).toHaveBeenCalledOnce();
 
+    // Settling back to idle shows the lightweight top capsule without opening the sheet.
     mock.push({ kind: "checking" });
-    expect(
-      within(dialog).getByRole("button", { name: "Checking…" }),
-    ).toBeDisabled();
-    expect(screen.queryByTestId("desktop-update-orb")).toBeNull();
-
-    // Reopening directly via the window event bridge focuses an enabled button
-    // inside the dialog rather than no-oping on the disabled Checking CTA.
-    fireEvent(dialog, new Event("cancel", { cancelable: true }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    act(() => {
-      const notCancelled = window.dispatchEvent(
-        new CustomEvent(DESKTOP_UPDATE_PANEL_OPEN_EVENT, { cancelable: true }),
-      );
-      expect(notCancelled).toBe(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    mock.push({ kind: "idle" });
+    await act(async () => {
+      resolveCheck();
     });
-    const checkingDialog = await screen.findByRole("dialog", {
+
+    const toast = await screen.findByTestId("desktop-update-uptodate-toast");
+    expect(toast).toHaveTextContent("You're up to date (v0.1.16)");
+    expect(toast.parentElement).toBe(document.body);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // A second manual check that finds an update opens the sheet automatically.
+    mock.check.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCheck = resolve;
+        }),
+    );
+    act(() => {
+      expect(openDesktopUpdatePanel()).toBe(true);
+    });
+    expect(screen.queryByTestId("desktop-update-uptodate-toast")).toBeNull();
+    mock.push({ kind: "checking" });
+    mock.push({
+      kind: "ready",
+      version: "0.1.17",
+      scope: "web",
+      action: "reload-page",
+    });
+    await act(async () => {
+      resolveCheck();
+    });
+
+    const dialog = await screen.findByRole("dialog", { name: "Linger 0.1.17" });
+    expect(within(dialog).getByText("Current v0.1.16")).toBeVisible();
+    expect(
+      within(dialog).getByRole("button", { name: "Update Now" }),
+    ).toBeVisible();
+    unmount();
+
+    // When a check fails on an already-current version, opening the sheet hides
+    // duplicate current-version footer metadata and offers Try Again.
+    const failedMock = installMockUpdater({
+      initialState: { kind: "failed", error: "Network timeout" },
+      changelog: SAMPLE_FEED,
+    });
+    render(<DesktopUpdateEntry />);
+    const failedOrb = await screen.findByTestId("desktop-update-orb");
+    expect(failedOrb).toHaveAccessibleName("Update failed · Click to retry");
+    act(() => {
+      expect(openDesktopUpdatePanel()).toBe(true);
+    });
+    const failedDialog = await screen.findByRole("dialog", {
       name: "Linger 0.1.16",
     });
-    expect(checkingDialog.contains(document.activeElement)).toBe(true);
-    expect(document.activeElement).not.toBeDisabled();
+    expect(within(failedDialog).queryByText("Current v0.1.16")).toBeNull();
+    fireEvent.click(
+      within(failedDialog).getByRole("button", { name: "Try Again" }),
+    );
+    expect(failedMock.check).toHaveBeenCalledOnce();
+    failedMock.push({ kind: "checking" });
+    expect(
+      within(failedDialog).getByRole("button", { name: "Checking…" }),
+    ).toBeDisabled();
+    // If retry settles back to idle, the open sheet switches to read-only Close.
+    failedMock.push({ kind: "idle" });
+    expect(
+      within(failedDialog).queryByRole("button", { name: "Check for Updates" }),
+    ).toBeNull();
+    expect(
+      within(failedDialog).getAllByRole("button", { name: "Close" }),
+    ).toHaveLength(2);
   });
 
   it("renders the ready orb, single-version notes (no history), and installs on Update Now", async () => {
@@ -221,7 +289,7 @@ describe("DesktopUpdate v12 orb and macOS sheet", () => {
 
     const orb = await screen.findByTestId("desktop-update-orb");
     expect(orb).toHaveAttribute("data-state", "ready");
-    expect(orb).toHaveAccessibleName("Linger 0.1.17 available");
+    expect(orb).toHaveAccessibleName("Update v0.1.17 ready · Click to update");
     expect(screen.getByTestId("desktop-update-orb-signal")).toHaveAttribute(
       "data-tone",
       "amber",
@@ -274,7 +342,11 @@ describe("DesktopUpdate v12 orb and macOS sheet", () => {
     });
     const { unmount } = render(<DesktopUpdateEntry />);
 
-    fireEvent.click(await screen.findByTestId("desktop-update-orb"));
+    const readyOrb = await screen.findByTestId("desktop-update-orb");
+    expect(readyOrb).toHaveAccessibleName(
+      zhCN.desktopUpdate.tooltipReady.replace("{version}", "0.1.17"),
+    );
+    fireEvent.click(readyOrb);
     const dialog = await screen.findByRole("dialog", { name: "Linger 0.1.17" });
     expect(
       within(dialog).getByText(zhCN.desktopUpdate.subReadyServices),
@@ -303,7 +375,11 @@ describe("DesktopUpdate v12 orb and macOS sheet", () => {
       changelog: SAMPLE_FEED,
     });
     render(<DesktopUpdateEntry />);
-    fireEvent.click(await screen.findByTestId("desktop-update-orb"));
+    const shellOrb = await screen.findByTestId("desktop-update-orb");
+    expect(shellOrb).toHaveAccessibleName(
+      zhCN.desktopUpdate.tooltipAvailable.replace("{version}", "0.2.0"),
+    );
+    fireEvent.click(shellOrb);
     const shellDialog = await screen.findByRole("dialog", {
       name: "Linger 0.2.0",
     });
@@ -338,7 +414,7 @@ describe("DesktopUpdate v12 orb and macOS sheet", () => {
     render(<DesktopUpdateEntry />);
 
     const orb = await screen.findByTestId("desktop-update-orb");
-    expect(orb).toHaveAccessibleName("Downloading 0.1.17 · 54%");
+    expect(orb).toHaveAccessibleName("Downloading update v0.1.17 · 54%");
     expect(screen.queryByTestId("desktop-update-orb-signal")).toBeNull();
 
     fireEvent.click(orb);
@@ -387,6 +463,9 @@ describe("DesktopUpdate v12 orb and macOS sheet", () => {
 
     const orb = await screen.findByTestId("desktop-update-orb");
     expect(orb).toHaveAttribute("data-state", "rollback");
+    expect(orb).toHaveAccessibleName(
+      "Last update didn't finish · Click for details",
+    );
     expect(screen.getByTestId("desktop-update-orb-signal")).toHaveAttribute(
       "data-tone",
       "error",
@@ -410,7 +489,8 @@ describe("DesktopUpdate v12 orb and macOS sheet", () => {
       within(dialog).getByTestId("desktop-update-icon-badge"),
     ).toBeVisible();
     const alert = within(dialog).getByRole("alert");
-    expect(alert).toHaveTextContent(/Package verification did not complete/);
+    expect(alert).toHaveTextContent(/Update verification did not finish/);
+    expect(within(dialog).getByText("Current v0.1.16")).toBeVisible();
     // v12 renders the understated error footnote below the white notes plate,
     // never inside a tinted box inside the plate.
     expect(alert.closest(".linger-upd-group")).toBeNull();
@@ -492,5 +572,312 @@ describe("DesktopUpdate v12 orb and macOS sheet", () => {
       await within(cachedDialog).findByText(/Incremental hot updates:/),
     ).toBeVisible();
     expect(getChangelog).toHaveBeenCalledTimes(4);
+  });
+
+  it("shows a one-time completion toast after a 2+1 hot-update, opens release notes with installed clarity, and acknowledges via markChangelogSeen", async () => {
+    const mock = installMockUpdater({
+      initialState: { kind: "idle" },
+      info: {
+        appVersion: "0.1.17",
+        shellVersion: "0.1.16",
+        completedUpdate: { version: "0.1.17", fromVersion: "0.1.16" },
+      },
+      changelog: SAMPLE_FEED,
+    });
+    const { unmount } = render(<DesktopUpdateEntry />);
+
+    const toast = await screen.findByTestId("desktop-update-completed-toast");
+    expect(toast).toHaveTextContent("Updated to Linger 0.1.17");
+    expect(toast.parentElement).toBe(document.body);
+
+    fireEvent.click(
+      within(toast).getByRole("button", { name: "Release notes" }),
+    );
+    expect(mock.markChangelogSeen).toHaveBeenCalledWith("0.1.17");
+    await waitFor(() =>
+      expect(screen.queryByTestId("desktop-update-completed-toast")).toBeNull(),
+    );
+
+    const dialog = await screen.findByRole("dialog", { name: "Linger 0.1.17" });
+    expect(within(dialog).getByText("Just updated — up to date")).toBeVisible();
+    expect(
+      await within(dialog).findByTestId("desktop-update-installed-eyebrow"),
+    ).toHaveTextContent("Installed version 0.1.17 · Release notes");
+    expect(within(dialog).getByText(/Incremental hot updates:/)).toBeVisible();
+    // Read-only release notes card hides duplicate current-version footer and Check for Updates CTA.
+    expect(within(dialog).queryByText("Current v0.1.17")).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: "Check for Updates" }),
+    ).toBeNull();
+    // Only the top-right X close icon and the single bottom-right Close button exist.
+    expect(within(dialog).getAllByRole("button")).toHaveLength(2);
+    expect(
+      within(dialog).getAllByRole("button", { name: "Close" }),
+    ).toHaveLength(2);
+
+    // Closing and triggering openDesktopUpdatePanel() while idle runs a silent check
+    // rather than reopening an empty up-to-date dialog.
+    fireEvent.click(
+      within(dialog).getAllByRole("button", { name: "Close" })[1]!,
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    act(() => {
+      expect(openDesktopUpdatePanel()).toBe(true);
+    });
+    expect(mock.check).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      await screen.findByTestId("desktop-update-uptodate-toast"),
+    ).toHaveTextContent("You're up to date (v0.1.17)");
+    unmount();
+
+    // Dismissing the completion toast directly marks the version seen without opening the dialog.
+    await setLanguage("zh-CN");
+    const zhMock = installMockUpdater({
+      initialState: { kind: "idle" },
+      info: {
+        appVersion: "0.1.17",
+        shellVersion: "0.1.16",
+        completedUpdate: { version: "0.1.17", fromVersion: "0.1.16" },
+      },
+      changelog: SAMPLE_FEED,
+    });
+    render(<DesktopUpdateEntry />);
+    const zhToast = await screen.findByTestId("desktop-update-completed-toast");
+    expect(zhToast).toHaveTextContent(
+      zhCN.desktopUpdate.completedToast.replace("{version}", "0.1.17"),
+    );
+    fireEvent.click(
+      within(zhToast).getByRole("button", {
+        name: zhCN.desktopUpdate.dismissNotice,
+      }),
+    );
+    expect(zhMock.markChangelogSeen).toHaveBeenCalledWith("0.1.17");
+    await waitFor(() =>
+      expect(screen.queryByTestId("desktop-update-completed-toast")).toBeNull(),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("auto-dismisses the completion toast after 8s while pausing on hover", async () => {
+    vi.useFakeTimers();
+    try {
+      const mock = installMockUpdater({
+        initialState: { kind: "idle" },
+        info: {
+          appVersion: "0.1.17",
+          shellVersion: "0.1.16",
+          completedUpdate: { version: "0.1.17", fromVersion: "0.1.16" },
+        },
+        changelog: SAMPLE_FEED,
+      });
+      render(<DesktopUpdateEntry />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      const toast = screen.getByTestId("desktop-update-completed-toast");
+      expect(toast).toBeVisible();
+
+      // Hover pauses auto-dismiss so users can click Release notes comfortably.
+      fireEvent.mouseEnter(toast);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(
+        screen.getByTestId("desktop-update-completed-toast"),
+      ).toBeVisible();
+      expect(mock.markChangelogSeen).not.toHaveBeenCalled();
+
+      // Focusing a button keeps pause active even if the pointer crosses and leaves.
+      const notesBtn = within(toast).getByRole("button", {
+        name: "Release notes",
+      });
+      fireEvent.focus(notesBtn);
+      fireEvent.mouseLeave(toast);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(
+        screen.getByTestId("desktop-update-completed-toast"),
+      ).toBeVisible();
+      expect(mock.markChangelogSeen).not.toHaveBeenCalled();
+
+      // Transient non-idle state unmounts the toast while focused; returning to
+      // idle remounts it with fresh hover/focus flags so auto-dismiss runs cleanly.
+      mock.push({ kind: "failed", error: "transient" });
+      expect(screen.queryByTestId("desktop-update-completed-toast")).toBeNull();
+      mock.push({ kind: "idle" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(
+        screen.getByTestId("desktop-update-completed-toast"),
+      ).toBeVisible();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8_000);
+      });
+      expect(screen.queryByTestId("desktop-update-completed-toast")).toBeNull();
+      expect(mock.markChangelogSeen).toHaveBeenCalledWith("0.1.17");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("auto-dismisses the manual up-to-date capsule after 4s", async () => {
+    vi.useFakeTimers();
+    try {
+      installMockUpdater({
+        initialState: { kind: "idle" },
+        changelog: SAMPLE_FEED,
+      });
+      render(<DesktopUpdateEntry />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      act(() => {
+        expect(openDesktopUpdatePanel()).toBe(true);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(
+        screen.getByTestId("desktop-update-uptodate-toast"),
+      ).toHaveTextContent("You're up to date (v0.1.16)");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4_000);
+      });
+      expect(screen.queryByTestId("desktop-update-uptodate-toast")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores intermediate idle while api.check() is in flight and opens the sheet when ready arrives", async () => {
+    let resolveCheck!: () => void;
+    const mock = installMockUpdater({
+      initialState: { kind: "idle" },
+      changelog: SAMPLE_FEED,
+    });
+    mock.check.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCheck = resolve;
+        }),
+    );
+    render(<DesktopUpdateEntry />);
+    await vi.waitFor(() => {
+      let opened = false;
+      act(() => {
+        opened = openDesktopUpdatePanel();
+      });
+      expect(opened).toBe(true);
+    });
+    expect(mock.check).toHaveBeenCalledOnce();
+
+    // Intermediate checking -> idle while api.check() is still pending (e.g.
+    // concurrent updater finishing first or async staging) must NOT flash
+    // "You're up to date" or drop manualCheckRef — even if the user re-clicks
+    // Check for Updates while checking is in progress.
+    mock.push({ kind: "checking" });
+    act(() => {
+      expect(openDesktopUpdatePanel()).toBe(true);
+    });
+    expect(mock.check).toHaveBeenCalledOnce();
+    mock.push({ kind: "idle" });
+    expect(screen.queryByTestId("desktop-update-uptodate-toast")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Once the real update arrives before check() resolves, open the sheet.
+    mock.push({
+      kind: "ready",
+      version: "0.1.17",
+      scope: "web",
+      action: "reload-page",
+    });
+    await act(async () => {
+      resolveCheck();
+    });
+
+    const dialog = await screen.findByRole("dialog", { name: "Linger 0.1.17" });
+    expect(
+      within(dialog).getByRole("button", { name: "Update Now" }),
+    ).toBeVisible();
+    expect(screen.queryByTestId("desktop-update-uptodate-toast")).toBeNull();
+  });
+
+  it("still calls api.check() when manually triggered during an existing background check", async () => {
+    let resolveCheck!: () => void;
+    const mock = installMockUpdater({
+      initialState: { kind: "checking" },
+      changelog: SAMPLE_FEED,
+    });
+    mock.check.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCheck = resolve;
+        }),
+    );
+    render(<DesktopUpdateEntry />);
+    await vi.waitFor(() => {
+      let opened = false;
+      act(() => {
+        opened = openDesktopUpdatePanel();
+      });
+      expect(opened).toBe(true);
+    });
+    expect(mock.check).toHaveBeenCalledOnce();
+
+    // Intermediate idle while api.check() is pending is ignored; settling in
+    // idle once api.check() resolves shows the up-to-date capsule.
+    mock.push({ kind: "idle" });
+    expect(screen.queryByTestId("desktop-update-uptodate-toast")).toBeNull();
+    await act(async () => {
+      resolveCheck();
+    });
+    expect(
+      await screen.findByTestId("desktop-update-uptodate-toast"),
+    ).toHaveTextContent("You're up to date (v0.1.16)");
+  });
+
+  it("falls back to currentVersion for non-numeric rollback sentinel toVersion and normalizes v-prefixed downloading labels", async () => {
+    const mock = installMockUpdater({
+      initialState: { kind: "idle" },
+      info: {
+        appVersion: "v0.1.16",
+        rollbackNotice: {
+          fromVersion: "0.1.17",
+          toVersion: "baseline",
+          reason: "Health check failed",
+        },
+      },
+      changelog: SAMPLE_FEED,
+    });
+    render(<DesktopUpdateEntry />);
+    const orb = await screen.findByTestId("desktop-update-orb");
+    fireEvent.click(orb);
+
+    const dialog = await screen.findByRole("dialog", { name: "Linger 0.1.17" });
+    expect(dialog).toHaveTextContent(
+      "Last update didn't finish; still on v0.1.16",
+    );
+    expect(dialog).not.toHaveTextContent("vbaseline");
+
+    mock.push({
+      kind: "downloading",
+      version: "v0.1.17",
+      scope: "shell",
+      progress: {
+        bytesDownloaded: 5 * 1024 * 1024,
+        bytesTotal: 10 * 1024 * 1024,
+        changedModules: ["shell"],
+      },
+    });
+    expect(dialog).toHaveTextContent("Downloading Linger 0.1.17");
+    expect(dialog).not.toHaveTextContent("Downloading Linger v0.1.17");
   });
 });

@@ -32,6 +32,11 @@ export interface RollbackNotice {
   readonly dbBackupFile?: string;
 }
 
+export interface CompletedUpdateNotice {
+  readonly version: string;
+  readonly fromVersion?: string;
+}
+
 export type ReleaseProgressStage =
   | "preparing"
   | "stopping"
@@ -221,6 +226,7 @@ export class ReleaseOrchestratorModule implements Module {
   #shutdownController = new AbortController();
   #prepareShutdownPromise: Promise<void> | undefined;
   #rollbackNotice: RollbackNotice | undefined;
+  #completedUpdate: CompletedUpdateNotice | undefined;
   readonly #unsubscribe: (() => void)[] = [];
 
   constructor(hooks: ReleaseOrchestratorHooks) {
@@ -251,6 +257,20 @@ export class ReleaseOrchestratorModule implements Module {
     }
   }
 
+  completedUpdate(): CompletedUpdateNotice | undefined {
+    return this.#completedUpdate;
+  }
+
+  dismissCompletedUpdate(version?: string): void {
+    if (!this.#completedUpdate) return;
+    if (version && this.#completedUpdate.version !== version) return;
+    this.#completedUpdate = undefined;
+  }
+
+  waitForStaging(): Promise<void> {
+    return this.#stagingPromise?.catch(() => undefined) ?? Promise.resolve();
+  }
+
   async start(ctx: ModuleContext): Promise<void> {
     this.#ctx = ctx;
     this.#shuttingDown = false;
@@ -259,7 +279,12 @@ export class ReleaseOrchestratorModule implements Module {
     this.#prepareShutdownPromise = undefined;
     this.#unsubscribe.push(
       ctx.bus.on("bundle.staged", (appVersion) => {
-        void this.onBundleStaged(appVersion);
+        void this.onBundleStaged(appVersion).catch((err) => {
+          ctx.log.warn("release_orchestrator.bundle_staged_failed", {
+            appVersion,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
       }),
       ctx.bus.on("runtime.activity", (running) => {
         if (running === 0 && this.#state.kind === "waiting") {
@@ -414,10 +439,11 @@ export class ReleaseOrchestratorModule implements Module {
       this.#stagedVersion = appVersion;
       this.#setState({ kind: "ready", version: appVersion, diff });
     })();
-    this.#stagingPromise = task.finally(() => {
-      if (this.#stagingPromise === task) this.#stagingPromise = undefined;
+    const tracked = task.finally(() => {
+      if (this.#stagingPromise === tracked) this.#stagingPromise = undefined;
     });
-    await this.#stagingPromise;
+    this.#stagingPromise = tracked;
+    await tracked;
   }
 
   applyStaged(): Promise<boolean> {
@@ -658,7 +684,11 @@ export class ReleaseOrchestratorModule implements Module {
       }
       this.#stagedVersion = undefined;
       this.#rollbackNotice = undefined;
-      this.#state = { kind: "idle" };
+      this.#completedUpdate = {
+        version,
+        ...(current?.appVersion ? { fromVersion: current.appVersion } : {}),
+      };
+      this.#setState({ kind: "idle" });
       ctx.log.info("release_orchestrator.committed", {
         appVersion: version,
         changedModules: diff.changedModules,
@@ -1008,6 +1038,7 @@ export class ReleaseOrchestratorModule implements Module {
         manualRecoveryRequired: true,
         ...(dbBackupFile ? { dbBackupFile } : {}),
       };
+      this.#completedUpdate = undefined;
       this.#rollbackNotice = notice;
       this.#state = { kind: "rolled_back", notice };
       ctx.bus.emit(
@@ -1221,6 +1252,7 @@ export class ReleaseOrchestratorModule implements Module {
           error: err instanceof Error ? err.message : String(err),
         });
       });
+      this.#completedUpdate = undefined;
       this.#rollbackNotice = notice;
       this.#state = { kind: "rolled_back", notice };
       ctx.bus.emit(

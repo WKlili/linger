@@ -1,14 +1,21 @@
 import { Cancel01Icon, ExclamationMarkIcon } from "@hugeicons/core-free-icons";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
-import type {
-  DesktopChangelogEntry,
-  DesktopChangelogLocaleBlock,
-  DesktopUpdateProgress,
-  DesktopUpdateState,
-  DesktopVersionInfo,
+import {
+  type DesktopChangelogEntry,
+  type DesktopChangelogLocaleBlock,
+  type DesktopUpdateProgress,
+  type DesktopUpdateState,
+  type DesktopVersionInfo,
+  normalizeVersion,
 } from "@/features/auth/desktop-update";
 import { useTranslation } from "@/i18n/use-translation";
 
@@ -29,6 +36,7 @@ export interface DesktopUpdateSheetProps {
   readonly currentVersion: string;
   readonly targetVersion: string;
   readonly state: DesktopUpdateState | undefined;
+  readonly justUpdated?: boolean;
   readonly rollbackNotice: DesktopVersionInfo["rollbackNotice"];
   readonly changelogEntry: DesktopChangelogEntry | null;
   readonly changelogLoading: boolean;
@@ -121,6 +129,7 @@ export function DesktopUpdateSheet({
   currentVersion,
   targetVersion,
   state,
+  justUpdated = false,
   rollbackNotice,
   changelogEntry,
   changelogLoading,
@@ -132,8 +141,21 @@ export function DesktopUpdateSheet({
   const { language, t } = useTranslation();
   const isZh = language === "zh-CN";
   const innerRef = useRef<HTMLDivElement>(null);
+  const notesBodyRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const [notesOverflowBottom, setNotesOverflowBottom] = useState(false);
   const kind = resolveSheetKind(state, rollbackNotice);
+
+  const updateNotesOverflow = useCallback(() => {
+    const el = notesBodyRef.current;
+    if (!el) {
+      setNotesOverflowBottom(false);
+      return;
+    }
+    setNotesOverflowBottom(
+      el.scrollHeight - el.scrollTop - el.clientHeight > 2,
+    );
+  }, []);
 
   // Capture the opener before ModalDialog's passive useEffect calls showModal(),
   // which moves document.activeElement onto the dialog's own close button.
@@ -175,6 +197,14 @@ export function DesktopUpdateSheet({
     };
   }, []);
 
+  const normalizedCurrentVersion = normalizeVersion(currentVersion);
+  const normalizedTargetVersion = normalizeVersion(targetVersion);
+  const showCurrentVersionMeta = Boolean(
+    normalizedCurrentVersion &&
+    normalizedTargetVersion &&
+    normalizedCurrentVersion !== normalizedTargetVersion,
+  );
+
   const subtitle = (() => {
     switch (kind) {
       case "ready": {
@@ -196,16 +226,21 @@ export function DesktopUpdateSheet({
         return t(m.subWaiting);
       case "installing":
         return t(m.subInstalling);
-      case "rollback":
-        return t(m.subRollback, {
-          version: rollbackNotice?.toVersion || currentVersion,
-        });
+      case "rollback": {
+        const rollbackTarget = normalizeVersion(
+          rollbackNotice?.toVersion ?? "",
+        );
+        const fallbackVersion = /^\d/.test(rollbackTarget)
+          ? rollbackTarget
+          : normalizedCurrentVersion;
+        return t(m.subRollback, { version: fallbackVersion });
+      }
       case "failed":
-        return t(m.subFailed, { version: currentVersion });
+        return t(m.subFailed, { version: normalizedCurrentVersion });
       case "checking":
         return t(m.subChecking);
       case "idle":
-        return t(m.subUpToDate);
+        return justUpdated ? t(m.subUpdated) : t(m.subUpToDate);
     }
   })();
 
@@ -243,11 +278,23 @@ export function DesktopUpdateSheet({
     (notesBlock.highlights.length > 0 || notesBlock.fixes.length > 0),
   );
   const leadText = notesBlock
-    ? notesBlock.headline.trim() || (hasBullets ? t(m.notesLeadDefault) : "")
+    ? notesBlock.headline.trim() ||
+      (hasBullets
+        ? t(kind === "idle" ? m.notesLeadInstalled : m.notesLeadDefault)
+        : "")
     : "";
 
-  const displayTitle = t(m.titleVersion, { version: targetVersion });
+  const displayTitle = t(m.titleVersion, { version: normalizedTargetVersion });
   const isErrorState = kind === "rollback" || kind === "failed";
+
+  useLayoutEffect(() => {
+    updateNotesOverflow();
+    const el = notesBodyRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateNotesOverflow);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [changelogLoading, kind, notesBlock, updateNotesOverflow]);
 
   return (
     <ModalDialog
@@ -304,12 +351,14 @@ export function DesktopUpdateSheet({
             <div className="linger-upd-dl-row">
               <div className="linger-upd-dl-meta">
                 <span className="linger-upd-dl-label">
-                  {t(m.downloadingLabel, { version: targetVersion })}
+                  {t(m.downloadingLabel, { version: normalizedTargetVersion })}
                 </span>
                 <span className="linger-upd-dl-pct">{dlMetaText}</span>
               </div>
               <div
-                aria-label={t(m.downloadingLabel, { version: targetVersion })}
+                aria-label={t(m.downloadingLabel, {
+                  version: normalizedTargetVersion,
+                })}
                 aria-valuemax={100}
                 aria-valuemin={0}
                 aria-valuenow={pct ?? undefined}
@@ -325,37 +374,58 @@ export function DesktopUpdateSheet({
             </div>
           ) : null}
 
-          <div className="linger-upd-notes-body workspace-scrollbar">
-            {changelogLoading && !notesBlock ? (
-              <p className="linger-upd-notes-lead">{t(m.notesLoading)}</p>
-            ) : notesBlock ? (
-              <>
-                {leadText ? (
-                  <p className="linger-upd-notes-lead">{leadText}</p>
-                ) : null}
-                {hasBullets ? (
-                  <ul className="linger-upd-notes-list">
-                    {notesBlock.highlights.map((item, idx) => (
-                      <li key={`h-${idx}-${item.title}`}>
-                        {item.title.trim() ? (
-                          <strong>
-                            {formatHighlightLead(item.title, isZh)}
-                          </strong>
-                        ) : null}
-                        {item.summary}
-                      </li>
-                    ))}
-                    {notesBlock.fixes.map((fix, idx) => (
-                      <li key={`f-${idx}`}>{fix}</li>
-                    ))}
-                  </ul>
-                ) : null}
-              </>
-            ) : (
-              <p className="linger-upd-notes-lead">
-                {kind === "idle" ? t(m.notesUpToDate) : t(m.notesEmptyFallback)}
-              </p>
-            )}
+          <div
+            className="linger-upd-notes-wrap"
+            data-overflow-bottom={notesOverflowBottom ? "true" : undefined}
+          >
+            <div
+              className="linger-upd-notes-body workspace-scrollbar"
+              onScroll={updateNotesOverflow}
+              ref={notesBodyRef}
+            >
+              {changelogLoading && !notesBlock ? (
+                <p className="linger-upd-notes-lead">{t(m.notesLoading)}</p>
+              ) : notesBlock ? (
+                <>
+                  {kind === "idle" && normalizedCurrentVersion ? (
+                    <p
+                      className="linger-upd-notes-eyebrow"
+                      data-testid="desktop-update-installed-eyebrow"
+                    >
+                      {t(m.notesInstalledEyebrow, {
+                        version: normalizedCurrentVersion,
+                      })}
+                    </p>
+                  ) : null}
+                  {leadText ? (
+                    <p className="linger-upd-notes-lead">{leadText}</p>
+                  ) : null}
+                  {hasBullets ? (
+                    <ul className="linger-upd-notes-list">
+                      {notesBlock.highlights.map((item, idx) => (
+                        <li key={`h-${idx}-${item.title}`}>
+                          {item.title.trim() ? (
+                            <strong>
+                              {formatHighlightLead(item.title, isZh)}
+                            </strong>
+                          ) : null}
+                          {item.summary}
+                        </li>
+                      ))}
+                      {notesBlock.fixes.map((fix, idx) => (
+                        <li key={`f-${idx}`}>{fix}</li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </>
+              ) : (
+                <p className="linger-upd-notes-lead">
+                  {kind === "idle"
+                    ? t(m.notesUpToDate)
+                    : t(m.notesEmptyFallback)}
+                </p>
+              )}
+            </div>
           </div>
         </div>
 
@@ -382,9 +452,11 @@ export function DesktopUpdateSheet({
         ) : null}
 
         <div className="linger-upd-footer">
-          <span className="linger-upd-meta">
-            {t(m.currentVersion, { version: currentVersion })}
-          </span>
+          {showCurrentVersionMeta ? (
+            <span className="linger-upd-meta">
+              {t(m.currentVersion, { version: normalizedCurrentVersion })}
+            </span>
+          ) : null}
           <div className="linger-upd-actions">
             {kind === "downloading" ? (
               <button
@@ -510,10 +582,11 @@ export function DesktopUpdateSheet({
                   {t(m.updateNow)}
                 </button>
               </>
-            ) : (
+            ) : kind === "checking" ? (
               <>
                 <button
                   className="linger-upd-btn linger-upd-btn-white"
+                  data-autofocus-target
                   data-voice-close
                   onClick={onClose}
                   type="button"
@@ -522,16 +595,22 @@ export function DesktopUpdateSheet({
                 </button>
                 <button
                   className="linger-upd-btn linger-upd-btn-primary"
-                  data-autofocus-target
-                  disabled={kind === "checking"}
-                  onClick={onCheck}
+                  disabled
                   type="button"
                 >
-                  {kind === "checking"
-                    ? t(m.checkingCta)
-                    : t(m.checkForUpdates)}
+                  {t(m.checkingCta)}
                 </button>
               </>
+            ) : (
+              <button
+                className="linger-upd-btn linger-upd-btn-white"
+                data-autofocus-target
+                data-voice-close
+                onClick={onClose}
+                type="button"
+              >
+                {t(m.close)}
+              </button>
             )}
           </div>
         </div>

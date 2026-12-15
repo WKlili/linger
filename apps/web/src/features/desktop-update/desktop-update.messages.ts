@@ -4,16 +4,17 @@ import { defineMessages } from "@/i18n/messages";
 export const desktopUpdateMessages = defineMessages("desktopUpdate", {
   close: "Close",
   titleVersion: "Linger {version}",
-  currentVersion: "Current {version}",
+  currentVersion: "Current v{version}",
 
   // Bottom-left porcelain orb tooltip & accessible labels
-  tooltipAvailable: "Linger {version} available",
-  tooltipDownloading: "Downloading {version}",
-  tooltipDownloadingPercent: "Downloading {version} · {percent}%",
-  tooltipWaiting: "Waiting to install {version}",
-  tooltipInstalling: "Installing {version}",
-  tooltipRollback: "Previous update rolled back",
-  tooltipFailed: "Update check failed",
+  tooltipAvailable: "New update v{version} · Click to download",
+  tooltipReady: "Update v{version} ready · Click to update",
+  tooltipDownloading: "Downloading update v{version}…",
+  tooltipDownloadingPercent: "Downloading update v{version} · {percent}%",
+  tooltipWaiting: "Update v{version} ready · Waiting for tasks",
+  tooltipInstalling: "Updating to v{version}…",
+  tooltipRollback: "Last update didn't finish · Click for details",
+  tooltipFailed: "Update failed · Click to retry",
 
   // Sheet header single-line status subtitle
   subReadyReload: "Ready to install with a quick page reload",
@@ -23,10 +24,17 @@ export const desktopUpdateMessages = defineMessages("desktopUpdate", {
   subDownloading: "Downloading in the background",
   subWaiting: "Ready once your active task finishes",
   subInstalling: "Applying update…",
-  subRollback: "Previous update rolled back safely to {version}",
-  subFailed: "Could not complete update; staying on {version}",
+  subRollback: "Last update didn't finish; still on v{version}",
+  subFailed: "Could not complete update; staying on v{version}",
   subChecking: "Checking for updates…",
   subUpToDate: "Linger is up to date",
+  subUpdated: "Just updated — up to date",
+
+  // Lightweight top porcelain capsules (post-hot-update & manual up-to-date check)
+  completedToast: "Updated to Linger {version}",
+  upToDateToast: "You're up to date (v{version})",
+  viewReleaseNotes: "Release notes",
+  dismissNotice: "Dismiss update notice",
 
   // Inline progress band (downloading)
   downloadingLabel: "Downloading Linger {version}",
@@ -35,12 +43,14 @@ export const desktopUpdateMessages = defineMessages("desktopUpdate", {
 
   // Understated rollback / error footnote below the release notes plate
   rollbackBanner:
-    "Package verification did not complete. Retry whenever you're ready.",
+    "Update verification did not finish. You can retry whenever you're ready.",
   failedBanner: "Update failed: {error}",
 
   // Single-version dynamic release notes
+  notesInstalledEyebrow: "Installed version {version} · Release notes",
   notesLeadDefault:
     "This update includes the following improvements and fixes:",
+  notesLeadInstalled: "This installed version includes:",
   notesLoading: "Loading release notes…",
   notesEmptyFallback:
     "Detailed release notes aren't available for this version. It includes general improvements and stability fixes.",
@@ -54,6 +64,5 @@ export const desktopUpdateMessages = defineMessages("desktopUpdate", {
   waitingCta: "Waiting…",
   updatingCta: "Updating…",
   tryAgain: "Try Again",
-  checkForUpdates: "Check for Updates",
   checkingCta: "Checking…",
 });

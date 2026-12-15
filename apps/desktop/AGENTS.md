@@ -1591,7 +1591,10 @@ building a package.
   in-flight guard (deferring any newer `bundle.staged` version that arrives
   during `applyStaged()` and replaying `onBundleStaged()` once the transition
   settles), cancels any active post-commit `HealthWatchdog` observation
-  window on entering `"applying"`, treats `node-native-deps`-only updates as
+  window on entering `"applying"`, records a one-time `completedUpdate` notice
+  across the post-commit renderer reload (exposed via `IPC.updateInfo`,
+  filtered/cleared via `IPC.updateMarkChangelogSeen`, and cleared on rollback),
+  treats `node-native-deps`-only updates as
   backend restarts, suspends `LocalServer` auto-recovery during
   transitions/rollbacks (`LocalServer.suspendRecovery()` also awaits bounded
   completion of any in-flight `#activeResume`/`#activeReconcile` child before
