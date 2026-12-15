@@ -591,12 +591,20 @@ before a Run, the downloaded model that Run's Agent names.
   setting `headers: {"Connection": "close"}`, setting
   `compat: {"supportsDeveloperRole": false}` on non-OpenAI/non-OpenRouter
   `openai-completions` models (both local and BYOK) so Pi sends `role: "system"`
-  instead of `role: "developer"`, detecting llama.cpp-compatible `/props`
+  instead of `role: "developer"`, additionally setting
+  `compat: {"supportsStore": false, "sendSessionAffinityHeaders": true, "sessionAffinityFormat": "openrouter", "promptCacheKeyMode": "enabled"}`
+  on managed local `openai-completions` models (`localmodels-lib-*`) and
+  private/loopback `localmodels-byok` endpoints so Pi omits OpenAI's cloud-only
+  `"store"` field and sends stable `x-session-id` headers plus
+  `prompt_cache_key` without affecting public cloud BYOK providers (including
+  path-proxied cloud targets), detecting llama.cpp-compatible `/props`
   `chat_template` thinking controls off the hot path (for BYOK endpoints,
   `reasoning_effort` -> `thinkingLevelMap.off = "none"`, and for both BYOK and
   local models, `enable_thinking` ->
   `compat: {"thinkingFormat": "qwen-chat-template", "supportsReasoningEffort": false}`)
-  so `--thinking off` disables reasoning tokens where `"off"` is allowed, and
+  so `--thinking off` disables reasoning tokens where `"off"` is allowed (while
+  keeping non-Qwen local reasoning models on default OpenAI `reasoning_effort`
+  formatting), and
   escaping any API key literal
   (`$` -> `$$`, leading `!` -> `$!`) so Pi never interprets shell commands or
   env vars. Each model's `pi_model`

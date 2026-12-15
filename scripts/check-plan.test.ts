@@ -86,6 +86,20 @@ describe("CI outputs", () => {
       "Makefile",
       ".github/workflows/ci.yml",
     ],
+    "computer-prefix-cache": [
+      "apps/computer/local-daemon/internal/localmodels/pi_profile.go",
+      "apps/computer/tests/pi-prefix-stability.test.ts",
+      "apps/computer/tests/pi-prefix-hit-rate.test.ts",
+      "apps/computer/tests/pi-prefix-harness.ts",
+      "apps/computer/tests/live/pi-localmodels-prefix-hit-rate.e2e.test.ts",
+      "apps/computer/tools/pi-mcp.mjs",
+      "apps/computer/package.json",
+      "apps/computer/vitest.config.ts",
+      "apps/computer/tsconfig.json",
+      "package.json",
+      "pnpm-lock.yaml",
+      ".github/workflows/ci.yml",
+    ],
     "teamhub-migrations": [
       "apps/teamhub/cmd/migrate/main.go",
       "apps/teamhub/migrations/00898_voice_settings.sql",
@@ -124,7 +138,13 @@ describe("CI outputs", () => {
 
   it("lists the CI output keys", () => {
     expect([...CI_KEYS].sort()).toEqual(
-      [...nodeKeys, "teamhub", "computer-go", "teamhub-migrations"].sort(),
+      [
+        ...nodeKeys,
+        "teamhub",
+        "computer-go",
+        "computer-prefix-cache",
+        "teamhub-migrations",
+      ].sort(),
     );
   });
 
@@ -251,11 +271,24 @@ describe("local plan", () => {
     }
   });
 
-  it("never runs the CI-only computer Go target locally", () => {
+  it("never runs CI-only computer targets locally", () => {
     expect(allLocal).not.toContain("check-computer-go");
+    expect(allLocal).not.toContain("computer-prefix-cache");
     expect(local(["apps/computer/local-daemon/go.mod"])).toContain(
       "check-computer",
     );
+  });
+
+  it("skips computer-prefix-cache for unrelated paths while selecting it for Pi prefix paths", () => {
+    expect(ci(["apps/web/src/main.tsx"])["computer-prefix-cache"]).toBe(
+      "false",
+    );
+    expect(
+      ci(["apps/computer/tests/pi-prefix-stability.test.ts"]),
+    ).toMatchObject({
+      "computer-prefix-cache": "true",
+      "computer-go": "false",
+    });
   });
 
   it("plans a mixed change set", () => {

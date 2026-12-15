@@ -1,10 +1,14 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import {
+  PiRpcClient,
+  type KvCacheStatusTelemetry,
+} from "../pi-prefix-harness.js";
 
 interface LiveChatMessage {
   role?: string;
@@ -39,12 +43,6 @@ interface TappedLiveExchange {
   statusCode: number;
   timings?: LiveStreamTimings;
   usage?: LiveStreamUsage;
-}
-
-interface KvCacheStatusTelemetry {
-  cacheReadTokens: number;
-  promptTokens: number;
-  kvHitRatio: number;
 }
 
 const LIVE_URL = process.env.LINGER_LIVE_LOCALMODEL_URL?.trim() ?? "";
@@ -239,94 +237,6 @@ async function startTransparentTapProxy(upstreamBaseUrl: string): Promise<{
   };
 }
 
-class LivePiRpcClient {
-  #child: ChildProcessWithoutNullStreams;
-  #stdout = "";
-  #stderr = "";
-  #settledCount = 0;
-
-  constructor(child: ChildProcessWithoutNullStreams) {
-    this.#child = child;
-    child.stdout.on("data", (chunk: Buffer) => {
-      this.#stdout += chunk.toString("utf8");
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      this.#stderr += chunk.toString("utf8");
-    });
-  }
-
-  sendPrompt(id: string, message: string): Promise<Record<string, unknown>> {
-    const targetSettled = this.#settledCount + 1;
-    this.#child.stdin.write(
-      JSON.stringify({ id, type: "prompt", message }) + "\n",
-    );
-    return new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(
-          new Error(
-            `Timed out waiting for live agent_settled #${targetSettled}. stdout=${this.#stdout} stderr=${this.#stderr}`,
-          ),
-        );
-      }, 90_000);
-      const check = () => {
-        let seen = 0;
-        for (const raw of this.#stdout.split("\n")) {
-          if (!raw.trim()) continue;
-          try {
-            const parsed = JSON.parse(raw) as Record<string, unknown>;
-            if (parsed.type === "agent_settled") {
-              seen += 1;
-              if (seen >= targetSettled) {
-                this.#settledCount = seen;
-                clearTimeout(timer);
-                this.#child.stdout.off("data", check);
-                resolve(parsed);
-                return;
-              }
-            }
-          } catch {
-            // Ignore partial JSONL lines.
-          }
-        }
-      };
-      this.#child.stdout.on("data", check);
-      check();
-    });
-  }
-
-  readKvCacheStatuses(): KvCacheStatusTelemetry[] {
-    const statuses: KvCacheStatusTelemetry[] = [];
-    for (const raw of this.#stdout.split("\n")) {
-      if (!raw.trim()) continue;
-      try {
-        const frame = JSON.parse(raw) as Record<string, unknown>;
-        if (
-          frame.type === "extension_ui_request" &&
-          frame.method === "setStatus" &&
-          frame.statusKey === "linger.kv_cache" &&
-          typeof frame.statusText === "string"
-        ) {
-          statuses.push(JSON.parse(frame.statusText) as KvCacheStatusTelemetry);
-        }
-      } catch {
-        // Ignore partial or non-JSON lines.
-      }
-    }
-    return statuses;
-  }
-
-  async close(): Promise<void> {
-    this.#child.stdin.end();
-    await new Promise<void>((resolve) => {
-      if (this.#child.exitCode !== null || this.#child.signalCode !== null) {
-        resolve();
-        return;
-      }
-      this.#child.once("exit", () => resolve());
-    });
-  }
-}
-
 function extractObservedCacheMetrics(exchange: TappedLiveExchange): {
   cacheN: number;
   promptN: number;
@@ -467,7 +377,7 @@ describe.runIf(Boolean(LIVE_URL && LIVE_MODEL_ID))(
           args.push("--thinking", LIVE_THINKING_LEVEL);
         }
 
-        const client = new LivePiRpcClient(
+        const client = new PiRpcClient(
           spawn(process.execPath, args, {
             cwd: root,
             env: {
@@ -476,6 +386,7 @@ describe.runIf(Boolean(LIVE_URL && LIVE_MODEL_ID))(
             },
             stdio: ["pipe", "pipe", "pipe"],
           }),
+          { autoApprovePermissions: false, defaultTimeoutMs: 90_000 },
         );
 
         let kvStatuses: KvCacheStatusTelemetry[];
@@ -541,11 +452,10 @@ describe.runIf(Boolean(LIVE_URL && LIVE_MODEL_ID))(
           }
         }
 
-        if (kvStatuses.length === exchanges.length) {
-          for (let k = 0; k < exchanges.length; k += 1) {
-            const metrics = extractObservedCacheMetrics(exchanges[k]!);
-            expect(kvStatuses[k]!.cacheReadTokens).toBe(metrics.cacheN);
-          }
+        expect(kvStatuses).toHaveLength(exchanges.length);
+        for (let k = 0; k < exchanges.length; k += 1) {
+          const metrics = extractObservedCacheMetrics(exchanges[k]!);
+          expect(kvStatuses[k]!.cacheReadTokens).toBe(metrics.cacheN);
         }
       } finally {
         if (proxy) await proxy.close();

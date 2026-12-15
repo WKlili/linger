@@ -41,6 +41,16 @@ const COMPUTER_GO_PATHS = [
   "scripts/test-fixtures/managed-tools-fixture.mjs",
 ];
 
+const COMPUTER_PREFIX_CACHE_PATHS = [
+  "apps/computer/local-daemon/internal/localmodels/",
+  "apps/computer/tests/pi-prefix-",
+  "apps/computer/tests/live/pi-localmodels-prefix-hit-rate.e2e.test.ts",
+  "apps/computer/tools/pi-",
+  "apps/computer/package.json",
+  "apps/computer/vitest.config.ts",
+  "apps/computer/tsconfig.json",
+];
+
 // Make targets in the order `make check` runs them. `packages` are workspace
 // package directories; the plan adds every transitive `workspace:*`
 // dependency's directory. `paths` are extra prefixes the target reads.
@@ -192,6 +202,15 @@ export const TARGETS = [
     ci: "computer-go",
     local: false,
     paths: COMPUTER_GO_PATHS,
+  },
+  {
+    // CI-only fast gate running deterministic Pi localmodels prefix-stability
+    // and prefix-hit-rate Vitest suites alongside @linger/computer typecheck/lint.
+    target: "computer-prefix-cache",
+    lane: "fast",
+    ci: "computer-prefix-cache",
+    local: false,
+    paths: COMPUTER_PREFIX_CACHE_PATHS,
   },
   {
     // CI-only job with no Make target: applies every TeamHub migration to an

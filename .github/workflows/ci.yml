@@ -11,13 +11,13 @@ name: CI
 # group changes, on top of the latest main. Pushes to main run every check.
 # scripts/check-plan.mjs maps paths to checks, here and in `make check`. Only
 # jobs that use BASE check out full history. CI runs the computer daemon's Go
-# unit tests, and on Windows builds every daemon package and tests only its
-# Windows launcher, CLI, config, local-model and process packages; a TeamHub
-# migration change applies every migration to an empty PostgreSQL; the rest of
-# check-computer (TS and process tests) and the heavier suites (voice-runtime,
-# integration, containers and E2E) stay local: run `make check
-# BASE=<target-ref>` and the targets in the Makefile before you open a pull
-# request.
+# unit tests, its fast deterministic Pi prefix-cache Vitest gates, and on
+# Windows builds every daemon package and tests only its Windows launcher, CLI,
+# config, local-model and process packages; a TeamHub migration change applies
+# every migration to an empty PostgreSQL; the rest of check-computer (remaining
+# TS and process tests) and the heavier suites (voice-runtime, integration,
+# containers and E2E) stay local: run `make check BASE=<target-ref>` and the
+# targets in the Makefile before you open a pull request.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
@@ -58,6 +58,7 @@ jobs:
       contracts: ${{ steps.filter.outputs.contracts }}
       teamhub: ${{ steps.filter.outputs.teamhub }}
       computer-go: ${{ steps.filter.outputs.computer-go }}
+      computer-prefix-cache: ${{ steps.filter.outputs['computer-prefix-cache'] }}
       teamhub-migrations: ${{ steps.filter.outputs.teamhub-migrations }}
     steps:
       - uses: actions/checkout@v7
@@ -435,6 +436,36 @@ jobs:
           (cd apps/computer/local-daemon && go test ./internal/provider -count=1 -v \
             -run '^(TestNativeCodexAuthenticationWithoutAuthFile|TestNativeClaudeAuthenticationDoesNotCallModel|TestNativeClaudeFirstRunResume)$')
           pnpm --filter @linger/computer exec vitest run --config vitest.config.ts tests/codex-native-compat.test.ts
+
+  # Fast deterministic Pi localmodels prefix-stability and prefix-hit-rate CI
+  # gates; the env-gated live E2E test stays skipped unless configured.
+  computer_prefix_cache:
+    name: check (computer-prefix-cache)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) && (needs.changes.result != 'success' || needs.changes.outputs['computer-prefix-cache'] == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fail when the path filter failed
+        if: needs.changes.result != 'success'
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+        run: |
+          echo "::error::The changes job did not succeed ($CHANGES_RESULT); no check can be skipped."
+          exit 1
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          go: false
+      - name: Run Pi prefix-stability and prefix-hit-rate CI gates
+        run: |
+          set -euo pipefail
+          pnpm --filter @linger/computer typecheck
+          pnpm --filter @linger/computer lint
+          pnpm --filter @linger/computer exec vitest run --config vitest.config.ts --reporter=verbose \
+            tests/pi-prefix-stability.test.ts \
+            tests/pi-prefix-hit-rate.test.ts \
+            tests/live/pi-localmodels-prefix-hit-rate.e2e.test.ts
 
   # The migration history gate compares only file bytes, so a migration that
   # cannot apply (for example a foreign key to a missing table) needs a real

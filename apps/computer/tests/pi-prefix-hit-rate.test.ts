@@ -1,10 +1,14 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import {
+  PiRpcClient,
+  type KvCacheStatusTelemetry,
+} from "./pi-prefix-harness.js";
 
 interface ChatMessage {
   role?: string;
@@ -50,20 +54,6 @@ interface CacheServerRecord {
   hitRatio: number;
   headers: IncomingHttpHeaders;
   body: ChatCompletionRequest;
-}
-
-interface KvCacheStatusTelemetry {
-  turnIndex: number;
-  provider: string;
-  model: string;
-  inputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-  promptTokens: number;
-  outputTokens: number;
-  kvHitRatio: number;
-  deferredToolsLoaded: boolean;
-  strataPinActive: boolean;
 }
 
 interface CacheSlot {
@@ -460,119 +450,6 @@ async function startMockComputerMcpServer(): Promise<{
   };
 }
 
-class PiRpcSessionClient {
-  #child: ChildProcessWithoutNullStreams;
-  #stdout = "";
-  #stderr = "";
-  #answeredReviews = new Set<string>();
-  #settledCount = 0;
-
-  constructor(child: ChildProcessWithoutNullStreams) {
-    this.#child = child;
-    child.stdout.on("data", (chunk: Buffer) => {
-      this.#stdout += chunk.toString("utf8");
-      for (const raw of this.#stdout.split("\n")) {
-        if (!raw.trim()) continue;
-        try {
-          const parsed = JSON.parse(raw) as Record<string, unknown>;
-          if (
-            parsed.type === "extension_ui_request" &&
-            parsed.method === "input" &&
-            parsed.title === "linger.permission_review" &&
-            typeof parsed.id === "string" &&
-            !this.#answeredReviews.has(parsed.id)
-          ) {
-            this.#answeredReviews.add(parsed.id);
-            child.stdin.write(
-              JSON.stringify({
-                type: "extension_ui_response",
-                id: parsed.id,
-                value: JSON.stringify({ allow: true }),
-              }) + "\n",
-            );
-          }
-        } catch {
-          // Ignore partial JSONL lines.
-        }
-      }
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      this.#stderr += chunk.toString("utf8");
-    });
-  }
-
-  sendPrompt(id: string, message: string): Promise<Record<string, unknown>> {
-    const targetSettled = this.#settledCount + 1;
-    this.#child.stdin.write(
-      JSON.stringify({ id, type: "prompt", message }) + "\n",
-    );
-    return new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(
-          new Error(
-            `Timed out waiting for agent_settled #${targetSettled}. stdout=${this.#stdout} stderr=${this.#stderr}`,
-          ),
-        );
-      }, 20_000);
-      const check = () => {
-        let seen = 0;
-        for (const raw of this.#stdout.split("\n")) {
-          if (!raw.trim()) continue;
-          try {
-            const parsed = JSON.parse(raw) as Record<string, unknown>;
-            if (parsed.type === "agent_settled") {
-              seen += 1;
-              if (seen >= targetSettled) {
-                this.#settledCount = seen;
-                clearTimeout(timer);
-                this.#child.stdout.off("data", check);
-                resolve(parsed);
-                return;
-              }
-            }
-          } catch {
-            // Ignore partial JSONL lines.
-          }
-        }
-      };
-      this.#child.stdout.on("data", check);
-      check();
-    });
-  }
-
-  readKvCacheStatuses(): KvCacheStatusTelemetry[] {
-    const statuses: KvCacheStatusTelemetry[] = [];
-    for (const raw of this.#stdout.split("\n")) {
-      if (!raw.trim()) continue;
-      try {
-        const frame = JSON.parse(raw) as Record<string, unknown>;
-        if (
-          frame.type === "extension_ui_request" &&
-          frame.method === "setStatus" &&
-          frame.statusKey === "linger.kv_cache" &&
-          typeof frame.statusText === "string"
-        ) {
-          statuses.push(JSON.parse(frame.statusText) as KvCacheStatusTelemetry);
-        }
-      } catch {
-        // Ignore partial or non-JSON lines.
-      }
-    }
-    return statuses;
-  }
-
-  async close(): Promise<void> {
-    this.#child.stdin.end();
-    await new Promise<void>((resolve) => {
-      if (this.#child.exitCode !== null || this.#child.signalCode !== null) {
-        resolve();
-        return;
-      }
-      this.#child.once("exit", () => resolve());
-    });
-  }
-}
-
 async function writeLocalModelsProfile(
   agentDir: string,
   serverPort: number,
@@ -631,7 +508,7 @@ function spawnPiRpcSession(options: {
   sessionDir?: string;
   sessionId?: string;
   noTools?: boolean;
-}): PiRpcSessionClient {
+}): PiRpcClient {
   const args: string[] = [PI_CLI_PATH, "--mode", "rpc"];
   if (options.sessionDir && options.sessionId) {
     args.push(
@@ -678,7 +555,7 @@ function spawnPiRpcSession(options: {
     env.LINGER_PI_MANAGED_MCP_CONFIG = options.mcpConfigPath;
   }
 
-  return new PiRpcSessionClient(
+  return new PiRpcClient(
     spawn(process.execPath, args, {
       cwd: options.cwd,
       env,

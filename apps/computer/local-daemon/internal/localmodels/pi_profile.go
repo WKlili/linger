@@ -144,10 +144,10 @@ type piModelCompat struct {
 // models with HTTP 400 when Pi sends role "developer". Official OpenAI and
 // OpenRouter keep Pi's built-in detection; non-openai-completions APIs omit
 // compat. When enableLocalSessionAffinity is true on a non-builtin endpoint
-// (managed local models and private llama.cpp-probed BYOK servers), compat
-// disables OpenAI's cloud-only "store" field and enables Pi's "x-session-id"
-// affinity header and "prompt_cache_key" field so multi-slot local engines pin
-// sessions consistently without affecting cloud BYOK providers that may reject
+// (managed local models and private/loopback BYOK servers), compat disables
+// OpenAI's cloud-only "store" field and enables Pi's "x-session-id" affinity
+// header and "prompt_cache_key" field so multi-slot local engines pin sessions
+// consistently without affecting public cloud BYOK providers that may reject
 // unknown fields. When thinkingControl indicates a llama.cpp enable_thinking
 // template, compat also enables Pi's qwen-chat-template thinkingFormat so
 // --thinking off disables thinking via chat_template_kwargs; non-Qwen local
@@ -188,14 +188,12 @@ func piModelCompatForEndpointWithThinking(piAPI, baseURL, thinkingControl string
 }
 
 // byokUsesLocalSessionAffinity reports whether a BYOK endpoint targets a
-// private server proven via llama.cpp-compatible /props slot probing, ensuring
-// cloud BYOK endpoints (including path-proxied cloud targets whose Pi baseUrl
-// is loopback) and strict unprobed private gateways never receive extra local
-// session-affinity fields.
+// private or loopback server based on creds.BaseURL rather than the
+// path-rewriting loopback proxy URL. This enables session affinity across
+// auto-probed, manual-concurrency, and legacy private BYOK configurations while
+// ensuring public cloud providers (including path-proxied cloud endpoints)
+// never receive extra local session-affinity fields.
 func byokUsesLocalSessionAffinity(creds ByokCredentials) bool {
-	if creds.ProbedSlots == 0 {
-		return false
-	}
 	cleaned, private, err := ValidateByokURL(creds.BaseURL)
 	return err == nil && private && !piHostUsesBuiltinDeveloperRoleCompat(cleaned)
 }

@@ -1,10 +1,11 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { PiRpcClient } from "./pi-prefix-harness.js";
 
 interface RecordedChatMessage {
   role?: string;
@@ -267,133 +268,6 @@ async function startMockComputerMcpServer(): Promise<{
     throw new Error("Mock MCP server failed to bind TCP port");
   }
   return { server, port: address.port };
-}
-
-class PiRpcHarness {
-  #child: ChildProcessWithoutNullStreams;
-  #stdout = "";
-  #stderr = "";
-  #answeredReviews = new Set<string>();
-  #settledCount = 0;
-
-  constructor(child: ChildProcessWithoutNullStreams) {
-    this.#child = child;
-    child.stdout.on("data", (chunk: Buffer) => {
-      this.#stdout += chunk.toString("utf8");
-      for (const raw of this.#stdout.split("\n")) {
-        if (!raw.trim()) continue;
-        try {
-          const parsed = JSON.parse(raw) as Record<string, unknown>;
-          if (
-            parsed.type === "extension_ui_request" &&
-            parsed.method === "input" &&
-            parsed.title === "linger.permission_review" &&
-            typeof parsed.id === "string" &&
-            !this.#answeredReviews.has(parsed.id)
-          ) {
-            this.#answeredReviews.add(parsed.id);
-            child.stdin.write(
-              JSON.stringify({
-                type: "extension_ui_response",
-                id: parsed.id,
-                value: JSON.stringify({ allow: true }),
-              }) + "\n",
-            );
-          }
-        } catch {
-          // Ignore partial JSONL lines while buffering stdout.
-        }
-      }
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      this.#stderr += chunk.toString("utf8");
-    });
-  }
-
-  sendPrompt(id: string, message: string): Promise<Record<string, unknown>> {
-    const targetSettled = this.#settledCount + 1;
-    this.#child.stdin.write(
-      JSON.stringify({ id, type: "prompt", message }) + "\n",
-    );
-    return new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(
-          new Error(
-            `Timed out waiting for agent_settled #${targetSettled}. stdout=${this.#stdout} stderr=${this.#stderr}`,
-          ),
-        );
-      }, 20_000);
-      const check = () => {
-        let seen = 0;
-        for (const raw of this.#stdout.split("\n")) {
-          if (!raw.trim()) continue;
-          try {
-            const parsed = JSON.parse(raw) as Record<string, unknown>;
-            if (parsed.type === "agent_settled") {
-              seen += 1;
-              if (seen >= targetSettled) {
-                this.#settledCount = seen;
-                clearTimeout(timer);
-                this.#child.stdout.off("data", check);
-                resolve(parsed);
-                return;
-              }
-            }
-          } catch {
-            // Ignore partial JSONL lines.
-          }
-        }
-      };
-      this.#child.stdout.on("data", check);
-      check();
-    });
-  }
-
-  sendCompact(id: string): Promise<Record<string, unknown>> {
-    this.#child.stdin.write(JSON.stringify({ id, type: "compact" }) + "\n");
-    return new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(
-          new Error(
-            `Timed out waiting for compact response ${id}. stdout=${this.#stdout} stderr=${this.#stderr}`,
-          ),
-        );
-      }, 20_000);
-      const check = () => {
-        for (const raw of this.#stdout.split("\n")) {
-          if (!raw.trim()) continue;
-          try {
-            const parsed = JSON.parse(raw) as Record<string, unknown>;
-            if (
-              parsed.type === "response" &&
-              parsed.id === id &&
-              parsed.command === "compact"
-            ) {
-              clearTimeout(timer);
-              this.#child.stdout.off("data", check);
-              resolve(parsed);
-              return;
-            }
-          } catch {
-            // Ignore partial JSONL lines.
-          }
-        }
-      };
-      this.#child.stdout.on("data", check);
-      check();
-    });
-  }
-
-  async close(): Promise<void> {
-    this.#child.stdin.end();
-    await new Promise<void>((resolve) => {
-      if (this.#child.exitCode !== null || this.#child.signalCode !== null) {
-        resolve();
-        return;
-      }
-      this.#child.once("exit", () => resolve());
-    });
-  }
 }
 
 describe("Pi localmodels wire prefix stability gate", () => {
@@ -676,7 +550,7 @@ describe("Pi localmodels wire prefix stability gate", () => {
         },
       );
 
-      const harness = new PiRpcHarness(child);
+      const harness = new PiRpcClient(child);
       try {
         const settled1 = await harness.sendPrompt(
           "run-1",
@@ -807,4 +681,39 @@ describe("Pi localmodels wire prefix stability gate", () => {
       await rm(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("fails fast on unexpected child exit and forcibly reaps stubborn RPC children on close", async () => {
+    const crashingChild = spawn(
+      process.execPath,
+      ["-e", "setTimeout(() => process.exit(42), 20);"],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    const crashingClient = new PiRpcClient(crashingChild, {
+      defaultTimeoutMs: 15_000,
+    });
+    const startedAt = Date.now();
+    await expect(
+      crashingClient.sendPrompt("crash-1", "trigger"),
+    ).rejects.toThrow(/exited unexpectedly.*code=42/);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    await crashingClient.close();
+
+    // Verify close() falls back from stdin EOF -> SIGTERM -> SIGKILL when a child ignores SIGTERM.
+    const stubbornChild = spawn(
+      process.execPath,
+      ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 60_000);"],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    const stubbornClient = new PiRpcClient(stubbornChild);
+    const closeStartedAt = Date.now();
+    await stubbornClient.close({
+      eofGraceMs: 50,
+      termGraceMs: 150,
+      killGraceMs: 2_000,
+    });
+    expect(Date.now() - closeStartedAt).toBeLessThan(3_000);
+    expect(
+      stubbornChild.exitCode !== null || stubbornChild.signalCode !== null,
+    ).toBe(true);
+  }, 10_000);
 });
