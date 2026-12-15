@@ -213,6 +213,7 @@ describe("Runner Gateway local models", () => {
         "local_models_concurrency_probe",
         "local_voice_asr",
         "local_voice_tts",
+        "system_telemetry",
         "local_model_unavailable",
         "model_gateway_unavailable",
         "byok_authentication_failed",

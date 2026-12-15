@@ -188,6 +188,8 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodPut, "/v0/tenants/:tenantId/local-computers/:computerId/browser-connection", nil, session, a.putLocalComputerBrowserConnection),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/browser-connection/pairing", nil, session, a.postLocalComputerBrowserPairing),
 		route(http.MethodDelete, "/v0/tenants/:tenantId/local-computers/:computerId/browser-connection/pairing", nil, session, a.deleteLocalComputerBrowserPairing),
+		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/local-model-telemetry", nil, session, a.getLocalComputerLocalModelTelemetry),
+		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/local-model-telemetry/stream", nil, session, a.streamLocalComputerLocalModelTelemetry),
 		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/download-source", nil, session, a.getLocalComputerDownloadSource),
 		route(http.MethodPut, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/download-source", nil, session, a.setLocalComputerDownloadSource),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/local-models/download-source/redetect", nil, session, a.redetectLocalComputerDownloadSource),

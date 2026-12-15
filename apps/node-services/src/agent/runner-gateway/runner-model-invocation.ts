@@ -109,6 +109,8 @@ interface InFlightCall {
   readonly runnerId: string;
   readonly connectionEpoch: number;
   readonly runtimeType: ModelInvoke["runtime_type"];
+  readonly agentId: string;
+  readonly startedAtUnixMs: number;
   readonly kind: string;
   readonly endpoint: ModelEndpoint;
   readonly requestedModel?: string;
@@ -142,7 +144,7 @@ export class RunnerModelInvocation {
     private readonly context: RunnerGatewayContext,
     private readonly owners: Pick<
       RunnerGatewayControllers,
-      "connections" | "operations" | "preparation" | "queue"
+      "connections" | "operations" | "preparation" | "queue" | "systemTelemetry"
     >,
   ) {}
 
@@ -299,9 +301,24 @@ export class RunnerModelInvocation {
       invoke_id: _invokeId,
       ...outcome
     } = envelope;
+    const model = envelope.model?.trim() || call.requestedModel?.trim();
+    this.owners
+      .systemTelemetry()
+      .requestBuffer()
+      .recordModelInvoke({
+        computerId: call.runnerId,
+        invokeId: envelope.invoke_id,
+        kind: call.kind,
+        runtimeType: call.runtimeType,
+        agentId: call.agentId,
+        ...(model ? { model } : {}),
+        startedAtUnixMs: call.startedAtUnixMs,
+        durationMs: envelope.duration_ms,
+        outcome: envelope.outcome,
+        ...(envelope.usage ? { usage: envelope.usage } : {}),
+      });
     if (envelope.usage) {
       try {
-        const model = envelope.model?.trim() || call.requestedModel?.trim();
         this.context.options.onModelInvokeUsage?.({
           kind: call.kind,
           runtimeType: call.runtimeType,
@@ -544,6 +561,8 @@ export class RunnerModelInvocation {
         runnerId: command.runner_id,
         connectionEpoch: command.connection_epoch,
         runtimeType: command.runtime_type,
+        agentId: command.agent_id,
+        startedAtUnixMs: (this.context.options.now ?? Date.now)(),
         endpoint,
         kind,
         ...(requestedModel !== undefined ? { requestedModel } : {}),

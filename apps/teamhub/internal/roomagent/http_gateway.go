@@ -27,6 +27,10 @@ type HTTPGateway struct {
 	localTtsSynthesizeClient *agentapi.ClientWithResponses
 	// modelSourceClient waits out a model-source switch.
 	modelSourceClient *agentapi.ClientWithResponses
+	// telemetrySnapshotClient covers one-shot live telemetry snapshot requests.
+	telemetrySnapshotClient *agentapi.ClientWithResponses
+	// telemetryStreamClient carries long-lived telemetry SSE streams without a client timeout.
+	telemetryStreamClient *agentapi.ClientWithResponses
 }
 
 const agentManagementRequestTimeout = 15 * time.Second
@@ -83,6 +87,18 @@ func NewHTTPGateway(baseURL, token string, client *http.Client) (*HTTPGateway, e
 	if err != nil {
 		return nil, fmt.Errorf("create model source contract client: %w", err)
 	}
+	telemetrySnapshotHTTPClient := *client
+	telemetrySnapshotHTTPClient.Timeout = localModelTelemetrySnapshotTimeout
+	telemetrySnapshotClient, err := NewAgentManagementClient(baseURL, token, &telemetrySnapshotHTTPClient)
+	if err != nil {
+		return nil, fmt.Errorf("create local model telemetry snapshot contract client: %w", err)
+	}
+	telemetryStreamHTTPClient := *client
+	telemetryStreamHTTPClient.Timeout = 0
+	telemetryStreamClient, err := NewAgentManagementClient(baseURL, token, &telemetryStreamHTTPClient)
+	if err != nil {
+		return nil, fmt.Errorf("create local model telemetry stream contract client: %w", err)
+	}
 	return &HTTPGateway{
 		client:                   generatedClient,
 		browserClient:            browserClient,
@@ -90,6 +106,8 @@ func NewHTTPGateway(baseURL, token string, client *http.Client) (*HTTPGateway, e
 		localModelsClient:        localModelsClient,
 		localTtsSynthesizeClient: localTtsSynthesizeClient,
 		modelSourceClient:        modelSourceClient,
+		telemetrySnapshotClient:  telemetrySnapshotClient,
+		telemetryStreamClient:    telemetryStreamClient,
 	}, nil
 }
 

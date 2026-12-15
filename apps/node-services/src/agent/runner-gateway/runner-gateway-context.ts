@@ -59,6 +59,7 @@ import type { RunnerLocalModels } from "./runner-local-models.js";
 import type { RunnerLocalModelsKit } from "./runner-local-models-kit.js";
 import type { RunnerLocalSpeech } from "./runner-local-speech.js";
 import type { RunnerLocalTts } from "./runner-local-tts.js";
+import type { RunnerSystemTelemetry } from "./runner-system-telemetry.js";
 import type { ModelQueue } from "./model-queue.js";
 import type { RunnerModelInvocation } from "./runner-model-invocation.js";
 import type { RunnerSessionCompaction } from "./runner-session-compaction.js";
@@ -420,6 +421,7 @@ export interface RunnerGatewayControllers {
   readonly localModelsKit: () => RunnerLocalModelsKit;
   readonly localSpeech: () => RunnerLocalSpeech;
   readonly localTts: () => RunnerLocalTts;
+  readonly systemTelemetry: () => RunnerSystemTelemetry;
   readonly contextViewContent: () => ContextViewContent | undefined;
 }
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 5_000;

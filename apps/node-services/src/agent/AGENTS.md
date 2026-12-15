@@ -331,6 +331,17 @@ take precedence.
   only to Computer 0.76.0 or later
   (`FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION`); older Computers return
   a structured `ENGINE_UPGRADE_UNSUPPORTED` refusal before any frame is sent.
+- `system_telemetry` is advertised in `runner.welcome`'s `service_features` to
+  Computer 0.80.0 or later (`FIRST_SYSTEM_TELEMETRY_COMPUTER_VERSION`, plus
+  `dev`). `RunnerSystemTelemetry`
+  (`runner-gateway/runner-system-telemetry.ts`) multiplexes concurrent owner
+  viewers onto a single renewable Daemon lease (`capability.system_telemetry.subscribe`
+  / `unsubscribe`, 30 s TTL renewed every 10 s, O(1) latest-snapshot coalescing,
+  immediate unsubscribe when the last viewer closes) and enriches snapshots with
+  `LocalModelRequestBuffer` (`runner-gateway/local-model-request-buffer.ts`, a
+  50-entry per-Computer ring fed by Direct-Pi operations and `model.invoke`
+  calls without retaining prompt or completion text), exposed internally via
+  `GET .../local-model-telemetry` and `GET .../local-model-telemetry/stream`.
 - `operation_background_wait` in `runner.welcome`'s `service_features` is
   advertised to every Computer (a Daemon ignores an unknown feature); only a
   Daemon that sees it emits `run.background_waiting` and

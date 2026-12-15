@@ -42,6 +42,7 @@ import {
   FIRST_LOCAL_VOICE_ASR_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
   FIRST_SERVICE_FEATURES_COMPUTER_VERSION,
+  FIRST_SYSTEM_TELEMETRY_COMPUTER_VERSION,
   resolveSupportedReasoningEffort,
   type LocalPlacementRequirement,
   type LocalReasoningEffort,
@@ -130,6 +131,7 @@ export class RunnerConnections {
       | "operations"
       | "preparation"
       | "queue"
+      | "systemTelemetry"
     >,
   ) {
     this.#open = context.options.openConnectionsLater !== true;
@@ -568,6 +570,12 @@ export class RunnerConnections {
               )
                 ? (["local_voice_tts"] as const)
                 : []),
+              ...(isComputerVersionAtLeast(
+                connection.hello.daemon_version,
+                FIRST_SYSTEM_TELEMETRY_COMPUTER_VERSION,
+              )
+                ? (["system_telemetry"] as const)
+                : []),
               // A Computer ignores a feature it does not know, so these
               // need no release gate.
               "local_model_unavailable",
@@ -925,6 +933,10 @@ export class RunnerConnections {
       this.owners.localTts().receiveSnapshot(connection, envelope);
       return;
     }
+    if (envelope.type === "runner.system_telemetry") {
+      this.owners.systemTelemetry().receiveFrame(connection, envelope);
+      return;
+    }
     if (isLocalTtsActionOutcome(envelope)) {
       this.owners.localTts().receiveActionOutcome(connection, envelope);
       return;
@@ -1228,6 +1240,10 @@ export class RunnerConnections {
       this.disconnect(connection);
     }
     this.owners.lifecycle().forgetComputer(command.computerId);
+    this.owners
+      .systemTelemetry()
+      .requestBuffer()
+      .clearComputer(command.computerId);
   }
 
   /** Checks a placement against the connected Computer before it runs work. */
@@ -1305,6 +1321,7 @@ export class RunnerConnections {
     this.owners.localModelsKit().disconnected(connection);
     this.owners.localSpeech().disconnected(connection);
     this.owners.localTts().disconnected(connection);
+    this.owners.systemTelemetry().disconnected(connection);
   }
 
   disconnect(connection: ConnectedRunner): void {

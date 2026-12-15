@@ -122,7 +122,7 @@ export class RunnerOperations {
     private readonly context: RunnerGatewayContext,
     private readonly owners: Pick<
       RunnerGatewayControllers,
-      "connections" | "lifecycle" | "preparation" | "queue"
+      "connections" | "lifecycle" | "preparation" | "queue" | "systemTelemetry"
     >,
   ) {}
 
@@ -396,6 +396,20 @@ export class RunnerOperations {
       throw error;
     }
     this.#recordRunOperation(operation);
+    this.owners
+      .systemTelemetry()
+      .requestBuffer()
+      .recordOperationStart({
+        computerId: operation.start.runner_id,
+        operationId: operation.start.operation_id,
+        agentId: operation.start.agent_id,
+        executionContextKey: operation.start.execution_context_key,
+        runtimeType: operation.start.runtime_type,
+        ...(operation.start.request.runtime.model
+          ? { model: operation.start.request.runtime.model }
+          : {}),
+        startedAtUnixMs: (this.context.options.now ?? Date.now)(),
+      });
     return operation.handle();
   }
 
@@ -621,6 +635,13 @@ export class RunnerOperations {
     }
     // A terminal Operation no longer counts against capacity.
     this.wakeCapacityWaiters();
+    this.owners
+      .systemTelemetry()
+      .requestBuffer()
+      .recordOperationEnded(
+        operation.start.runner_id,
+        operation.start.operation_id,
+      );
     this.#recordRunOperation(operation);
     const prepare = operation.prepareCommand();
     const connection = this.owners
@@ -776,6 +797,28 @@ export class RunnerOperations {
     operation: RunnerOperationState,
     response: ModelResponded,
   ): void {
+    this.owners
+      .systemTelemetry()
+      .requestBuffer()
+      .recordModelResponse({
+        computerId: operation.start.runner_id,
+        operationId: operation.start.operation_id,
+        agentId: response.agent?.id ?? operation.start.agent_id,
+        executionContextKey: operation.start.execution_context_key,
+        runtimeType: operation.start.runtime_type,
+        ...(response.model
+          ? { model: response.model }
+          : operation.start.request.runtime.model
+            ? { model: operation.start.request.runtime.model }
+            : {}),
+        ...(response.message_id ? { messageId: response.message_id } : {}),
+        startedAtUnixMs: response.started_at_unix_ms,
+        ...(response.first_item_at_unix_ms !== undefined
+          ? { firstItemAtUnixMs: response.first_item_at_unix_ms }
+          : {}),
+        respondedAtUnixMs: response.responded_at_unix_ms,
+        usage: response.usage,
+      });
     if (response.first_item_at_unix_ms === undefined) return;
     this.owners.queue().observe(this.#operationEndpoint(operation), {
       type: "latency",

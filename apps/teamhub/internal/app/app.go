@@ -126,6 +126,9 @@ type App struct {
 	signingKey                []byte
 	agentManagement           roomagent.AgentManagement
 	localComputers            roomagent.LocalComputerManagement
+	localModelTelemetry       roomagent.SystemTelemetryManagement
+	telemetryNameLookup       localModelTelemetryNameLookup
+	telemetryNames            localModelTelemetryNameCache
 	settleBrowserConnections  func(ctx context.Context, tenantID, ownerActorID, computerID string) error
 	browserPairingWatchMu     sync.Mutex
 	browserPairingWatchSeq    uint64

@@ -38,6 +38,63 @@ func (s *Service) GetLocalComputer(ctx context.Context, computerID string) (Loca
 	return localComputerFromRow(row)
 }
 
+// LookupAgentName resolves one tenant-scoped Actor's display name for
+// telemetry attribution. Unknown actors return an empty string and nil error.
+func (s *Service) LookupAgentName(ctx context.Context, tenantID, agentID string) (string, error) {
+	if s == nil || s.pool == nil || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(agentID) == "" {
+		return "", nil
+	}
+	actor, err := store.New(s.pool).GetActor(ctx, store.GetActorParams{
+		ID:       agentID,
+		TenantID: tenantID,
+	})
+	if isNoRows(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(actor.DisplayName), nil
+}
+
+// LookupRoomName resolves one tenant-scoped active Room's name for telemetry
+// attribution only when viewerID is an active member of that Room. Missing,
+// deleted, cross-tenant, or unauthorized rooms return an empty string and nil
+// error.
+func (s *Service) LookupRoomName(ctx context.Context, tenantID, viewerID, roomID string) (string, error) {
+	if s == nil || s.pool == nil ||
+		strings.TrimSpace(tenantID) == "" ||
+		strings.TrimSpace(viewerID) == "" ||
+		strings.TrimSpace(roomID) == "" {
+		return "", nil
+	}
+	queries := store.New(s.pool)
+	room, err := queries.GetRoomByID(ctx, roomID)
+	if isNoRows(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if room.TenantID != tenantID || room.DeletedAt.Valid {
+		return "", nil
+	}
+	member, err := queries.GetRoomActorMember(ctx, store.GetRoomActorMemberParams{
+		RoomID:  roomID,
+		ActorID: viewerID,
+	})
+	if isNoRows(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if member.TenantID != tenantID {
+		return "", nil
+	}
+	return strings.TrimSpace(room.Name), nil
+}
+
 // ConnectLocalComputer records a Computer's hello and returns the Agents
 // placed on it. The credential must be the Computer's current one, and a
 // Computer keeps the Daemon Identity it first connected with. The placements
