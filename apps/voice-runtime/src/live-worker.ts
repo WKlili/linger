@@ -30,6 +30,8 @@ import {
   type UpdateEntry,
 } from "./live-prompts.js";
 import {
+  livePlaybackMaxWaitMs,
+  livePlaybackPrebufferMs,
   LiveSessionError,
   type LiveAudioFrameMeta,
   type LiveFunctionCall,
@@ -66,8 +68,8 @@ const replyChunkSamples = 480;
  * Cushion the start of reply playback so provider network jitter or brief
  * local VAD/CPU spikes do not starve the WebRTC jitter buffer into PLC dropouts.
  */
-const playbackPrebufferSamples = replySampleRate * 0.2;
-const playbackPrebufferMaxWaitMs = 180;
+const playbackPrebufferSamples =
+  (replySampleRate * livePlaybackPrebufferMs) / 1_000;
 /** Local speech this long means the user is talking (16 kHz samples). */
 const talkingSamples = 16_000 / 4;
 const maximumTurns = 64;
@@ -285,6 +287,7 @@ interface Turn {
   answered: boolean;
   replyDone: boolean;
   interrupted: boolean;
+  incompleteAudio?: boolean;
   reported: boolean;
   firstTextAt?: number;
   firstAudioAt?: number;
@@ -312,6 +315,8 @@ interface Reply {
   speechStarted?: boolean;
   /** The words of an update as actually spoken. */
   spokenText?: string;
+  /** Text committed in preceding tool rounds before this audio started. */
+  beforeAudio?: string;
   /** Spoken task report update was already queued for TeamHub persistence. */
   speechReported?: boolean;
   finished?: boolean;
@@ -328,6 +333,7 @@ interface Reply {
   /** A tool was called; the next words start a new sentence after it. */
   called?: boolean;
   interrupted: boolean;
+  incompleteAudio?: boolean;
   /** Quiet windows still needed after resuming before another local pause. */
   quietWindowsToRearm?: number;
   /** The provider may hear the rest of this microphone utterance during playback. */
@@ -808,7 +814,13 @@ export class LiveVoiceWorker {
   /** When the track plays out what it was handed; unset while it holds nothing. */
   private playoutEndsAt?: number;
   private stalls = { count: 0, totalMs: 0, maxMs: 0 };
-  private underruns = { count: 0, totalMs: 0, maxMs: 0 };
+  private underruns = {
+    count: 0,
+    totalMs: 0,
+    maxMs: 0,
+    arrivalLateMs: 0,
+    queuedWaitMs: 0,
+  };
   /** A starved CPU shows here before it shows as late audio. */
   private readonly loopDelay = monitorEventLoopDelay({ resolution: 10 });
   /** Playback held for local speech that server VAD has not confirmed. */
@@ -1265,7 +1277,12 @@ export class LiveVoiceWorker {
         return;
       case "audio_started": {
         const reply = this.replyFor(event.update);
-        if (reply) reply.outputStarted = true;
+        if (reply) {
+          reply.outputStarted = true;
+          reply.beforeAudio = reply.speech
+            ? (reply.spokenText ?? "")
+            : reply.turn.text;
+        }
         return;
       }
       case "text_delta": {
@@ -1305,8 +1322,30 @@ export class LiveVoiceWorker {
         this.onReplyAudio(event.pcm);
         return;
       case "audio_done": {
-        const reply = this.reply;
-        if (reply) reply.streamingAudio = false;
+        const reply =
+          this.reply ??
+          (event.completedText !== undefined && !this.pendingSpeech
+            ? this.replyFor(false)
+            : undefined);
+        if (reply) {
+          reply.streamingAudio = false;
+          if (event.completedText !== undefined) {
+            // Captions stream before the synthesizer can prove a clause
+            // finished. Keep earlier tool rounds and drain playable audio.
+            const before =
+              reply.beforeAudio ??
+              (reply.speech ? (reply.spokenText ?? "") : reply.turn.text);
+            const complete = before + afterCall(before, event.completedText);
+            if (reply.speech) {
+              reply.incompleteAudio = true;
+              reply.spokenText = complete;
+            } else {
+              reply.turn.incompleteAudio = true;
+              reply.turn.text = complete;
+            }
+          }
+          reply.beforeAudio = undefined;
+        }
         this.flushPlaybackPrebuffer();
         this.wakePlayQueue();
         const drained =
@@ -1626,7 +1665,7 @@ export class LiveVoiceWorker {
     this.reply = undefined;
     this.responseStartedAt = undefined;
     reply.finished = true;
-    reply.generationCompleted = !force;
+    reply.generationCompleted = !force && !reply.incompleteAudio;
     if (!force && !reply.interrupted && this.prebufferTimer)
       this.flushPlaybackPrebuffer();
     this.wakePlayQueue();
@@ -1640,12 +1679,25 @@ export class LiveVoiceWorker {
       // cancelReply() never published reply_interrupted, so only skip
       // reply_done/playout_done when the turn itself was interrupted.
       if (!turn.interrupted)
-        this.publish({ type: "reply_done", turn_id: turn.id, text: turn.text });
+        this.publish({
+          type: "reply_done",
+          turn_id: turn.id,
+          // An empty final string leaves a previous provisional caption in place.
+          text:
+            turn.text ||
+            (turn.incompleteAudio && turn.firstAudioAt !== undefined
+              ? "\u2026"
+              : ""),
+        });
       const drained =
         !this.playing &&
         !this.playQueue.length &&
         (this.source?.queuedDuration ?? 0) === 0;
-      if (this.playingReply === reply && drained) {
+      const silentCutoff =
+        turn.incompleteAudio &&
+        turn.firstAudioAt === undefined &&
+        !this.playingReply;
+      if ((this.playingReply === reply || silentCutoff) && drained) {
         if (!turn.interrupted && !reply.playoutDone) {
           reply.playoutDone = true;
           this.publish({ type: "playout_done", turn_id: turn.id });
@@ -1699,7 +1751,7 @@ export class LiveVoiceWorker {
         type: "reply_done",
         turn_id: reply.speech.turnId,
         speech_id: reply.speech.speechId,
-        text: reply.spokenText ?? "",
+        text: reply.spokenText || (reply.incompleteAudio ? "\u2026" : ""),
       });
       this.maybeReportUpdateSpeech(reply);
     }
@@ -1765,7 +1817,7 @@ export class LiveVoiceWorker {
     }
     this.prebufferTimer ??= setTimeout(
       () => this.flushPlaybackPrebuffer(),
-      playbackPrebufferMaxWaitMs,
+      livePlaybackMaxWaitMs,
     );
   }
 
@@ -1942,6 +1994,8 @@ export class LiveVoiceWorker {
       } else if (sameReply) {
         this.underruns.count++;
         this.underruns.totalMs += gapMs;
+        this.underruns.arrivalLateMs += frame.queuedAt - endsAt;
+        this.underruns.queuedWaitMs += now - frame.queuedAt;
         this.underruns.maxMs = Math.max(this.underruns.maxMs, gapMs);
       }
     }
@@ -1966,12 +2020,20 @@ export class LiveVoiceWorker {
     }
     const underruns = this.underruns;
     if (underruns.count) {
-      this.underruns = { count: 0, totalMs: 0, maxMs: 0 };
+      this.underruns = {
+        count: 0,
+        totalMs: 0,
+        maxMs: 0,
+        arrivalLateMs: 0,
+        queuedWaitMs: 0,
+      };
       log().warn(
         {
           voiceSessionId: this.voiceSessionId,
           underruns: underruns.count,
           underrunMs: underruns.totalMs,
+          arrivalLateMs: underruns.arrivalLateMs,
+          queuedWaitMs: underruns.queuedWaitMs,
           maxUnderrunMs: underruns.maxMs,
         },
         "Voice live reply playback underrun",
@@ -2234,7 +2296,9 @@ export class LiveVoiceWorker {
       voice_session_id: this.voiceSessionId,
       turn_id: turn.id,
       text,
-      ...(turn.interrupted ? { interrupted: true } : {}),
+      ...(turn.interrupted || turn.incompleteAudio
+        ? { interrupted: true }
+        : {}),
     });
   }
 
@@ -2272,7 +2336,9 @@ export class LiveVoiceWorker {
       voice_session_id: this.voiceSessionId,
       turn_id: turn.id,
       text,
-      ...(reply.interrupted ? { interrupted: true } : {}),
+      ...(reply.interrupted || reply.incompleteAudio
+        ? { interrupted: true }
+        : {}),
     });
   }
 

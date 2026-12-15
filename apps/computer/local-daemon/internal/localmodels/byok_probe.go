@@ -62,9 +62,13 @@ const (
 	piNativeJSONSchemaLegacySupported    = "supported"
 	piNativeJSONSchemaUnsupported        = "unsupported"
 
-	// Incremented when the streaming json_schema classifier relaxes a false
-	// "supported_buffered" classification so persisted caches re-probe once.
-	byokNativeJSONSchemaProbeVersion = 2
+	// Only private endpoints with a streaming schema and graduated reasoning
+	// need the budget check. Keep existing buffered and public results.
+	byokStreamingSchemaProbeVersion  = 2
+	byokNativeJSONSchemaProbeVersion = 3
+
+	// StreamingReasoningBudgetTokens is the limit probed for live speech.
+	StreamingReasoningBudgetTokens = 16
 
 	byokLlamaPropsTimeout        = 1500 * time.Millisecond
 	byokNativeSchemaProbeTimeout = 6 * time.Second
@@ -103,6 +107,7 @@ type ByokCredentials struct {
 	ThinkingControl              string `json:"thinking_control,omitempty"`
 	NativeJSONSchema             string `json:"native_json_schema,omitempty"`
 	NativeJSONSchemaProbeVersion int    `json:"native_json_schema_probe_version,omitempty"`
+	ReasoningBudgetSupported     bool   `json:"reasoning_budget_supported,omitempty"`
 	KeySaved                     bool   `json:"key_saved"`
 }
 
@@ -264,7 +269,11 @@ func needsByokNativeJSONSchemaReprobe(creds ByokCredentials) bool {
 	if creds.NativeJSONSchema == "" || creds.NativeJSONSchema == piNativeJSONSchemaLegacySupported {
 		return true
 	}
-	return creds.NativeJSONSchema == piNativeJSONSchemaSupportedBuffered &&
+	if creds.NativeJSONSchema == piNativeJSONSchemaSupportedBuffered {
+		return creds.NativeJSONSchemaProbeVersion < byokStreamingSchemaProbeVersion
+	}
+	return creds.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming &&
+		creds.ThinkingControl == piThinkingControlReasoningEffortNone &&
 		creds.NativeJSONSchemaProbeVersion < byokNativeJSONSchemaProbeVersion
 }
 
@@ -393,7 +402,7 @@ func probeLlamaThinkingControl(ctx context.Context, client *http.Client, baseURL
 	return piThinkingControlNone
 }
 
-// probeByokNativeJSONSchema sends one minimal streaming OpenAI Chat
+// probeByokNativeJSONSchema sends a minimal streaming OpenAI Chat
 // Completions request asking for plain prose ("Reply with ok.") while
 // attaching a strict response_format json_schema (`{"ok": <boolean>}`) to
 // prove both that the upstream server genuinely enforces JSON Schema
@@ -403,24 +412,14 @@ func probeLlamaThinkingControl(ctx context.Context, client *http.Client, baseURL
 // piNativeJSONSchemaSupportedStreaming; enforcement returned as a non-SSE
 // JSON body or a non-delta message chunk returns
 // piNativeJSONSchemaSupportedBuffered.
-// Definitive HTTP rejections (4xx except 429, or 501) or 2xx replies that do
+// Definitive HTTP rejections (4xx except 408 or 429, or 501) or 2xx replies that do
 // not conform to the schema return piNativeJSONSchemaUnsupported; transient
-// failures (transport/timeout errors, HTTP 429, HTTP 5xx other than 501, or
+// failures (transport/timeout errors, HTTP 408 or 429, HTTP 5xx other than 501, or
 // body read errors) return "" so callers do not cache or persist a negative
 // result.
-func probeByokNativeJSONSchema(ctx context.Context, client *http.Client, endpoint ByokEndpoint, thinkingControl string) string {
-	if endpoint.Protocol != "openai-chat" || endpoint.ModelID == "" {
-		return ""
-	}
-	reqURL := endpoint.RequestURL()
-	if reqURL == "" {
-		return ""
-	}
-	probeCtx := ctx
-	var cancel context.CancelFunc
-	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > byokNativeSchemaProbeTimeout {
-		probeCtx, cancel = context.WithTimeout(ctx, byokNativeSchemaProbeTimeout)
-		defer cancel()
+func probeByokNativeJSONSchema(ctx context.Context, client *http.Client, endpoint ByokEndpoint, thinkingControl string) (schema string, version int, budgetSupported bool) {
+	if endpoint.Protocol != "openai-chat" || endpoint.ModelID == "" || endpoint.RequestURL() == "" {
+		return "", 0, false
 	}
 	payload := map[string]any{
 		"model":    endpoint.ModelID,
@@ -442,19 +441,53 @@ func probeByokNativeJSONSchema(ctx context.Context, client *http.Client, endpoin
 			},
 		},
 	}
+	var budgetTimedOut bool
 	switch thinkingControl {
 	case piThinkingControlReasoningEffortNone:
+		if endpoint.Private {
+			// Probe the same combination used by streaming speech. A strict
+			// endpoint may reject this optional field but still support schemas.
+			payload["reasoning_effort"] = "low"
+			payload["reasoning_budget_tokens"] = StreamingReasoningBudgetTokens
+			schema, budgetTimedOut = requestByokSchema(ctx, client, endpoint, payload)
+			if schema == "" && !budgetTimedOut {
+				return "", 0, false
+			}
+			if schema == piNativeJSONSchemaSupportedStreaming || schema == piNativeJSONSchemaSupportedBuffered {
+				return schema, byokNativeJSONSchemaProbeVersion, schema == piNativeJSONSchemaSupportedStreaming
+			}
+			delete(payload, "reasoning_budget_tokens")
+		}
 		payload["reasoning_effort"] = "none"
 	case piThinkingControlQwenChatTemplate:
 		payload["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
 	}
+	schema, _ = requestByokSchema(ctx, client, endpoint, payload)
+	if schema == "" {
+		return "", 0, false
+	}
+	// A timeout on /props or the optional budget does not rule out budget
+	// support. Keep a working stream usable while the budget check is pending.
+	if thinkingControl == "" || (budgetTimedOut && schema == piNativeJSONSchemaSupportedStreaming) {
+		return schema, byokStreamingSchemaProbeVersion, false
+	}
+	return schema, byokNativeJSONSchemaProbeVersion, false
+}
+
+func requestByokSchema(ctx context.Context, client *http.Client, endpoint ByokEndpoint, payload map[string]any) (schema string, timedOut bool) {
+	if ctx.Err() != nil {
+		return "", false
+	}
+	// Slow reasoning must not consume the fallback's deadline.
+	ctx, cancel := context.WithTimeout(ctx, byokNativeSchemaProbeTimeout)
+	defer cancel()
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return ""
+		return "", false
 	}
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodPost, reqURL, bytes.NewReader(encoded))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.RequestURL(), bytes.NewReader(encoded))
 	if err != nil {
-		return ""
+		return "", false
 	}
 	setByokHeaders(req, "openai-chat", endpoint.APIKey)
 	req.Header.Set("Accept", "text/event-stream, application/json")
@@ -465,24 +498,27 @@ func probeByokNativeJSONSchema(ctx context.Context, client *http.Client, endpoin
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return ""
+		return "", os.IsTimeout(err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusGatewayTimeout {
+		return "", true
+	}
 	if resp.StatusCode == http.StatusTooManyRequests ||
 		(resp.StatusCode >= 500 && resp.StatusCode != http.StatusNotImplemented) {
-		return ""
+		return "", false
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return piNativeJSONSchemaUnsupported
+		return piNativeJSONSchemaUnsupported, false
 	}
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxByokProbeBytes+1))
 	if readErr != nil {
-		return ""
+		return "", os.IsTimeout(readErr)
 	}
 	if len(raw) > maxByokProbeBytes {
-		return piNativeJSONSchemaUnsupported
+		return piNativeJSONSchemaUnsupported, false
 	}
-	return classifyByokNativeJSONSchemaProbeResponse(resp.Header.Get("Content-Type"), raw)
+	return classifyByokNativeJSONSchemaProbeResponse(resp.Header.Get("Content-Type"), raw), false
 }
 
 func classifyByokNativeJSONSchemaProbeResponse(contentType string, raw []byte) string {
@@ -664,6 +700,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		ThinkingControl              string `json:"thinking_control"`
 		NativeJSONSchema             string `json:"native_json_schema"`
 		NativeJSONSchemaProbeVersion int    `json:"native_json_schema_probe_version"`
+		ReasoningBudgetSupported     bool   `json:"reasoning_budget_supported"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil || !validByokProtocol(doc.Protocol) {
 		byokCredentialsCache.invalidate(path)
@@ -681,7 +718,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
 	}
-	baseURL, _, err := ValidateByokURL(doc.BaseURL)
+	baseURL, private, err := ValidateByokURL(doc.BaseURL)
 	if err != nil {
 		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
@@ -723,6 +760,9 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		NativeJSONSchemaProbeVersion: max(0, doc.NativeJSONSchemaProbeVersion),
 		KeySaved:                     doc.APIKey != "",
 	}
+	creds.ReasoningBudgetSupported = doc.ReasoningBudgetSupported && private &&
+		creds.Protocol == "openai-chat" && creds.ThinkingControl == piThinkingControlReasoningEffortNone &&
+		creds.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming
 	if converted {
 		_ = SaveByokCredentials(stateDir, *creds)
 		return creds, nil
@@ -1164,6 +1204,8 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 	var probedSlots uint64
 	thinkingControl := ""
 	nativeJSONSchema := ""
+	var schemaVersion int
+	var budgetSupported bool
 	if probeCapabilities {
 		wantSlots := endpoint.Private && endpoint.Concurrency < minByokConcurrency
 		wantThinking := endpoint.Protocol == "openai-chat"
@@ -1199,25 +1241,10 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 			thinkingControl = piThinkingControlNone
 		}
 		if endpoint.Protocol == "openai-chat" {
-			schemaBudget := byokNativeSchemaProbeTimeout
-			if deadline, ok := ctx.Deadline(); ok {
-				remaining := time.Until(deadline)
-				if remaining < schemaBudget {
-					schemaBudget = remaining
-				}
-			}
-			if schemaBudget > 0 {
-				schemaCtx, cancel := context.WithTimeout(ctx, schemaBudget)
-				nativeJSONSchema = probeByokNativeJSONSchema(schemaCtx, client, endpoint, thinkingControl)
-				cancel()
-			}
+			nativeJSONSchema, schemaVersion, budgetSupported = probeByokNativeJSONSchema(ctx, client, endpoint, thinkingControl)
 		}
 	}
 
-	probeVersion := 0
-	if nativeJSONSchema != "" {
-		probeVersion = byokNativeJSONSchemaProbeVersion
-	}
 	return ByokCredentials{
 		Schema:                       byokCredentialsSchema,
 		Protocol:                     endpoint.Protocol,
@@ -1231,7 +1258,8 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		ProbedSlots:                  probedSlots,
 		ThinkingControl:              thinkingControl,
 		NativeJSONSchema:             nativeJSONSchema,
-		NativeJSONSchemaProbeVersion: probeVersion,
+		NativeJSONSchemaProbeVersion: schemaVersion,
+		ReasoningBudgetSupported:     budgetSupported,
 		KeySaved:                     endpoint.APIKey != "",
 	}, nil
 }

@@ -258,16 +258,17 @@ data: [DONE]
 
 	t1Start := time.Now()
 	res1 := invoker.Invoke(t.Context(), ModelInvokeRequest{
-		RuntimeType:        "pi",
-		Mode:               ModelInvokeStructured,
-		ReasoningEffort:    "none",
-		Instructions:       "Fixture live instructions.",
-		Input:              "First spoken turn.",
-		OutputSchema:       schema,
-		PiNativeJSONSchema: true,
-		SessionKey:         "voice-live:real-pi:0",
-		Timeout:            15 * time.Second,
-		OnDelta:            func(chunk string) { deltas1 = append(deltas1, chunk) },
+		RuntimeType:             "pi",
+		Mode:                    ModelInvokeStructured,
+		ReasoningEffort:         "low",
+		Instructions:            "Fixture live instructions.",
+		Input:                   "First spoken turn.",
+		OutputSchema:            schema,
+		PiNativeJSONSchema:      true,
+		PiReasoningBudgetTokens: 16,
+		SessionKey:              "voice-live:real-pi:0",
+		Timeout:                 15 * time.Second,
+		OnDelta:                 func(chunk string) { deltas1 = append(deltas1, chunk) },
 	})
 	t1Dur := time.Since(t1Start)
 	if res1.Outcome != ModelInvokeCompleted || !res1.StatefulSession || res1.Text != `{"speech":"reply-1","tool_calls":[]}` || res1.Model != "localmodels-byok/fixture" {
@@ -277,22 +278,26 @@ data: [DONE]
 		t.Fatalf("real Pi turn 1 deltas = %q", deltas1)
 	}
 	p1 := decodePiCapturedRequest(t, <-payloads)
+	if p1.Budget == nil || *p1.Budget != 16 {
+		t.Fatal("missing reasoning budget on the streamed request")
+	}
 	if len(p1.Messages) != 2 || p1.ResponseFormat == nil || p1.ResponseFormat.Type != "json_schema" {
 		t.Fatalf("turn 1 captured = %+v", p1)
 	}
 
 	t2Start := time.Now()
 	res2 := invoker.Invoke(t.Context(), ModelInvokeRequest{
-		RuntimeType:        "pi",
-		Mode:               ModelInvokeStructured,
-		ReasoningEffort:    "none",
-		Instructions:       "Fixture live instructions.",
-		Input:              "Second spoken turn.",
-		OutputSchema:       schema,
-		PiNativeJSONSchema: true,
-		SessionKey:         "voice-live:real-pi:0",
-		Timeout:            15 * time.Second,
-		OnDelta:            func(chunk string) { deltas2 = append(deltas2, chunk) },
+		RuntimeType:             "pi",
+		Mode:                    ModelInvokeStructured,
+		ReasoningEffort:         "low",
+		Instructions:            "Fixture live instructions.",
+		Input:                   "Second spoken turn.",
+		OutputSchema:            schema,
+		PiNativeJSONSchema:      true,
+		PiReasoningBudgetTokens: 16,
+		SessionKey:              "voice-live:real-pi:0",
+		Timeout:                 15 * time.Second,
+		OnDelta:                 func(chunk string) { deltas2 = append(deltas2, chunk) },
 	})
 	t2Dur := time.Since(t2Start)
 	if res2.Outcome != ModelInvokeCompleted || !res2.StatefulSession || res2.Text != `{"speech":"reply-2","tool_calls":[]}` {
@@ -302,6 +307,9 @@ data: [DONE]
 		t.Fatalf("real Pi turn 2 deltas = %q", deltas2)
 	}
 	p2 := decodePiCapturedRequest(t, <-payloads)
+	if p2.Budget == nil || *p2.Budget != 16 {
+		t.Fatal("missing reasoning budget on the streamed request")
+	}
 	// Turn 2 must preserve Turn 1's conversation history in-memory (system, user1, assistant1, user2).
 	if len(p2.Messages) != 4 ||
 		piCapturedMessageText(t, p2.Messages[0].Content) != piCapturedMessageText(t, p1.Messages[0].Content) ||

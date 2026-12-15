@@ -82,6 +82,7 @@ func (m ModelInvoker) piSessionInvoke(
 		Input:                     prompt,
 		OutputSchema:              schema,
 		PiNativeJSONSchema:        request.PiNativeJSONSchema,
+		PiReasoningBudgetTokens:   request.PiReasoningBudgetTokens,
 		Effort:                    request.ReasoningEffort,
 		MaxOutputChars:            request.MaxOutputChars,
 		OnDelta:                   request.OnDelta,

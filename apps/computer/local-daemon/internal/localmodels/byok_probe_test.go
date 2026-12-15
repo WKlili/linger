@@ -1181,9 +1181,10 @@ func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
 		wantNativeSchema  string
 		wantSchemaCalls   int
 		wantThinkingField string
+		wantBudget        bool
 	}{
 		{
-			name:              "enforced streaming SSE json_schema maps to supported_streaming and forwards reasoning_effort none",
+			name:              "streaming schema and bounded reasoning share a single private probe",
 			protocol:          "openai-chat",
 			endpoint:          "/chat/completions",
 			propsBody:         `{"chat_template":"{%- set eff = reasoning_effort if reasoning_effort is defined else 0.9 -%}"}`,
@@ -1193,6 +1194,7 @@ func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
 			wantNativeSchema:  piNativeJSONSchemaSupportedStreaming,
 			wantSchemaCalls:   1,
 			wantThinkingField: "reasoning_effort",
+			wantBudget:        true,
 		},
 		{
 			name:              "enforced streaming SSE json_schema forwards qwen chat_template_kwargs enable_thinking false",
@@ -1395,6 +1397,10 @@ func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
 			if creds.NativeJSONSchema != tc.wantNativeSchema {
 				t.Fatalf("NativeJSONSchema = %q, want %q", creds.NativeJSONSchema, tc.wantNativeSchema)
 			}
+			budget, present := lastSchemaPayload["reasoning_budget_tokens"]
+			if present != tc.wantBudget || (present && (budget != float64(StreamingReasoningBudgetTokens) || lastSchemaPayload["reasoning_effort"] != "low")) {
+				t.Fatalf("unexpected reasoning probe budget %v for %s", budget, tc.name)
+			}
 			if schemaCalls != tc.wantSchemaCalls {
 				t.Fatalf("schema probe calls = %d, want %d", schemaCalls, tc.wantSchemaCalls)
 			}
@@ -1420,6 +1426,9 @@ func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
 			loaded, err := LoadByokCredentials(stateDir)
 			if err != nil {
 				t.Fatalf("LoadByokCredentials: %v", err)
+			}
+			if loaded.ReasoningBudgetSupported != tc.wantBudget {
+				t.Fatalf("saved reasoning budget support = %v, want %v", loaded.ReasoningBudgetSupported, tc.wantBudget)
 			}
 			if loaded.NativeJSONSchema != tc.wantNativeSchema {
 				t.Fatalf("loaded NativeJSONSchema = %q, want %q", loaded.NativeJSONSchema, tc.wantNativeSchema)

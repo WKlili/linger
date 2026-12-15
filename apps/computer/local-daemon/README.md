@@ -686,7 +686,15 @@ records cleanly identify loaded models (or prove none are loaded).
   enable it for both `supported_streaming` and `supported_buffered`; streaming
   `stream_deltas: true` calls requesting `reasoning_effort: "none"` on probed
   `reasoning_effort_none` BYOK endpoints promote to `"low"` so compact reasoning
-  stays in `reasoning_content` instead of leaking into spoken content), lists
+  stays in `reasoning_content`. For this promotion the daemon also sends
+  `reasoning_budget_tokens: 16` when a private endpoint accepted that budget
+  with a streaming native schema. If the budget probe times out or the endpoint
+  rejects it, the daemon retries with `reasoning_effort: "none"` and no budget.
+  Each probe has up to six seconds within the caller's deadline. After a timeout,
+  a successful streaming fallback enables native schemas while the daemon retries
+  the budget check in the background with exponential backoff. An explicit rejection
+  ends the budget check. The probe verifies acceptance and streaming.
+  The endpoint controls enforcement), lists
   `<baseUrl><path>/models` (`models`), and persists
   `<state>/byok.json` via `privatefs`. Standard OpenAI Chat Completions,
   OpenAI Responses, and Anthropic Messages (`/v1/messages`) endpoints wire
@@ -702,7 +710,8 @@ records cleanly identify loaded models (or prove none are loaded).
   migrates Pi to `<state>/pi-home/.pi/agent`, performs one-time `/props`
   thinking-control and `response_format: json_schema` backfills for legacy
   private `openai-chat` `byok.json` files missing `thinking_control` or
-  `native_json_schema`, and starts the custom-path proxy
+  `native_json_schema`, checks older streaming schema results for budget
+  support on eligible private endpoints, and starts the custom-path proxy
   if the saved BYOK endpoint requires path rewriting.
 - **Local mode**: unified on bundled Pi (`runtime: "pi"`), sharing
   `<state>/pi-home/.pi/agent` synchronized directly from `localmodels

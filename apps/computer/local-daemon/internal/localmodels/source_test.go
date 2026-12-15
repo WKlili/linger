@@ -1936,6 +1936,9 @@ func TestTestByokSkipsExtraBilledSchemaProbeOnPublicOpenAIChat(t *testing.T) {
 				chatCalls.Add(1)
 				var body map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&body)
+				if _, hasBudget := body["reasoning_budget_tokens"]; hasBudget {
+					t.Error("public requests must not include a private reasoning budget")
+				}
 				if _, hasSchema := body["response_format"]; hasSchema {
 					schemaProbeCalls.Add(1)
 					sse := "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"ok\\\":true}\"}}]}\n\ndata: [DONE]\n\n"

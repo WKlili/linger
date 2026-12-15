@@ -2350,6 +2350,106 @@ describe("LiveVoiceWorker", () => {
     await test.shutdown();
   });
 
+  it("drains a partial synthesis without clearing the phone speaker", async () => {
+    const test = await harness();
+    test.source().queueFrames = true;
+    test.session().emit(
+      { type: "transcript_completed", itemId: "u-cut", text: "Hi" },
+      { type: "response_started" },
+      { type: "audio_started", update: false },
+      {
+        type: "text_delta",
+        text: "Opening words. Not delivered.",
+        update: false,
+      },
+      { type: "audio_delta", pcm: pcm(1440) },
+      { type: "audio_done", completedText: "Opening words." },
+      { type: "response_finished", canceled: false },
+    );
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(3));
+    expect(test.ofType("reply_done")).toMatchObject([
+      { text: "Opening words." },
+    ]);
+    expect(test.ofType("reply_interrupted")).toHaveLength(0);
+    expect(test.ofType("playout_done")).toHaveLength(0);
+    test.source().queued = 0;
+    await vi.waitFor(() => expect(test.ofType("playout_done")).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply.mock.calls[0]?.[0]).toMatchObject({
+        text: "Opening words.",
+        interrupted: true,
+      }),
+    );
+    await test.shutdown();
+  });
+
+  it("settles an empty synthesis without publishing speech or waiting for the turn timeout", async () => {
+    const test = await harness();
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "u-empty", text: "Hi" },
+        { type: "response_started" },
+        { type: "audio_done", completedText: "" },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() => expect(test.ofType("reply_done")).toHaveLength(1));
+    expect(test.ofType("playout_done")).toHaveLength(1);
+    expect(test.source().frames).toHaveLength(0);
+    expect(test.ofType("reply_interrupted")).toHaveLength(0);
+    expect(test.client.reportLiveReply).not.toHaveBeenCalled();
+    await test.shutdown();
+  });
+
+  it("replaces an unconfirmed caption without saving it as speech", async () => {
+    const test = await harness();
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "first", text: "Hi" },
+        { type: "response_started" },
+        { type: "audio_started", update: false },
+        { type: "text_delta", text: "This clause was cut off.", update: false },
+        { type: "audio_delta", pcm: pcm(480) },
+        { type: "audio_done", completedText: "" },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() => expect(test.ofType("playout_done")).toHaveLength(1));
+    expect(test.ofType("reply_done")).toMatchObject([{ text: "\u2026" }]);
+    expect(test.client.reportLiveReply).not.toHaveBeenCalled();
+    await test.shutdown();
+  });
+
+  it("retains previous tool speech and the next complete clause on a cutoff", async () => {
+    const test = await harness();
+    test
+      .session()
+      .emit(
+        { type: "transcript_completed", itemId: "first", text: "Hi" },
+        { type: "response_started" },
+        { type: "audio_started", update: false },
+        { type: "text_delta", text: "Checking.", update: false },
+        { type: "audio_delta", pcm: pcm(480) },
+        { type: "audio_done" },
+        { type: "audio_started", update: false },
+        { type: "text_delta", text: " A partial result. Next.", update: false },
+        { type: "audio_delta", pcm: pcm(480) },
+        { type: "audio_done", completedText: "Next." },
+        { type: "response_finished", canceled: false },
+      );
+    await vi.waitFor(() => expect(test.ofType("playout_done")).toHaveLength(1));
+    expect(test.ofType("reply_done")).toMatchObject([
+      { text: "Checking. Next." },
+    ]);
+    await vi.waitFor(() =>
+      expect(test.client.reportLiveReply.mock.calls[0]?.[0]).toMatchObject({
+        text: "Checking. Next.",
+        interrupted: true,
+      }),
+    );
+    await test.shutdown();
+  });
+
   it("defers playout_done and skips underrun logging across a pre-tool audio_done pause", async () => {
     const test = await harness();
     test

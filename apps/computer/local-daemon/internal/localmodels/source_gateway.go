@@ -16,7 +16,7 @@ const gatewayHealthTimeout = 2 * time.Second
 // byokBackfillTimeout bounds one asynchronous legacy BYOK metadata backfill
 // sequence (/props thinking control + streaming json_schema probe) off the
 // active turn critical path.
-const byokBackfillTimeout = byokLlamaPropsTimeout + byokNativeSchemaProbeTimeout + 2*time.Second
+const byokBackfillTimeout = byokLlamaPropsTimeout + 2*byokNativeSchemaProbeTimeout + 2*time.Second
 
 const (
 	// byokBackfillInitialBackoff and byokBackfillMaxBackoff bound per-endpoint
@@ -560,7 +560,7 @@ func (m *ModelSource) backfillByokNativeJSONSchemaWithGen(ctx context.Context, s
 		ContextWindow: snapshot.ContextWindow,
 		Private:       private,
 	}
-	detected := probeByokNativeJSONSchema(ctx, m.httpClient, endpoint, snapshot.ThinkingControl)
+	detected, version, budget := probeByokNativeJSONSchema(ctx, m.httpClient, endpoint, snapshot.ThinkingControl)
 	if detected == "" {
 		m.mu.Lock()
 		if m.byokGeneration == expectedGen && m.byokNativeSchemaProbedKey == probeKey {
@@ -579,15 +579,23 @@ func (m *ModelSource) backfillByokNativeJSONSchemaWithGen(ctx context.Context, s
 	if err != nil || current == nil || byokNativeSchemaProbeKey(*current) != probeKey {
 		return false, false
 	}
-	m.byokNativeSchemaProbedKey = probeKey
 	if !needsByokNativeJSONSchemaReprobe(*current) {
 		return false, false
 	}
 	current.NativeJSONSchema = detected
-	current.NativeJSONSchemaProbeVersion = byokNativeJSONSchemaProbeVersion
+	current.NativeJSONSchemaProbeVersion = version
+	current.ReasoningBudgetSupported = budget
 	if err := SaveByokCredentials(m.stateDir, *current); err != nil {
 		slog.Warn("local_models.byok_native_json_schema_save_failed", "error", err)
-		return false, false
+		return false, true
+	}
+	if snapshot.ThinkingControl != "" {
+		// Only an attempted budget check can time out. Missing thinking
+		// control has its own retry policy in the metadata probe.
+		if needsByokNativeJSONSchemaReprobe(*current) {
+			return true, true
+		}
+		m.byokNativeSchemaProbedKey = probeKey
 	}
 	return true, false
 }

@@ -302,6 +302,7 @@ type byokNativeSchemaProvider interface {
 
 type byokReasoningEffortProvider interface {
 	SupportsByokReasoningEffortControl(piModel string) bool
+	SupportsByokReasoningBudget(piModel string) bool
 }
 
 type byokThinkingDisableProvider interface {
@@ -335,23 +336,30 @@ func (d *Daemon) resolveLocalPiThinkingLevel(runtimeType, model, requested strin
 	return localmodels.ResolveLocalSpecThinkingLevel(piSpec, requested)
 }
 
-func (d *Daemon) byokSupportsReasoningEffortControl(model string) bool {
+func (d *Daemon) byokStreamingEffort(model string, nativeStructured bool) (string, int) {
+	source, ok := d.modelSource.(byokReasoningEffortProvider)
+	if !ok {
+		return "none", 0
+	}
 	if model == "" {
-		if d.modelSource != nil && d.modelSource.GatewayMode("pi") == "byok" {
-			if byokProvider, ok := d.modelSource.(byokReasoningEffortProvider); ok {
-				return byokProvider.SupportsByokReasoningEffortControl("")
-			}
+		if d.modelSource.GatewayMode("pi") != "byok" {
+			return "none", 0
 		}
-		return false
+	} else {
+		model = localmodels.NormalizeLocalPiModel(model)
+		if !localmodels.IsByokRuntimeModel(model) {
+			return "none", 0
+		}
 	}
-	normalized := localmodels.NormalizeLocalPiModel(model)
-	if !localmodels.IsByokRuntimeModel(normalized) {
-		return false
+	if !source.SupportsByokReasoningEffortControl(model) {
+		return "none", 0
 	}
-	if byokProvider, ok := d.modelSource.(byokReasoningEffortProvider); ok {
-		return byokProvider.SupportsByokReasoningEffortControl(normalized)
+	// Keep reasoning separate from speech without blocking the first
+	// spoken token indefinitely. Only send a budget the server accepted.
+	if nativeStructured && source.SupportsByokReasoningBudget(model) {
+		return "low", localmodels.StreamingReasoningBudgetTokens
 	}
-	return false
+	return "low", 0
 }
 
 func (d *Daemon) piSupportsNativeJSONSchemaThinkingDisable(model string) bool {
@@ -378,7 +386,7 @@ func (d *Daemon) piSupportsNativeJSONSchemaThinkingDisable(model string) bool {
 	return false
 }
 
-// resolveModelInvokeThinkingLevel resolves the effective thinking level for a
+// resolveModelInvokeThinkingLevel returns the effort and token budget for a
 // model_invoke call. For streaming voice calls (streamDeltas) targeting a Pi
 // openai-chat BYOK model whose template supports graduated reasoning_effort,
 // "none" is promoted to "low" so compact reasoning stays in reasoning_content
@@ -388,18 +396,18 @@ func (d *Daemon) piSupportsNativeJSONSchemaThinkingDisable(model string) bool {
 // condition probeByokNativeJSONSchema probes with thinking off), thinking is
 // disabled so reasoning tokens do not collide with server-side grammar
 // enforcement, while leaving cloud BYOK endpoints untouched.
-func (d *Daemon) resolveModelInvokeThinkingLevel(runtimeType, model, mode, requested string, streamDeltas, piNativeJSONSchema bool) string {
+func (d *Daemon) resolveModelInvokeThinkingLevel(runtimeType, model, mode, requested string, streamDeltas, piNativeJSONSchema bool) (string, int) {
 	resolved := d.resolveLocalPiThinkingLevel(runtimeType, model, requested)
 	if runtimeType != "pi" {
-		return resolved
+		return resolved, 0
 	}
-	if streamDeltas && resolved == "none" && d.byokSupportsReasoningEffortControl(model) {
-		return "low"
+	if streamDeltas && resolved == "none" {
+		return d.byokStreamingEffort(model, mode == provider.ModelInvokeStructured && piNativeJSONSchema)
 	}
 	if !streamDeltas && mode == provider.ModelInvokeStructured && piNativeJSONSchema && resolved != "none" && resolved != "off" && d.piSupportsNativeJSONSchemaThinkingDisable(model) {
-		return "none"
+		return "none", 0
 	}
-	return resolved
+	return resolved, 0
 }
 
 // piSupportsNativeJSONSchema reports whether runtimeType and model target a

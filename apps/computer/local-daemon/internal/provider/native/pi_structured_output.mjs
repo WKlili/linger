@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 
-const schema = JSON.parse(
-  readFileSync(new URL("./schema.json", import.meta.url), "utf8"),
+const { schema, reasoning_budget_tokens: budget } = JSON.parse(
+  readFileSync(new URL("./structured.json", import.meta.url), "utf8"),
 );
 
 export default function registerStructuredOutputExtension(pi) {
@@ -11,6 +11,7 @@ export default function registerStructuredOutputExtension(pi) {
     }
     return {
       ...event.payload,
+      ...(budget ? { reasoning_budget_tokens: budget } : {}),
       response_format: {
         type: "json_schema",
         json_schema: {

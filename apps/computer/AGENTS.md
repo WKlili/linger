@@ -384,6 +384,8 @@
   promoting `reasoning_effort: "none"` to `"low"` on streaming `stream_deltas: true`
   `openai-chat` BYOK endpoints verified as `reasoning_effort_none` so compact
   reasoning stays out of visible content and preserves silent tool-chaining rules,
+  adding `reasoning_budget_tokens: 16` only for this promotion when a private
+  endpoint accepted that combination with a streaming native schema,
   and disabling thinking (`"none"`) on non-streaming `structured` calls where
   native `json_schema` is active against probed llama.cpp thinking endpoints
   (`reasoning_effort_none` or `qwen_chat_template`, gated on `"off"` being

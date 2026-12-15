@@ -1377,19 +1377,20 @@ func TestModelInvokeDisablesThinkingForNativeJSONSchemaLlamaEndpoints(t *testing
 	close(invoker.release)
 	stream := &fakeStream{}
 	stateDir := t.TempDir()
-	saveState := func(protocol, thinkingControl, nativeSchema string) {
+	saveState := func(protocol, thinkingControl, nativeSchema string, budgetSupported bool) {
 		t.Helper()
 		if err := localmodels.SaveByokCredentials(stateDir, localmodels.ByokCredentials{
-			Protocol:         protocol,
-			BaseURL:          "http://127.0.0.1:18100",
-			Path:             "/v1",
-			Endpoint:         "/chat/completions",
-			APIKey:           "sk-local",
-			ModelID:          "qwen4-35b",
-			ContextWindow:    65536,
-			ThinkingControl:  thinkingControl,
-			NativeJSONSchema: nativeSchema,
-			KeySaved:         true,
+			Protocol:                 protocol,
+			BaseURL:                  "http://127.0.0.1:18100",
+			Path:                     "/v1",
+			Endpoint:                 "/chat/completions",
+			APIKey:                   "sk-local",
+			ModelID:                  "qwen4-35b",
+			ContextWindow:            65536,
+			ThinkingControl:          thinkingControl,
+			NativeJSONSchema:         nativeSchema,
+			ReasoningBudgetSupported: budgetSupported,
+			KeySaved:                 true,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -1420,6 +1421,8 @@ func TestModelInvokeDisablesThinkingForNativeJSONSchemaLlamaEndpoints(t *testing
 		requestedEffort string
 		streamDeltas    bool
 		wantEffort      string
+		budgetSupported bool
+		wantBudget      int
 	}{
 		{
 			id:              "llama-byok-structured-native-schema-disables-low",
@@ -1476,7 +1479,46 @@ func TestModelInvokeDisablesThinkingForNativeJSONSchemaLlamaEndpoints(t *testing
 			wantEffort:      "low",
 		},
 		{
+			id:              "llama-byok-streaming-native-schema-bounds-automatic-low",
+			budgetSupported: true,
+			wantBudget:      16,
+			mode:            "structured",
+			thinkingControl: "reasoning_effort_none",
+			nativeSchema:    "supported_streaming",
+			requestedEffort: "none",
+			streamDeltas:    true,
+			wantEffort:      "low",
+		},
+		{
+			id:              "llama-byok-unverified-budget-stays-absent",
+			mode:            "structured",
+			thinkingControl: "reasoning_effort_none",
+			nativeSchema:    "supported_streaming",
+			requestedEffort: "none",
+			streamDeltas:    true,
+			wantEffort:      "low",
+		},
+		{
+			id:              "llama-byok-streaming-buffered-schema-uses-low",
+			mode:            "structured",
+			thinkingControl: "reasoning_effort_none",
+			nativeSchema:    "supported_buffered",
+			requestedEffort: "none",
+			streamDeltas:    true,
+			wantEffort:      "low",
+		},
+		{
+			id:              "llama-byok-streaming-text-uses-low",
+			mode:            "text",
+			thinkingControl: "reasoning_effort_none",
+			nativeSchema:    "supported_streaming",
+			requestedEffort: "none",
+			streamDeltas:    true,
+			wantEffort:      "low",
+		},
+		{
 			id:              "llama-byok-streaming-structured-keeps-low",
+			budgetSupported: true,
 			mode:            "structured",
 			thinkingControl: "reasoning_effort_none",
 			nativeSchema:    "supported_streaming",
@@ -1485,7 +1527,7 @@ func TestModelInvokeDisablesThinkingForNativeJSONSchemaLlamaEndpoints(t *testing
 			wantEffort:      "low",
 		},
 	} {
-		saveState("openai-chat", tc.thinkingControl, tc.nativeSchema)
+		saveState("openai-chat", tc.thinkingControl, tc.nativeSchema, tc.budgetSupported)
 		payload := map[string]any{
 			"model":            "localmodels-byok/qwen4-35b",
 			"mode":             tc.mode,
@@ -1502,6 +1544,9 @@ func TestModelInvokeDisablesThinkingForNativeJSONSchemaLlamaEndpoints(t *testing
 		}
 		got := <-invoker.started
 		waitForModelInvoked(t, stream, tc.id)
+		if got.PiReasoningBudgetTokens != tc.wantBudget {
+			t.Fatalf("%s: PiReasoningBudgetTokens = %d, want %d", tc.id, got.PiReasoningBudgetTokens, tc.wantBudget)
+		}
 		if got.ReasoningEffort != tc.wantEffort {
 			t.Fatalf("%s: ReasoningEffort = %q, want %q", tc.id, got.ReasoningEffort, tc.wantEffort)
 		}

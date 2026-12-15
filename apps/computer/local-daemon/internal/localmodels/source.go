@@ -1100,53 +1100,40 @@ func (m *ModelSource) ManagedPiDirFor(piModel string) string {
 // under response_format ("supported_streaming") qualify, so buffered servers
 // do not stall streaming voice turns until EOS.
 func (m *ModelSource) SupportsByokNativeJSONSchema(piModel string, streaming bool) bool {
-	if m == nil || m.stateDir == "" {
+	creds := m.byokChatCredentials(piModel)
+	if creds == nil {
 		return false
 	}
-	trimmed := strings.TrimSpace(piModel)
-	if trimmed != "" && !IsByokRuntimeModel(trimmed) {
-		return false
-	}
-	creds, err := LoadByokCredentials(m.stateDir)
-	if err != nil || creds == nil {
-		return false
-	}
-	if creds.Protocol != "openai-chat" {
-		return false
-	}
-	if streaming {
-		if creds.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming {
-			return false
-		}
-	} else {
-		if creds.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming &&
-			creds.NativeJSONSchema != piNativeJSONSchemaSupportedBuffered &&
-			creds.NativeJSONSchema != piNativeJSONSchemaLegacySupported {
-			return false
-		}
-	}
-	if trimmed == "" || trimmed == byokPiProviderID || strings.HasSuffix(trimmed, "/"+byokPiProviderID) {
+	if creds.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming {
 		return true
 	}
-	return trimmed == byokPiProviderID+"/"+creds.ModelID
+	return !streaming && (creds.NativeJSONSchema == piNativeJSONSchemaSupportedBuffered ||
+		creds.NativeJSONSchema == piNativeJSONSchemaLegacySupported)
 }
 
-func (m *ModelSource) byokThinkingControl(piModel string) string {
+// SupportsByokReasoningBudget reports whether the selected private model
+// accepted a bounded reasoning prelude while streaming a structured response.
+func (m *ModelSource) SupportsByokReasoningBudget(piModel string) bool {
+	creds := m.byokChatCredentials(piModel)
+	return creds != nil && creds.ReasoningBudgetSupported
+}
+
+func (m *ModelSource) byokChatCredentials(piModel string) *ByokCredentials {
 	if m == nil || m.stateDir == "" {
-		return ""
+		return nil
 	}
 	trimmed := strings.TrimSpace(piModel)
 	if trimmed != "" && !IsByokRuntimeModel(trimmed) {
-		return ""
+		return nil
 	}
 	creds, err := LoadByokCredentials(m.stateDir)
 	if err != nil || creds == nil || creds.Protocol != "openai-chat" {
-		return ""
+		return nil
 	}
 	if trimmed != "" && trimmed != byokPiProviderID && !strings.HasSuffix(trimmed, "/"+byokPiProviderID) && trimmed != byokPiProviderID+"/"+creds.ModelID {
-		return ""
+		return nil
 	}
-	return normalizePiThinkingControl(creds.ThinkingControl)
+	return creds
 }
 
 // SupportsByokReasoningEffortControl reports whether the saved BYOK credentials
@@ -1155,7 +1142,8 @@ func (m *ModelSource) byokThinkingControl(piModel string) string {
 // levels ("none", "low", "medium", "high") rather than binary chat-template
 // toggles or untyped endpoints.
 func (m *ModelSource) SupportsByokReasoningEffortControl(piModel string) bool {
-	return m.byokThinkingControl(piModel) == piThinkingControlReasoningEffortNone
+	creds := m.byokChatCredentials(piModel)
+	return creds != nil && creds.ThinkingControl == piThinkingControlReasoningEffortNone
 }
 
 // SupportsByokThinkingDisable reports whether the saved BYOK credentials for
@@ -1163,7 +1151,11 @@ func (m *ModelSource) SupportsByokReasoningEffortControl(piModel string) bool {
 // llama.cpp-compatible openai-chat endpoint whose thinking mode can be disabled
 // explicitly via reasoning_effort="none" or Qwen chat-template kwargs.
 func (m *ModelSource) SupportsByokThinkingDisable(piModel string) bool {
-	switch m.byokThinkingControl(piModel) {
+	creds := m.byokChatCredentials(piModel)
+	if creds == nil {
+		return false
+	}
+	switch creds.ThinkingControl {
 	case piThinkingControlReasoningEffortNone, piThinkingControlQwenChatTemplate:
 		return true
 	default:
@@ -1410,6 +1402,16 @@ func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfi
 	creds, err := ProbeByokUpstream(ctx, m.httpClient, endpoint)
 	if err != nil {
 		return wire.ModelSourceStatus{}, err
+	}
+	// A timeout during the optional budget check should not erase a working
+	// stream when saving the same endpoint. Leave the probe pending.
+	if endpoint.Private && creds.Protocol == "openai-chat" && creds.NativeJSONSchema == "" {
+		previous, _ := LoadByokCredentials(m.stateDir)
+		if previous != nil && previous.Protocol == creds.Protocol && previous.APIKey == creds.APIKey &&
+			byokNativeSchemaProbeKey(*previous) == byokNativeSchemaProbeKey(creds) &&
+			previous.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming {
+			creds.NativeJSONSchema = previous.NativeJSONSchema
+		}
 	}
 	return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
 		m.resetByokProbeStateLocked()

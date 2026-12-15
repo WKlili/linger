@@ -16,15 +16,21 @@ import (
 //go:embed pi_structured_output.mjs
 var piStructuredOutputExtensionSource []byte
 
-// WritePiStructuredOutputExtension writes schema.json and the embedded minimal
+// WritePiStructuredOutputExtension writes the request options and the embedded minimal
 // before_provider_request extension into scratchDir and returns the extension
 // path to pass to `pi --extension`.
-func WritePiStructuredOutputExtension(scratchDir string, schema json.RawMessage) (string, error) {
+func WritePiStructuredOutputExtension(scratchDir string, schema json.RawMessage, reasoningBudget int) (string, error) {
 	if err := privatefs.EnsureDir(scratchDir); err != nil {
 		return "", err
 	}
-	schemaPath := filepath.Join(scratchDir, "schema.json")
-	if err := privatefs.WriteFile(schemaPath, schema, true); err != nil {
+	options, err := json.Marshal(struct {
+		Schema                json.RawMessage `json:"schema"`
+		ReasoningBudgetTokens int             `json:"reasoning_budget_tokens,omitempty"`
+	}{schema, reasoningBudget})
+	if err != nil {
+		return "", err
+	}
+	if err := privatefs.WriteFile(filepath.Join(scratchDir, "structured.json"), options, true); err != nil {
 		return "", err
 	}
 	extPath := filepath.Join(scratchDir, "pi_structured_output.mjs")

@@ -1,5 +1,9 @@
 import type { SpeechActivity } from "./voice-activity.js";
 
+/** Shared start thresholds for the live track and streaming local speech. */
+export const livePlaybackPrebufferMs = 200;
+export const livePlaybackMaxWaitMs = 180;
+
 /** Provider-independent events. Audio/turn boundaries may be locally observed. */
 export interface LiveAudioFrameMeta {
   /** Downsampled 16 kHz mono PCM already produced by the worker's resampler. */
@@ -42,7 +46,11 @@ export type LiveEvent =
   | { type: "transcript_completed"; itemId: string; text: string }
   | { type: "audio_started"; update: boolean }
   | { type: "audio_delta"; pcm: Int16Array }
-  | { type: "audio_done" }
+  | {
+      type: "audio_done";
+      /** Present on a synthesis cutoff. Only completed clauses of this audio round are safe to persist. */
+      completedText?: string;
+    }
   | {
       type: "text_delta";
       text: string;

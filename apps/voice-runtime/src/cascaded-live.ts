@@ -62,6 +62,7 @@ export interface CascadedLiveTurnMetrics {
   readonly v2vLatencyMs: number;
   readonly canceled: boolean;
   readonly bargeInStopMs?: number;
+  readonly incompleteAudio?: boolean;
 }
 
 export interface CascadedLiveSessionOptions {
@@ -712,6 +713,7 @@ export class CascadedLiveSession implements LiveSession {
         basePlaybackOffsetMs,
         update: params.update,
         previousSpokenTail: params.previousSpokenTail,
+        afterTool: params.afterTool,
         spokenLedger: active.spokenLedger,
       }),
       pendingClauses: [],
@@ -866,14 +868,18 @@ export class CascadedLiveSession implements LiveSession {
     state: ReplyTurnRunState,
     llmResult: ConsumeTurnLlmResult,
   ): void {
-    if (state.tts.audioStarted) {
-      state.active.audioStarted = false;
-      this.#events.push({ type: "audio_done" });
-    }
-
-    const fullSpoken = state.tts.spokenTexts
+    const fullSpoken = state.tts.spokenLedger
+      .map((entry) => entry.text)
       .reduce((acc, part) => joinSpeechSegments(acc, part), "")
       .trim();
+    if (state.tts.audioStarted || state.tts.incomplete) {
+      state.active.audioStarted = false;
+      this.#events.push({
+        type: "audio_done",
+        ...(state.tts.incomplete ? { completedText: fullSpoken } : {}),
+      });
+    }
+
     let assistantHistoryEntry: ConversationMessage | undefined;
     if (fullSpoken) {
       assistantHistoryEntry = { role: "assistant", text: fullSpoken };
@@ -888,7 +894,12 @@ export class CascadedLiveSession implements LiveSession {
         startMs: state.basePlaybackOffsetMs,
         endMs: state.tts.playedCursorMs,
       });
-      this.#lastReplyPlayedCursorMs = state.tts.playedCursorMs;
+    }
+    this.#lastReplyPlayedCursorMs = state.tts.playedCursorMs;
+    if (state.tts.incomplete && llmResult.statefulSession) {
+      this.#llm.queueSeededDeltaLine(
+        "SYSTEM: Some of your previous speech was not delivered. Do not assume the user heard the complete reply.",
+      );
     }
     if (!llmResult.llmErrored && llmResult.suppressedAfterToolChars > 0) {
       safeLogInfo(
@@ -998,6 +1009,7 @@ export class CascadedLiveSession implements LiveSession {
       firstClauseMs,
       ttsTtfaMs,
       v2vLatencyMs,
+      ...(state.tts.incomplete ? { incompleteAudio: true } : {}),
       canceled: false,
     };
     this.#onTurnMetrics?.(metrics);

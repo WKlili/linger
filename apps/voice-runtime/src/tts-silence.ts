@@ -10,7 +10,7 @@ const QUIET_PEAK = 600;
 // silence so a spliced voice onset never clicks.
 const VOICED_RECOVERY_FADE_MS = 5;
 const SILENT_PREVOICE_PEAK = 60;
-const MIN_LEADING_REPLY_SILENCE_MS = 100;
+export const MIN_LEADING_REPLY_SILENCE_MS = 100;
 
 function writeFadeOut(
   out: Int16Array,
