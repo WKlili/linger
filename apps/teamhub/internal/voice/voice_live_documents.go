@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentconnectedapps"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentcredential"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/document"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -168,6 +170,16 @@ func (s *Service) editVoiceLiveDocument(ctx context.Context, session voicelive.S
 			"next": "Redo the change on this text and call again with this revision_id."}), nil
 	case strings.TrimSpace(args.Content) == "" || len([]rune(args.Content)) > voicelive.MaxRewriteRunes*2:
 		return voicelive.ErrorOutput("content_required"), nil
+	}
+	// A whole-document rewrite must keep the email header intact.
+	if header, ok := agentconnectedapps.CanvasHeaderFromMarkdown(text); ok && agentconnectedapps.IsMailCanvasTarget(header.Target) {
+		next, ok := agentconnectedapps.CanvasHeaderFromMarkdown(args.Content)
+		if !ok || next.Target != header.Target || !maps.Equal(next.Fields, header.Fields) {
+			return voicelive.Output(map[string]string{
+				"error": "use_edit_email_canvas", "revision_id": current.revisionID,
+				"next": "Use edit_email_canvas with this revision_id and only the requested changes. Leave the header out of the body.",
+			}), nil
+		}
 	}
 	if current.hasMedia {
 		return s.rewriteVoiceLiveDocumentAroundMedia(ctx, session, request, principal, args, current, text)

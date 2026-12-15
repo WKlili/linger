@@ -59,7 +59,7 @@ var DocumentTools = []Tool{
 		Description: "Replace one line of text in a document or canvas in this app, such as a date, a name or a sentence; it changes in the side panel at once. " + documentTarget +
 			"find is that text copied exactly from the document (read it first with read_document), long enough to occur once; replace_with is the new text. " +
 			"text_not_found or ambiguous_text: read the document and use longer exact text. Changes over several lines, or removing text, are edit_document with rewrite. " +
-			"For a Gmail canvas use edit_email_canvas instead. When it is changed, say in one short sentence what you changed. document_not_editable means the Agent may not edit it.",
+			"For an email canvas use edit_email_canvas instead. When it is changed, say in one short sentence what you changed. document_not_editable means the Agent may not edit it.",
 		Parameters: objectSchema([]string{"document_id", "find", "replace_with"}, map[string]any{
 			"document_id":  stringProperty("The document to change"),
 			"find":         stringProperty("The exact one line of text to replace"),
@@ -85,7 +85,7 @@ var DocumentTools = []Tool{
 			"command append adds content (Markdown) at the end. command rewrite replaces the whole document with content: all of it in Markdown, keeping what the user did not ask to change. " +
 			"A rewrite needs the revision_id of the text you rewrote: call it without revision_id first, or after document_changed, to get the latest text and revision_id, redo the change on that text and call again. " +
 			"To change one line, use replace_document_text instead; to add an image, insert_document_image. Images and files stay where they are: keep each of their lines (document-asset:) as you read it and in order, and rewrite only the text around them; media_moved means one was left out or moved. document_has_media (media inside other blocks) or document_locked: use replace_document_text, or start_task naming the document_id. " +
-			"For a Gmail canvas use edit_email_canvas instead. When it is changed, say in one short sentence what you changed. document_not_editable means the Agent may not edit it.",
+			"For an email canvas use edit_email_canvas instead. When it is changed, say in one short sentence what you changed. document_not_editable means the Agent may not edit it.",
 		Parameters: objectSchema([]string{"document_id", "command", "content"}, map[string]any{
 			"document_id": stringProperty("The document to change"),
 			"command":     map[string]any{"type": "string", "enum": []string{"append", "rewrite"}, "description": "append or rewrite"},

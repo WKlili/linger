@@ -187,7 +187,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   goes ahead when the model writes the suggestion, or keeps its own with
   `confirmed` once the user stood by it (no recorded question is needed: the
   model may have suggested the known address itself, and sending asks again).
-  It never replaces an address itself.
+  It never replaces an address itself. On `edit_email_canvas`, omitted or
+  empty address lists keep the latest recipients. Clearing a whole line
+  requires `clear_to` or `clear_cc` and cannot also set that line. A generic
+  document rewrite that changes or omits the mail header is refused and
+  directs the model to `edit_email_canvas`.
 - Live whole-document rewrites preserve top-level image, file, audio and video
   blocks. The model keeps their exported `document-asset:` lines in order;
   missing, repeated or reordered markers are rejected before any write.

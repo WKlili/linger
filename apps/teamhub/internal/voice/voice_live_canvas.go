@@ -231,14 +231,7 @@ func (s *Service) editVoiceLiveEmailCanvas(ctx context.Context, session voiceliv
 	if voicelive.DecodeArguments(request.Arguments, &args) != nil || args.DocumentID == "" {
 		return "", voicelive.ErrInvalid
 	}
-	var to, cc string
-	if args.To != nil {
-		to = *args.To
-	}
-	if args.Cc != nil {
-		cc = *args.Cc
-	}
-	if output, err := s.checkVoiceLiveRecipients(ctx, session, to, cc, bool(args.Confirmed)); output != "" || err != nil {
+	if output, err := s.checkVoiceLiveRecipients(ctx, session, args.To, args.Cc, bool(args.Confirmed)); output != "" || err != nil {
 		return output, err
 	}
 	principal, err := s.voiceLiveAgentPrincipal(ctx, session)
@@ -339,7 +332,7 @@ func (s *Service) applyVoiceLiveEmailEdit(ctx context.Context, session voicelive
 		// subject changed has already renamed it.
 		edits = append(edits, map[string]string{"command": "set_title", "title": voicelive.EmailCanvasTitle(*args.Subject)})
 	}
-	if args.To != nil || args.Cc != nil || args.Subject != nil {
+	if header != voicelive.EmailCanvasHeader(canvas.target, canvas.fields) {
 		edits = append(edits, map[string]string{"command": "block_replace", "block_id": canvas.firstBlockID, "content": header})
 	}
 	if args.Body != nil {

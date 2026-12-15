@@ -52,7 +52,7 @@ func TestEditedEmailCanvasKeepsWhatTheChangeLeavesOut(t *testing.T) {
 	}
 	body := "Hi Amy,\n\nCan you pick me up?\n"
 	subject, cc := "Next Wed LA airport pickup", "bob@example.org"
-	markdown, header, problem := EditedEmailCanvas("", fields, body, EditEmailCanvasArguments{Subject: &subject, Cc: &cc})
+	markdown, header, problem := EditedEmailCanvas("", fields, body, EditEmailCanvasArguments{Subject: &subject, Cc: cc})
 	wantHeader := "```\ncanvas: gmail\nto: amy@example.com\ncc: bob@example.org\nsubject: Next Wed LA airport pickup\nstatus: draft\nlink: https://mail.google.com/mail/#drafts\nexternal_id: r-1\nowner: me\n```\n"
 	if problem != "" || markdown != wantHeader+"\nHi Amy,\n\nCan you pick me up?\n" || header != wantHeader {
 		t.Fatalf("problem=%q markdown=%q header=%q", problem, markdown, header)
@@ -65,7 +65,7 @@ func TestEditedEmailCanvasKeepsWhatTheChangeLeavesOut(t *testing.T) {
 	}
 	// A spoken name is not an address, and an empty body is no email.
 	name, empty := "Bob", " "
-	if _, _, problem := EditedEmailCanvas("", fields, body, EditEmailCanvasArguments{To: &name}); problem != "invalid_recipients" {
+	if _, _, problem := EditedEmailCanvas("", fields, body, EditEmailCanvasArguments{To: name}); problem != "invalid_recipients" {
 		t.Fatalf("name as recipient: %q", problem)
 	}
 	if _, _, problem := EditedEmailCanvas("", fields, body, EditEmailCanvasArguments{Body: &empty}); problem != "missing_content" {
@@ -75,8 +75,35 @@ func TestEditedEmailCanvasKeepsWhatTheChangeLeavesOut(t *testing.T) {
 	// no subject is still missing content when only a recipient changes.
 	untitled := map[string]string{"to": "amy@example.com", "subject": ""}
 	to := "carol@example.com"
-	if _, _, problem := EditedEmailCanvas("", untitled, body, EditEmailCanvasArguments{To: &to}); problem != "missing_content" {
+	if _, _, problem := EditedEmailCanvas("", untitled, body, EditEmailCanvasArguments{To: to}); problem != "missing_content" {
 		t.Fatalf("recipient change on an untitled canvas: %q", problem)
+	}
+}
+
+func TestEditedEmailCanvasRecipientChanges(t *testing.T) {
+	fields := map[string]string{"to": "amy@example.com", "cc": "bob@example.org", "subject": "Pickup"}
+	for _, tc := range []struct {
+		name, args, to, cc, problem string
+	}{
+		{"body with blank addresses", `{"body":"Updated","to":"","cc":" "}`, fields["to"], fields["cc"], ""},
+		{"subject with separators", `{"subject":"New","to":", ;","cc":","}`, fields["to"], fields["cc"], ""},
+		{"replace only to", `{"to":"dan@example.net","cc":""}`, "dan@example.net", fields["cc"], ""},
+		{"clear only to", `{"clear_to":true,"body":"Updated"}`, "", fields["cc"], ""},
+		{"clear only cc", `{"clear_cc":"true","cc":""}`, fields["to"], "", ""},
+		{"clear both", `{"clear_to":true,"clear_cc":true}`, "", "", ""},
+		{"conflicting change", `{"clear_to":true,"to":"dan@example.net"}`, "", "", "conflicting_recipients"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var args EditEmailCanvasArguments
+			if err := DecodeArguments(tc.args, &args); err != nil {
+				t.Fatal(err)
+			}
+			_, header, problem := EditedEmailCanvas("", fields, "Original", args)
+			want := "\n" + strings.TrimSpace("to: "+tc.to) + "\n" + strings.TrimSpace("cc: "+tc.cc) + "\n"
+			if problem != tc.problem || problem == "" && !strings.Contains(header, want) {
+				t.Fatalf("header=%q problem=%q", header, problem)
+			}
+		})
 	}
 }
 

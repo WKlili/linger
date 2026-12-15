@@ -60,19 +60,20 @@ var EmailCanvasTool = Tool{
 // EditEmailCanvasTool describes the tool that changes a canvas.
 var EditEmailCanvasTool = Tool{
 	Name: ToolEditEmailCanvas,
-	Description: "Change an email canvas in this room as the user asks: its recipients, subject or body. It changes in the side panel at once. " +
-		"Put everything one request changes in one call, to, cc, subject and body together; never split it into several calls. " +
-		"Give only what changes: to, cc or subject replace that line, and the canvas title follows the subject, so never rename an email canvas yourself; body replaces the whole body text, so write all of it, keeping what the user did not ask to change. Attached files are not part of the body: they stay attached, listed as attachments, wherever they sat. " +
-		"revision_id is the one the last open_email_canvas or edit_email_canvas result gave for this document_id. " +
-		"canvas_changed means the body is not as you last saw it (the user may have edited it): its result has the latest text and revision_id; redo the body on that text, keeping the user's own edits, and call again with that revision_id. " +
-		"When it is changed, tell the user in one short sentence what you changed. " + emailCanvasDelivery +
-		"canvas_has_media means images sit among the text, which a body rewrite would lose: recipients and subject still change here; change the body with start_task instead, naming the document_id. canvas_locked: change it with start_task instead, naming the document_id. invalid_recipients means an address is not an email address: ask the user for it. " +
-		"missing_content means the email's subject or body is empty, also when the canvas already had it empty and this call left it out: ask the user what it should say. body_too_long means the body is too long: shorten it. nothing_to_change means you gave none of to, cc, subject or body.",
+	Description: "Edit the email canvas in the side panel. Make all requested changes in one call. Omit unchanged fields. " +
+		"For a body or subject edit, omit to and cc unless the user asks to change them. Each address list replaces its whole line. Empty lists keep existing addresses. Use clear_to or clear_cc only to explicitly remove everyone from that line. " +
+		"The title follows the subject automatically. Never rename the canvas yourself. Supply the entire revised body, keeping everything else the user wrote. Omit attachments from the body. They stay attached. " +
+		"Use the latest revision_id for this document_id. On canvas_changed, redo the edit on the returned text, preserving the user's edits, and retry with the returned revision_id. " +
+		"After success, say what you changed in one short sentence. " + emailCanvasDelivery +
+		"On canvas_has_media, edit recipients and subject here but use start_task for body edits to preserve inline images. On canvas_locked, use start_task for all edits. Give start_task the document_id. " +
+		"On conflicting_recipients, either set or clear each line. On invalid_recipients, ask for the correct address. On missing_content, ask for the missing subject or body, even if it was already empty. On body_too_long, shorten it. nothing_to_change means no changes were requested or the fields already match.",
 	Parameters: objectSchema([]string{"document_id", "revision_id"}, map[string]any{
 		"document_id": stringProperty("The canvas, from open_email_canvas"),
 		"revision_id": stringProperty("The revision_id the last result gave for this canvas"),
 		"to":          stringProperty("Optional new recipient email addresses, separated by commas. " + misheardRecipient),
 		"cc":          stringProperty("Optional new carbon-copy email addresses, separated by commas. " + misheardRecipient),
+		"clear_to":    map[string]any{"type": "boolean", "description": "True only when the user explicitly asks to clear all To recipients"},
+		"clear_cc":    map[string]any{"type": "boolean", "description": "True only when the user explicitly asks to clear all Cc recipients"},
 		"subject":     stringProperty("Optional new subject, one line"),
 		"body":        stringProperty("Optional new whole email body"),
 		"confirmed":   recipientConfirmed,
@@ -119,13 +120,16 @@ type EmailCanvasArguments struct {
 	App string `json:"app"`
 }
 
-// EditEmailCanvasArguments holds a change to a canvas: nil keeps a value.
+// EditEmailCanvasArguments holds a change to a canvas. Empty address lists
+// keep the current recipients unless the corresponding clear flag is set.
 type EditEmailCanvasArguments struct {
 	Confirmed  LooseBool `json:"confirmed"`
 	DocumentID string    `json:"document_id"`
 	RevisionID string    `json:"revision_id"`
-	To         *string   `json:"to"`
-	Cc         *string   `json:"cc"`
+	To         string    `json:"to"`
+	Cc         string    `json:"cc"`
+	ClearTo    LooseBool `json:"clear_to"`
+	ClearCc    LooseBool `json:"clear_cc"`
 	Subject    *string   `json:"subject"`
 	Body       *string   `json:"body"`
 }
@@ -169,14 +173,16 @@ func EditedEmailCanvas(target string, fields map[string]string, body string, arg
 	for name, value := range fields {
 		next[name] = value
 	}
-	recipientsOK := true
-	for name, value := range map[string]*string{"to": args.To, "cc": args.Cc} {
-		if value == nil {
-			continue
-		}
-		joined, ok := recipients(*value)
-		recipientsOK = recipientsOK && ok
-		next[name] = joined
+	to, toOK := recipients(args.To)
+	cc, ccOK := recipients(args.Cc)
+	if args.ClearTo && to != "" || args.ClearCc && cc != "" {
+		return "", "", "conflicting_recipients"
+	}
+	if to != "" || args.ClearTo {
+		next["to"] = to
+	}
+	if cc != "" || args.ClearCc {
+		next["cc"] = cc
 	}
 	if args.Subject != nil {
 		next["subject"] = strings.Join(strings.Fields(*args.Subject), " ")
@@ -184,7 +190,7 @@ func EditedEmailCanvas(target string, fields map[string]string, body string, arg
 	if args.Body != nil {
 		body = *args.Body
 	}
-	if problem := emailProblem(next["subject"], body, recipientsOK); problem != "" {
+	if problem := emailProblem(next["subject"], body, toOK && ccOK); problem != "" {
 		return "", "", problem
 	}
 	return emailCanvasMarkdown(target, next, body), EmailCanvasHeader(target, next), ""

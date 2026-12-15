@@ -69,6 +69,17 @@ func TestVoiceLiveRenamesEditsAndCommentsOnADocument(t *testing.T) {
 	if seen["error"] != "document_changed" || !strings.Contains(text, "3 pm") || seen["revision_id"] == "" {
 		t.Fatalf("rewrite without revision=%v", seen)
 	}
+	// A whole-document rewrite must not drop the mail header or its recipients.
+	for id, content := range map[string]string{
+		"missing-header":  "Updated body only",
+		"blank-recipient": strings.Replace(text, "amy@example.com", "", 1),
+	} {
+		before := computes.Load()
+		blocked := call("lt_edit", id, "edit_document", map[string]any{"document_id": documentID, "command": "rewrite", "content": content, "revision_id": seen["revision_id"]})
+		if blocked["error"] != "use_edit_email_canvas" || blocked["revision_id"] != seen["revision_id"] || computes.Load() != before {
+			t.Fatalf("rewrite %s=%v", id, blocked)
+		}
+	}
 	rewritten := strings.Replace(text, "can you pick me up at the airport?", "can you pick me up at the airport?Thanks!", 1)
 	if changed := call("lt_edit", "edit-4", "edit_document", map[string]any{"document_id": documentID, "command": "rewrite", "content": rewritten, "revision_id": seen["revision_id"]}); changed["status"] != "changed" {
 		t.Fatalf("rewrite=%v", changed)

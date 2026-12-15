@@ -323,16 +323,17 @@ func TestVoiceLiveWritesAndChangesAnEmailCanvasAsTheAgent(t *testing.T) {
 		content != "```\ncanvas: gmail\nto: amy@example.com, dan@example.com\ncc: bob@example.org\nsubject: Next Wed barbecue pickup\nstatus: editing\nlink:\nexternal_id:\n```\n" {
 		t.Fatalf("header edit from an older revision=%v replacement=%q", older, content)
 	}
-	// A body change replaces the body's text and leaves the header. It is
-	// read at an older revision, but only the header changed since.
-	body := map[string]string{"document_id": documentID, "revision_id": next, "body": "Hi Amy,\n\nBarbecue is on me!"}
+	// A body edit from an older revision keeps recipients added since, even
+	// when the model supplies empty placeholders for both address lines.
+	body := map[string]string{"document_id": documentID, "revision_id": next, "body": "Hi Amy,\n\nBarbecue is on me!", "to": "", "cc": " "}
 	rewritten := call("edit-3", "edit_email_canvas", body)
 	if content := <-replaced; rewritten["status"] != "changed" || content != "Hi Amy,\n\nBarbecue is on me!\n" {
 		t.Fatalf("body edit=%v replacement=%q", rewritten, content)
 	}
 	// A body read before it was rewritten is redone on the latest text.
 	if outdated := call("edit-3b", "edit_email_canvas", map[string]string{"document_id": documentID, "revision_id": next, "body": "Hi Amy,\n\nSee you."}); outdated["error"] != "canvas_changed" ||
-		outdated["revision_id"] != rewritten["revision_id"] || !strings.Contains(outdated["body"].(string), "Barbecue is on me!") {
+		outdated["revision_id"] != rewritten["revision_id"] || outdated["to"] != "amy@example.com, dan@example.com" ||
+		outdated["cc"] != "bob@example.org" || !strings.Contains(outdated["body"].(string), "Barbecue is on me!") {
 		t.Fatalf("body edit over a newer body=%v", outdated)
 	}
 	drain := func() {
@@ -358,9 +359,9 @@ func TestVoiceLiveWritesAndChangesAnEmailCanvasAsTheAgent(t *testing.T) {
 	canvasConflicts.Store(documentID, &canvasConflictPlan{skip: 1, conflicts: 1})
 	before := computes.Load()
 	redone := call("edit-3c", "edit_email_canvas", map[string]string{"document_id": documentID, "revision_id": rewritten["revision_id"].(string),
-		"subject": "Saturday barbecue pickup", "body": "Hi Amy,\n\nBarbecue on Saturday!"})
+		"subject": "Saturday barbecue pickup", "body": "Hi Amy,\n\nBarbecue on Saturday!", "to": "", "cc": ""})
 	drain()
-	if state := stateOf(); redone["status"] != "changed" || !strings.Contains(state, "subject: Saturday barbecue pickup\n") ||
+	if state := stateOf(); redone["status"] != "changed" || !strings.Contains(state, "to: amy@example.com, dan@example.com\ncc: bob@example.org\nsubject: Saturday barbecue pickup\n") ||
 		!strings.HasSuffix(state, "```\n\nHi Amy,\n\nBarbecue on Saturday!\n") || computes.Load()-before < 3 ||
 		countRows(t, env, `SELECT count(*) FROM documents WHERE id=$1 AND title='Saturday barbecue pickup'`, documentID) != 1 {
 		t.Fatalf("edit redone after a conflict=%v state=%q", redone, state)
@@ -513,6 +514,12 @@ func TestVoiceLiveChecksEmailRecipientsBeforeWriting(t *testing.T) {
 	}
 	if header := <-replaced; !strings.Contains(header, "to: lee@wark.example") {
 		t.Fatalf("kept recipient changed: %s", header)
+	}
+	cleared := call("lt_clear", "recipient-clear", "edit_email_canvas", map[string]any{
+		"document_id": result["document_id"], "revision_id": result["revision_id"], "clear_to": true,
+	})
+	if cleared["status"] != "changed" || !strings.Contains(<-replaced, "\nto:\n") {
+		t.Fatalf("explicit clear=%v", cleared)
 	}
 	fresh := map[string]any{"subject": "Hello", "body": "Hi Kevin.", "to": "kevin@acme.example"}
 	if opened := call("lt_new", "recipient-new", "open_email_canvas", fresh); opened["status"] != "opened" {
