@@ -191,6 +191,46 @@ describe("teamhub web search", () => {
     expect(failure.message).toContain("teamhub web open");
     expect(failure.message).not.toContain("Provider prose");
   });
+  it.each([
+    { ready: [], delay: 7, hint: "Wait 7 seconds and retry." },
+    { ready: undefined, delay: 7, hint: "Wait 7 seconds and retry." },
+    {
+      ready: ["brave"],
+      delay: 7,
+      hint: "Wait 7 seconds and retry, or choose an untried backend (brave) with --backend.",
+    },
+    {
+      ready: [],
+      delay: undefined,
+      hint: "No other ready backend supports this request. Tell the user.",
+    },
+    { ready: undefined, delay: undefined, hint: "Tell the user." },
+  ])(
+    "guides a rate-limited search with delay $delay and ready backends $ready",
+    async ({ ready, delay, hint }) => {
+      const f = await fixture(() =>
+        teamHubError(429, "provider_rate_limited", {
+          backend: "duckduckgo",
+          retry_after_seconds: delay,
+          ready_backends: ready,
+        }),
+      );
+      const args = ["web", "search", "pg", "--site", "postgresql.org"];
+      const message = `DuckDuckGo is rate limiting web search. ${hint}`;
+      expect(await f.run(args)).toBe(1);
+      expect(f.calls).toHaveLength(1);
+      expect(f.errors.join("").split("\n")[0]).toBe(
+        `teamhub: provider_rate_limited: ${message}`,
+      );
+      f.errors.length = 0;
+      expect(await f.run([...args, "--json"])).toBe(1);
+      expect(f.calls).toHaveLength(2);
+      const error = JSON.parse(f.errors.join("")).error;
+      expect(error.message).toBe(message);
+      expect(error.details.retry_after_seconds).toBe(delay);
+      expect(error.details.ready_backends).toEqual(ready);
+    },
+  );
   it("lists the ready backends when the quota is used up", async () => {
     const f = await fixture(() =>
       teamHubError(402, "SEARCH_QUOTA_EXHAUSTED", {

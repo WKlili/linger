@@ -135,8 +135,14 @@ func webSearchFailureMessage(failure *websearch.Failure) string {
 	name := websearch.DisplayName(failure.Backend)
 	switch failure.Code {
 	case websearch.CodeQuotaExhausted:
+		if len(failure.Ready) == 0 {
+			return fmt.Sprintf("The %s account has no credit or quota left. Tell the user.", name)
+		}
 		return fmt.Sprintf("The %s account has no credit or quota left. Try another ready backend, or tell the user.", name)
 	case websearch.CodeRateLimited:
+		if len(failure.Ready) == 0 {
+			return fmt.Sprintf("%s is rate limiting web search. Wait and retry.", name)
+		}
 		return fmt.Sprintf("%s is rate limiting web search. Wait and retry, or use another ready backend.", name)
 	case websearch.CodeUnsupported:
 		return fmt.Sprintf("%s cannot run this command with these filters; run teamhub web list to see what each backend supports.", name)

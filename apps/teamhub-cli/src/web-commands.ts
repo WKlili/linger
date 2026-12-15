@@ -47,12 +47,20 @@ function choice<T extends string>(
 }
 const wait =
   "a card asking for it is in the chat. End your turn: the card's result wakes you with the results or what to run next. If the user declines, don't retry.";
-const readyHint = (details: Json) => {
-  const ready = Array.isArray(details.ready_backends)
-    ? details.ready_backends.filter((item) => typeof item === "string")
-    : [];
-  return ready.length
-    ? `Choose an untried backend (${ready.join(", ")}) with --backend. If none remain, tell the user.`
+const readyHint = (backends: unknown, retryAfter?: unknown) => {
+  const ready = Array.isArray(backends)
+    ? backends.filter((item) => typeof item === "string" && item.length > 0)
+    : undefined;
+  const choice = ready?.length
+    ? `an untried backend (${ready.join(", ")}) with --backend`
+    : undefined;
+  if (typeof retryAfter === "number") {
+    const retry = `Wait ${retryAfter} seconds and retry`;
+    return choice ? `${retry}, or choose ${choice}.` : `${retry}.`;
+  }
+  if (!ready) return "Tell the user.";
+  return choice
+    ? `Choose ${choice}. If none remain, tell the user.`
     : "No other ready backend supports this request. Tell the user.";
 };
 
@@ -77,15 +85,11 @@ function webFailure(error: unknown): never {
       );
     case "search_quota_exhausted":
       throw authored(
-        `The ${name} account has no credit or quota left. ${readyHint(details)}`,
+        `The ${name} account has no credit or quota left. ${readyHint(details.ready_backends)}`,
       );
     case "provider_rate_limited":
       throw authored(
-        `${name} is rate limiting web search. ${
-          typeof details.retry_after_seconds === "number"
-            ? `Wait ${details.retry_after_seconds} seconds and retry, or use another backend.`
-            : readyHint(details)
-        }`,
+        `${name} is rate limiting web search. ${readyHint(details.ready_backends, details.retry_after_seconds)}`,
       );
     case "tool_execution_failed":
       throw authored(

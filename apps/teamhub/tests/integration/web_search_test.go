@@ -24,6 +24,7 @@ func fakeSearchProviders(t *testing.T, youCall func(http.ResponseWriter)) *httpt
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/ddg/html/":
+			w.Header().Set("Retry-After", "7")
 			w.WriteHeader(http.StatusAccepted)
 		case "/mcp/free":
 			var message struct {
@@ -48,6 +49,8 @@ func fakeSearchProviders(t *testing.T, youCall func(http.ResponseWriter)) *httpt
 			}
 			w.Header().Set("X-RateLimit-Remaining", "0, 1999")
 			_, _ = w.Write([]byte(`{"web":{"results":[{"title":"Rust","url":"https://rust.example/news","description":"release notes"}]}}`))
+		case "/tavily/search":
+			w.WriteHeader(http.StatusPaymentRequired)
 		case "/tavily/usage":
 			if r.Header.Get("Authorization") != "Bearer tvly-good" {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -66,13 +69,15 @@ func fakeSearchProviders(t *testing.T, youCall func(http.ResponseWriter)) *httpt
 type agentSearchFailure struct {
 	Error struct {
 		Code    string `json:"code"`
+		Message string `json:"message"`
 		Details struct {
-			Backend       string   `json:"backend"`
-			ReadyBackends []string `json:"ready_backends"`
-			Origin        string   `json:"origin"`
-			Reason        string   `json:"reason"`
-			MessageID     string   `json:"message_id"`
-			InteractionID string   `json:"interaction_id"`
+			Backend           string   `json:"backend"`
+			ReadyBackends     []string `json:"ready_backends"`
+			RetryAfterSeconds int      `json:"retry_after_seconds"`
+			Origin            string   `json:"origin"`
+			Reason            string   `json:"reason"`
+			MessageID         string   `json:"message_id"`
+			InteractionID     string   `json:"interaction_id"`
 		} `json:"details"`
 	} `json:"error"`
 }
@@ -89,12 +94,24 @@ func TestWebSearchDistinguishesAChallengeFromAKeylessToolFailure(t *testing.T) {
 		}
 	}))
 	const endpoint = "/api/agent/v1/web/search"
-	status, body := postAgentInRoom(t, env, issued.AccessToken, roomID, endpoint, map[string]any{"query": "rust news"})
+	status, body := postAgentInRoom(t, env, issued.AccessToken, roomID, endpoint, map[string]any{
+		"query": "rust news", "sites": []string{"rust-lang.org"},
+	})
+	var filtered agentSearchFailure
+	decode(t, body, &filtered)
+	details := filtered.Error.Details
+	if status != http.StatusTooManyRequests || details.RetryAfterSeconds != 7 ||
+		details.ReadyBackends == nil || len(details.ReadyBackends) != 0 ||
+		filtered.Error.Message != "DuckDuckGo is rate limiting web search. Wait and retry." {
+		t.Fatalf("filtered search = %d %s", status, body)
+	}
+	status, body = postAgentInRoom(t, env, issued.AccessToken, roomID, endpoint, map[string]any{"query": "rust news"})
 	var challenge agentSearchFailure
 	decode(t, body, &challenge)
 	ready := challenge.Error.Details.ReadyBackends
 	if status != http.StatusTooManyRequests || challenge.Error.Code != "provider_rate_limited" ||
-		challenge.Error.Details.Backend != "duckduckgo" || len(ready) != 1 || ready[0] != "you" {
+		challenge.Error.Details.Backend != "duckduckgo" || len(ready) != 1 || ready[0] != "you" ||
+		challenge.Error.Details.RetryAfterSeconds != 7 || !strings.Contains(challenge.Error.Message, "another ready backend") {
 		t.Fatalf("default search = %d %s", status, body)
 	}
 	status, body = postAgentInRoom(t, env, issued.AccessToken, roomID, endpoint, map[string]any{"query": "rust news", "backend": ready[0]})
@@ -206,6 +223,13 @@ func TestWebSearchAsksForAKeyAndReplaysTheSearchWithIt(t *testing.T) {
 	}
 	if status, body = search(map[string]any{"query": "rust", "backend": "brave", "sites": []string{"a.example", "b.example"}}); status != http.StatusBadRequest {
 		t.Fatalf("two sites on Brave: %d %s", status, body)
+	}
+	status, body = search(map[string]any{"query": "rust", "backend": "tavily", "sites": []string{"a.example", "b.example"}})
+	var quota agentSearchFailure
+	decode(t, body, &quota)
+	if status != http.StatusPaymentRequired || quota.Error.Code != "search_quota_exhausted" ||
+		len(quota.Error.Details.ReadyBackends) != 0 || strings.Contains(quota.Error.Message, "another ready backend") {
+		t.Fatalf("quota exhausted without a compatible alternative: %d %s", status, body)
 	}
 
 	// The keyless DuckDuckGo can be the chosen default, and an Exa key, which

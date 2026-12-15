@@ -124,7 +124,8 @@ teamhub web connect tavily
   Relative links and images use the page's first `<base href>` when it resolves to an HTTP(S) URL; otherwise they use the final page URL.
 - `web list` shows each backend's commands, filters, readiness and live quota; `web connect <backend>` posts a key card unless that backend is ready.
 - A backend never falls back to another one. When the requested backend, or the default one, has no key, a rejected key or no keyless searches left, TeamHub posts a key card in the chat and the command exits 4 with `search_key_requested`, the backend and the card in `details`. The Agent ends its turn: a key saved from the card reruns the request and wakes the Agent with its results.
-- A used-up quota (`search_quota_exhausted`) or rate limit (`provider_rate_limited`) lists other configured or keyless backends that support this request in `ready_backends`. A keyless You.com search that reports a tool error returns `provider_unavailable`. Skip backends that already failed. If none remain, open a known URL with `teamhub web open <url>` or tell the user search is unavailable.
+- A used-up quota (`search_quota_exhausted`) or rate limit (`provider_rate_limited`) lists other configured or keyless backends that support this request in `ready_backends`. When rate limited, wait for `retry_after_seconds` if provided or choose an untried backend from that list. The CLI only suggests switching when the list contains an alternative.
+- A keyless You.com search that reports a tool error returns `provider_unavailable`. Skip backends that already failed. If none remain, open a known URL with `teamhub web open <url>` or tell the user search is unavailable.
 
 Email canvases support Gmail, Outlook and Feishu Mail. New emails open in a
 canvas and the Human sends from its card; replies keep the mail reply command.
