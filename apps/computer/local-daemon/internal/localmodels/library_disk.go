@@ -826,7 +826,7 @@ func managedPiMatchesLocalSpec(stateDir string, spec DirectPiModelSpec) bool {
 			thinkingControl = inferExistingPiThinkingControl(entry, expectedBaseURL, expectedAPI, spec.Model)
 		}
 	}
-	expectedCompat := piModelCompatForEndpointWithThinking(expectedAPI, expectedBaseURL, thinkingControl)
+	expectedCompat := piModelCompatForEndpointWithThinking(expectedAPI, expectedBaseURL, thinkingControl, true)
 	expectedReasoning := len(normalizedLocalEfforts(spec.Efforts)) > 0
 	expectedMap := piThinkingLevelMapForControl(spec.Efforts, thinkingControl, false)
 	expectedContextWindow := spec.ContextTokens

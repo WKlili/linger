@@ -130,6 +130,14 @@ func clonePiModelCompat(in *piModelCompat) *piModelCompat {
 		v := *in.SupportsReasoningEffort
 		copied.SupportsReasoningEffort = &v
 	}
+	if in.SupportsStore != nil {
+		v := *in.SupportsStore
+		copied.SupportsStore = &v
+	}
+	if in.SendSessionAffinityHeaders != nil {
+		v := *in.SendSessionAffinityHeaders
+		copied.SendSessionAffinityHeaders = &v
+	}
 	return &copied
 }
 

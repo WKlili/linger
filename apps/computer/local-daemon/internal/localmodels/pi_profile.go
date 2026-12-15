@@ -24,21 +24,23 @@ import (
 )
 
 const (
-	byokPiProviderID       = "localmodels-byok"
-	localPiProviderPrefix  = "localmodels-lib-"
-	legacyLocalPiPrefix    = "localmodels-library/"
-	defaultDirectAPIKey    = "localmodels-direct"
-	defaultLocalContext    = uint64(65536)
-	defaultPiMaxTokens     = uint64(8192)
-	unknownCtxPiMaxTokens  = uint64(16384)
-	maxAutoPiMaxTokens     = uint64(32768)
-	legacyMinPiMaxTokens   = uint64(4096)
-	maxPiModelsFileBytes   = 512 * 1024
-	maxLocalAPIKeyBytes    = 64 << 10
-	piFileLockRetries      = 40
-	piFileLockRetryGap     = 25 * time.Millisecond
-	piFileLockStaleAge     = 30 * time.Second
-	windowsRenameRetryWait = 25 * time.Millisecond
+	byokPiProviderID                  = "localmodels-byok"
+	localPiProviderPrefix             = "localmodels-lib-"
+	legacyLocalPiPrefix               = "localmodels-library/"
+	defaultDirectAPIKey               = "localmodels-direct"
+	defaultLocalContext               = uint64(65536)
+	defaultPiMaxTokens                = uint64(8192)
+	unknownCtxPiMaxTokens             = uint64(16384)
+	maxAutoPiMaxTokens                = uint64(32768)
+	legacyMinPiMaxTokens              = uint64(4096)
+	maxPiModelsFileBytes              = 512 * 1024
+	maxLocalAPIKeyBytes               = 64 << 10
+	piFileLockRetries                 = 40
+	piFileLockRetryGap                = 25 * time.Millisecond
+	piFileLockStaleAge                = 30 * time.Second
+	windowsRenameRetryWait            = 25 * time.Millisecond
+	piSessionAffinityFormatOpenRouter = "openrouter"
+	piPromptCacheKeyModeEnabled       = "enabled"
 )
 
 // NormalizeLocalPiModel strips the legacy Bifrost "localmodels-library/" prefix
@@ -126,9 +128,13 @@ type piModelEntry struct {
 }
 
 type piModelCompat struct {
-	SupportsDeveloperRole   *bool  `json:"supportsDeveloperRole,omitempty"`
-	SupportsReasoningEffort *bool  `json:"supportsReasoningEffort,omitempty"`
-	ThinkingFormat          string `json:"thinkingFormat,omitempty"`
+	SupportsDeveloperRole      *bool  `json:"supportsDeveloperRole,omitempty"`
+	SupportsReasoningEffort    *bool  `json:"supportsReasoningEffort,omitempty"`
+	ThinkingFormat             string `json:"thinkingFormat,omitempty"`
+	SupportsStore              *bool  `json:"supportsStore,omitempty"`
+	SendSessionAffinityHeaders *bool  `json:"sendSessionAffinityHeaders,omitempty"`
+	SessionAffinityFormat      string `json:"sessionAffinityFormat,omitempty"`
+	PromptCacheKeyMode         string `json:"promptCacheKeyMode,omitempty"`
 }
 
 // piModelCompatForEndpointWithThinking returns Pi's model-level compat override
@@ -137,18 +143,36 @@ type piModelCompat struct {
 // OpenAI-compatible providers and local inference servers to reject reasoning
 // models with HTTP 400 when Pi sends role "developer". Official OpenAI and
 // OpenRouter keep Pi's built-in detection; non-openai-completions APIs omit
-// compat. When thinkingControl indicates a llama.cpp enable_thinking template,
-// compat also enables Pi's qwen-chat-template thinkingFormat so --thinking off
-// disables thinking via chat_template_kwargs.
-func piModelCompatForEndpointWithThinking(piAPI, baseURL, thinkingControl string) *piModelCompat {
+// compat. When enableLocalSessionAffinity is true on a non-builtin endpoint
+// (managed local models and private llama.cpp-probed BYOK servers), compat
+// disables OpenAI's cloud-only "store" field and enables Pi's "x-session-id"
+// affinity header and "prompt_cache_key" field so multi-slot local engines pin
+// sessions consistently without affecting cloud BYOK providers that may reject
+// unknown fields. When thinkingControl indicates a llama.cpp enable_thinking
+// template, compat also enables Pi's qwen-chat-template thinkingFormat so
+// --thinking off disables thinking via chat_template_kwargs; non-Qwen local
+// reasoning models keep default OpenAI reasoning_effort formatting because
+// switching thinkingFormat to chat-template suppresses reasoning_effort and
+// non-Qwen Jinja templates may not accept preserve_thinking.
+func piModelCompatForEndpointWithThinking(piAPI, baseURL, thinkingControl string, enableLocalSessionAffinity bool) *piModelCompat {
 	if piAPI != "openai-completions" {
 		return nil
 	}
 	var compat piModelCompat
 	hasOverride := false
-	if !piHostUsesBuiltinDeveloperRoleCompat(baseURL) {
+	builtinHost := piHostUsesBuiltinDeveloperRoleCompat(baseURL)
+	if !builtinHost {
 		supportsDeveloperRole := false
 		compat.SupportsDeveloperRole = &supportsDeveloperRole
+		hasOverride = true
+	}
+	if enableLocalSessionAffinity && !builtinHost {
+		supportsStore := false
+		sendSessionAffinityHeaders := true
+		compat.SupportsStore = &supportsStore
+		compat.SendSessionAffinityHeaders = &sendSessionAffinityHeaders
+		compat.SessionAffinityFormat = piSessionAffinityFormatOpenRouter
+		compat.PromptCacheKeyMode = piPromptCacheKeyModeEnabled
 		hasOverride = true
 	}
 	if normalizePiThinkingControl(thinkingControl) == piThinkingControlQwenChatTemplate {
@@ -161,6 +185,19 @@ func piModelCompatForEndpointWithThinking(piAPI, baseURL, thinkingControl string
 		return nil
 	}
 	return &compat
+}
+
+// byokUsesLocalSessionAffinity reports whether a BYOK endpoint targets a
+// private server proven via llama.cpp-compatible /props slot probing, ensuring
+// cloud BYOK endpoints (including path-proxied cloud targets whose Pi baseUrl
+// is loopback) and strict unprobed private gateways never receive extra local
+// session-affinity fields.
+func byokUsesLocalSessionAffinity(creds ByokCredentials) bool {
+	if creds.ProbedSlots == 0 {
+		return false
+	}
+	cleaned, private, err := ValidateByokURL(creds.BaseURL)
+	return err == nil && private && !piHostUsesBuiltinDeveloperRoleCompat(cleaned)
 }
 
 func piHostUsesBuiltinDeveloperRoleCompat(rawBaseURL string) bool {
@@ -185,7 +222,11 @@ func samePiModelCompat(a, b *piModelCompat) bool {
 	}
 	return sameOptionalBool(a.SupportsDeveloperRole, b.SupportsDeveloperRole) &&
 		sameOptionalBool(a.SupportsReasoningEffort, b.SupportsReasoningEffort) &&
-		a.ThinkingFormat == b.ThinkingFormat
+		a.ThinkingFormat == b.ThinkingFormat &&
+		sameOptionalBool(a.SupportsStore, b.SupportsStore) &&
+		sameOptionalBool(a.SendSessionAffinityHeaders, b.SendSessionAffinityHeaders) &&
+		a.SessionAffinityFormat == b.SessionAffinityFormat &&
+		a.PromptCacheKeyMode == b.PromptCacheKeyMode
 }
 
 type piModelCost struct {
@@ -724,6 +765,10 @@ func mergeProviderEntryIntoRaw(existingRaw json.RawMessage, entry piProviderEntr
 							delete(mergedCompat, "supportsDeveloperRole")
 							delete(mergedCompat, "supportsReasoningEffort")
 							delete(mergedCompat, "thinkingFormat")
+							delete(mergedCompat, "supportsStore")
+							delete(mergedCompat, "sendSessionAffinityHeaders")
+							delete(mergedCompat, "sessionAffinityFormat")
+							delete(mergedCompat, "promptCacheKeyMode")
 						}
 						maps.Copy(mergedCompat, compatMap)
 						modelOut["compat"] = mergedCompat
@@ -933,7 +978,7 @@ func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piPr
 				Input:            []string{"text", "image"},
 				ContextWindow:    contextWindow,
 				MaxTokens:        byokPiMaxTokens(contextWindow),
-				Compat:           piModelCompatForEndpointWithThinking(piAPI, piBaseURL, thinkingControl),
+				Compat:           piModelCompatForEndpointWithThinking(piAPI, piBaseURL, thinkingControl, byokUsesLocalSessionAffinity(creds)),
 			},
 		},
 	}
@@ -1175,7 +1220,7 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 					Input:            input,
 					ContextWindow:    contextWindow,
 					MaxTokens:        resolveManagedPiMaxTokens(contextWindow, findExistingPiModel(existingProviders[spec.Provider], spec.Model)),
-					Compat:           piModelCompatForEndpointWithThinking(api, baseURL, thinkingControl),
+					Compat:           piModelCompatForEndpointWithThinking(api, baseURL, thinkingControl, true),
 				},
 			},
 		}
