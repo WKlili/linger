@@ -307,7 +307,7 @@ export interface paths {
     };
     /**
      * Follow Room Events and invalidation hints for the current Account over one SSE connection.
-     * @description For each room cursor the stream first replays that Room's events after the cursor from PostgreSQL, then follows them live as room.event, in room_seq order and at least once; a client pages GET /v0/rooms/{roomId}/events first when it is far behind. room_seq is allocated under the Room row lock held until commit, so a later commit can never take a lower room_seq than one already delivered. Every other change, including Room Events of Rooms without a cursor, arrives as resource.invalidated, which is not persisted. After the initial replay the stream sends stream.resync with reason connected, and again with hints_lost whenever hints may have been dropped. A cursor for a Room the Account cannot read yields one room invalidation and is ignored. Events carry no SSE id: a reconnect opens a new URL with the client's current cursors. The stream wakes only on commit notifications; heartbeats revalidate the Session and reread the cursor Rooms. A client that falls behind is not disconnected; it receives stream.resync instead.
+     * @description For each room cursor the stream first replays that Room's events after the cursor from PostgreSQL, then follows them live as room.event, in room_seq order and at least once; a client pages GET /v0/rooms/{roomId}/events first when it is far behind, or sets room_resync=true to let the server skip replays larger than its cap, advance the stream cursor to the committed watermark, and emit room.resync so the client reloads the latest tail snapshot instead. room_seq is allocated under the Room row lock held until commit, so a later commit can never take a lower room_seq than one already delivered. Every other change, including Room Events of Rooms without a cursor, arrives as resource.invalidated, which is not persisted. After the initial replay the stream sends stream.resync with reason connected, and again with hints_lost whenever hints may have been dropped. A cursor for a Room the Account cannot read yields one room invalidation and is ignored. Events carry no SSE id: a reconnect opens a new URL with the client's current cursors. The stream wakes only on commit notifications; heartbeats revalidate the Session and reread the cursor Rooms. A client that falls behind is not disconnected; it receives stream.resync instead.
      */
     get: operations["streamEvents"];
     put?: never;
@@ -10997,6 +10997,8 @@ export interface operations {
       query?: {
         /** @description Room cursor roomId:room_seq, the highest room_seq the client applied. */
         room?: string[];
+        /** @description When true, a cursor Room farther behind the committed watermark than the server replay cap skips historical room.event replay, advances the stream cursor to the watermark, and emits room.resync instead. Omit or pass false for legacy full replay. */
+        room_resync?: boolean;
       };
       header?: never;
       path?: never;
@@ -11004,7 +11006,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Room replay, live Room Events, invalidation hints, resync markers, heartbeat comments, and session controls. */
+      /** @description Room replay, live Room Events, room resync markers, invalidation hints, resync markers, heartbeat comments, and session controls. */
       200: {
         headers: {
           [name: string]: unknown;

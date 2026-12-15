@@ -418,6 +418,13 @@ export interface TeamHubResourceInvalidation {
   tenant_id: string;
 }
 
+export interface TeamHubRoomResync {
+  reason: "replay_limit";
+  room_id: string;
+  room_seq: number;
+  tenant_id: string;
+}
+
 export interface TeamHubPageInput {
   cursor?: string;
   limit?: number;

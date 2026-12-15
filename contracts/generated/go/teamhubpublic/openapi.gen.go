@@ -13188,6 +13188,9 @@ type UploadDocumentVersionParams struct {
 type StreamEventsParams struct {
 	// Room Room cursor roomId:room_seq, the highest room_seq the client applied.
 	Room *[]string `form:"room,omitempty" json:"room,omitempty"`
+
+	// RoomResync When true, a cursor Room farther behind the committed watermark than the server replay cap skips historical room.event replay, advances the stream cursor to the watermark, and emits room.resync instead. Omit or pass false for legacy full replay.
+	RoomResync *bool `form:"room_resync,omitempty" json:"room_resync,omitempty"`
 }
 
 // ListGitHubRepositoriesParams defines parameters for ListGitHubRepositories.

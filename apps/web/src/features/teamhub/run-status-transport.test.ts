@@ -288,6 +288,38 @@ describe("Run status transport", () => {
     });
     expect(onError).toHaveBeenCalledOnce();
   });
+
+  it("reloads run statuses for the matching room on room.resync", async () => {
+    const harness = createHarness([run("run-1", 1)]);
+    const collections = harness.subscribe();
+    await vi.waitFor(() => expect(harness.list).toHaveBeenCalledTimes(1));
+
+    harness.signal({
+      resync: {
+        reason: "replay_limit",
+        room_id: "room-other",
+        room_seq: 500,
+        tenant_id: "tenant-1",
+      },
+      type: "room.resync",
+    });
+    expect(harness.list).toHaveBeenCalledTimes(1);
+
+    harness.items = [run("run-2", 4)];
+    harness.signal({
+      resync: {
+        reason: "replay_limit",
+        room_id: "room-1",
+        room_seq: 500,
+        tenant_id: "tenant-1",
+      },
+      type: "room.resync",
+    });
+    await vi.waitFor(() =>
+      expect(collections.at(-1)?.map((item) => item.id)).toEqual(["run-2"]),
+    );
+    expect(harness.list).toHaveBeenCalledTimes(2);
+  });
 });
 
 function run(id: string, revision: number): TeamHubRunStatus {

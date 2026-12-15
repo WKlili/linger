@@ -14,6 +14,7 @@ import { captureQuickNotesQueryKey } from "./message-meeting-notes";
 import {
   roomDocumentCommentThreadsQueryKey,
   roomMembersQueryKey,
+  roomMessageQueryKey,
   roomMessagesQueryKey,
   roomTeamMdQueryKey,
   tenantActorsQueryKey,
@@ -809,6 +810,237 @@ describe("Room projection", () => {
     } finally {
       stopNotes();
       stopMeetings();
+    }
+  });
+
+  it("resync replaces stale pages with the fresh tail snapshot and advances the cursor", async () => {
+    const queryClient = new QueryClient();
+    const queryKey = roomMessagesQueryKey("tenant-1", "room-1");
+    queryClient.setQueryData(queryKey, {
+      pageParams: [undefined, "cursor-older"],
+      pages: [
+        {
+          items: [messageCreatedEvent().payload.message],
+          page: { has_more: true, next_cursor: "cursor-older" },
+          snapshot_room_seq: 10,
+        },
+        {
+          items: [],
+          page: { has_more: false },
+          snapshot_room_seq: 10,
+        },
+      ],
+    });
+    const tailMessage = {
+      ...messageCreatedEvent().payload.message,
+      id: "message-500",
+      raw_message: "Latest tail message",
+    };
+    const listMessages = vi.fn<TestRouteHandler>(() => ({
+      items: [tailMessage],
+      page: { has_more: true, next_cursor: "cursor-499" },
+      snapshot_room_seq: 501,
+    }));
+    const server = new TeamHubTestServer().on(
+      "GET",
+      "/v0/rooms/{roomId}/messages",
+      listMessages,
+    );
+    const { api } = createHttpTeamHubClient({
+      fetchRequest: server.fetch,
+      onAuthenticationRequired: () => undefined,
+    });
+    const onRoomAccessInvalidated = vi.fn();
+    const projection = createRoomProjection({
+      initialRoomSeq: 10,
+      messages: { api },
+      onRoomAccessInvalidated,
+      queryClient,
+      roomId: "room-1",
+      tenantId: "tenant-1",
+    });
+
+    await projection.resync(500);
+
+    expect(projection.getLastAppliedRoomSeq()).toBe(501);
+    expect(onRoomAccessInvalidated).toHaveBeenCalledOnce();
+    expect(
+      queryClient.getQueryData<{
+        pageParams: unknown[];
+        pages: Array<{ items: TeamHubMessage[]; snapshot_room_seq: number }>;
+      }>(queryKey),
+    ).toEqual({
+      pageParams: [undefined],
+      pages: [
+        {
+          items: [tailMessage],
+          page: { has_more: true, next_cursor: "cursor-499" },
+          snapshot_room_seq: 501,
+        },
+      ],
+    });
+    // Event <= snapshot_room_seq is deduplicated, next seq applies seamlessly.
+    await projection.applyEvent({
+      ...compactedEvent(),
+      room_seq: 501,
+    });
+    await projection.applyEvent({
+      ...compactedEvent(),
+      room_seq: 502,
+    });
+    expect(projection.getLastAppliedRoomSeq()).toBe(502);
+  });
+
+  it("resync rejects a stale snapshot without advancing the cursor and handles 404 via access check", async () => {
+    const queryClient = new QueryClient();
+    const staleServer = new TeamHubTestServer().on(
+      "GET",
+      "/v0/rooms/{roomId}/messages",
+      () => ({
+        items: [],
+        page: { has_more: false },
+        snapshot_room_seq: 499,
+      }),
+    );
+    const staleClient = createHttpTeamHubClient({
+      fetchRequest: staleServer.fetch,
+      onAuthenticationRequired: () => undefined,
+    });
+    const staleProjection = createRoomProjection({
+      initialRoomSeq: 10,
+      messages: staleClient,
+      queryClient,
+      roomId: "room-1",
+      tenantId: "tenant-1",
+    });
+
+    await expect(staleProjection.resync(500)).rejects.toThrow(/stale/i);
+    expect(staleProjection.getLastAppliedRoomSeq()).toBe(10);
+
+    const notFoundServer = new TeamHubTestServer().on(
+      "GET",
+      "/v0/rooms/{roomId}/messages",
+      () => teamHubErrorResponse(404, "ROOM_NOT_FOUND", "Room not found"),
+    );
+    const notFoundClient = createHttpTeamHubClient({
+      fetchRequest: notFoundServer.fetch,
+      onAuthenticationRequired: () => undefined,
+    });
+    const onRoomAccessInvalidated = vi.fn();
+    const removedProjection = createRoomProjection({
+      initialRoomSeq: 10,
+      messages: notFoundClient,
+      onRoomAccessInvalidated,
+      queryClient,
+      roomId: "room-1",
+      tenantId: "tenant-1",
+    });
+
+    await removedProjection.resync(500);
+    expect(onRoomAccessInvalidated).toHaveBeenCalledOnce();
+    expect(removedProjection.getLastAppliedRoomSeq()).toBe(10);
+  });
+
+  it("resync cancels only the exact message list key and refreshes linked messages and agent directory queries", async () => {
+    const queryClient = new QueryClient();
+    const listKey = roomMessagesQueryKey("tenant-1", "room-1");
+    const linkedKey = roomMessageQueryKey("tenant-1", "room-1", "msg-linked");
+    const agentsKey = tenantAgentsQueryKey("tenant-1");
+    const availabilityKey = tenantAgentAvailabilityQueryKey("tenant-1");
+    const actorsKey = tenantActorsQueryKey("tenant-1");
+
+    let linkedAborted = false;
+    let linkedFetchCount = 0;
+    let resolveFirstLinked!: (msg: TeamHubMessage) => void;
+    const firstLinked = new Promise<TeamHubMessage>((resolve) => {
+      resolveFirstLinked = resolve;
+    });
+    const linkedObserver = new QueryObserver(queryClient, {
+      queryFn: ({ signal }) => {
+        linkedFetchCount += 1;
+        signal.addEventListener("abort", () => {
+          linkedAborted = true;
+        });
+        return linkedFetchCount === 1
+          ? firstLinked
+          : Promise.resolve(messageCreatedEvent().payload.message);
+      },
+      queryKey: linkedKey,
+      retry: false,
+      staleTime: Infinity,
+    });
+    const agentsFetch = vi.fn(() => Promise.resolve({ items: [] }));
+    const availabilityFetch = vi.fn(() => Promise.resolve({ items: [] }));
+    const actorsFetch = vi.fn(() => Promise.resolve({ items: [] }));
+    const agentsObserver = new QueryObserver(queryClient, {
+      queryFn: agentsFetch,
+      queryKey: agentsKey,
+      staleTime: Infinity,
+    });
+    const availabilityObserver = new QueryObserver(queryClient, {
+      queryFn: availabilityFetch,
+      queryKey: availabilityKey,
+      staleTime: Infinity,
+    });
+    const actorsObserver = new QueryObserver(queryClient, {
+      queryFn: actorsFetch,
+      queryKey: actorsKey,
+      staleTime: Infinity,
+    });
+    const stopLinked = linkedObserver.subscribe(() => undefined);
+    const stopAgents = agentsObserver.subscribe(() => undefined);
+    const stopAvailability = availabilityObserver.subscribe(() => undefined);
+    const stopActors = actorsObserver.subscribe(() => undefined);
+    try {
+      await vi.waitFor(() => {
+        expect(linkedFetchCount).toBe(1);
+        expect(agentsFetch).toHaveBeenCalledTimes(1);
+        expect(availabilityFetch).toHaveBeenCalledTimes(1);
+        expect(actorsFetch).toHaveBeenCalledTimes(1);
+      });
+
+      const cancelSpy = vi.spyOn(queryClient, "cancelQueries");
+      const server = new TeamHubTestServer().on(
+        "GET",
+        "/v0/rooms/{roomId}/messages",
+        () => ({
+          items: [],
+          page: { has_more: false },
+          snapshot_room_seq: 500,
+        }),
+      );
+      const client = createHttpTeamHubClient({
+        fetchRequest: server.fetch,
+        onAuthenticationRequired: () => undefined,
+      });
+      const projection = createRoomProjection({
+        initialRoomSeq: 10,
+        messages: client,
+        queryClient,
+        roomId: "room-1",
+        tenantId: "tenant-1",
+      });
+
+      // Keep the single-message linked query in flight across resync().
+      await projection.resync(500);
+
+      expect(cancelSpy).toHaveBeenCalledWith({
+        exact: true,
+        queryKey: listKey,
+      });
+      expect(linkedAborted).toBe(false);
+      resolveFirstLinked(messageCreatedEvent().payload.message);
+      await vi.waitFor(() => {
+        expect(linkedFetchCount).toBe(2);
+        expect(agentsFetch).toHaveBeenCalledTimes(2);
+        expect(availabilityFetch).toHaveBeenCalledTimes(2);
+        expect(actorsFetch).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      stopLinked();
+      stopAgents();
+      stopAvailability();
+      stopActors();
     }
   });
 });

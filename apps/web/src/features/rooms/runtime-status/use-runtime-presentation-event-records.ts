@@ -209,7 +209,9 @@ export function useRuntimePresentationEventRecords({
     if (signal.type !== "stream.resync") {
       // A Thread pin can outlive the conversation publishing its Room collection.
       if (roomRuns) return;
-      if (signal.type === "room.event") {
+      if (signal.type === "room.resync") {
+        if (signal.resync.room_id !== roomId) return;
+      } else if (signal.type === "room.event") {
         const { room_id, payload } = signal.event;
         if (
           room_id !== roomId ||

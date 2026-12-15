@@ -65,3 +65,28 @@ components:
         Invalidation hints sent before this point may be missing. Clients refetch each displayed
         hint-scoped resource once; Room cursors stay valid because the stream already replayed
         them from PostgreSQL.
+    RoomResyncSseEvent:
+      type: object
+      additionalProperties: false
+      required: [tenant_id, room_id, room_seq, reason]
+      properties:
+        tenant_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        room_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        room_seq:
+          $ref: "./common.yaml#/components/schemas/RoomSeq"
+          description: >-
+            Committed watermark room_seq the server advanced this Room's stream cursor to;
+            subsequent room.event frames for this Room begin after this sequence.
+        reason:
+          type: string
+          enum: [replay_limit]
+          description: >-
+            replay_limit means the Room cursor was farther behind than the server replay cap,
+            so historical room.event frames were skipped and the client should reload the latest
+            Room snapshot.
+      description: >-
+        Sent for a cursor Room when room_resync=true and the cursor gap exceeds the server replay
+        cap. The stream cursor is already advanced to room_seq; the client reloads the Room's
+        latest tail snapshot and resumes applying room.event frames after that snapshot's room_seq.

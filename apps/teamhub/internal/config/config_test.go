@@ -75,7 +75,7 @@ func TestLoadDefaultsAndEnvironmentCompatibility(t *testing.T) {
 	if cfg.SessionTTL != 30*24*time.Hour || cfg.CookieSecure {
 		t.Fatalf("unexpected session defaults: %+v", cfg)
 	}
-	if cfg.SSEHeartbeatInterval != 15*time.Second || cfg.SSEQueueCapacity != 64 || cfg.SSEReplayBatchSize != 200 {
+	if cfg.SSEHeartbeatInterval != 15*time.Second || cfg.SSEQueueCapacity != 64 || cfg.SSEReplayBatchSize != 200 || cfg.SSEReplayMaxEvents != 200 {
 		t.Fatalf("unexpected SSE defaults: %+v", cfg)
 	}
 	if cfg.ArtifactStorageRoot != ".local/teamhub/artifacts" || cfg.ArtifactMaxBytes != 50<<20 || cfg.DocumentPreviewPublicOrigin != "http://localhost:3000" {

@@ -80,6 +80,18 @@ export async function applyTeamHubEventSignal(
     await applyRoomEvent(queryClient, signal.event);
     return;
   }
+  if (signal.type === "room.resync") {
+    const tenantId = signal.resync.tenant_id;
+    await Promise.all([
+      refreshQueriesInBackground(queryClient, {
+        exact: true,
+        queryKey: tenantRoomsQueryKey(tenantId),
+      }),
+      refreshActiveQueries(queryClient, [tenantRoomActivityQueryKey(tenantId)]),
+      refreshWorkItems(queryClient, tenantId),
+    ]);
+    return;
+  }
   await applyInvalidation(queryClient, signal.hint);
 }
 
