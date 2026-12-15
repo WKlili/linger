@@ -32,6 +32,7 @@ import type { Module, ModuleContext } from "./modules.js";
 import { sameOrigin } from "./navigation.js";
 import type { PowerGuardModule } from "./power-guard.js";
 import type { ReleaseOrchestratorModule } from "./release-orchestrator.js";
+import type { SetupTelemetryHost } from "./setup-telemetry.js";
 import {
   runDesktopPermissionStep,
   type DesktopPermissionHost,
@@ -163,6 +164,7 @@ const artifactFileDownloadInput = artifactFileInput
   .strict();
 
 const piPrewarmReasonInput = z.enum(["byok", "local", "pi"]);
+const setupTelemetryDecisionInput = z.enum(["share", "dismiss"]);
 const imessagePatchInput = z
   .object({
     enabled: z.boolean().optional(),
@@ -200,6 +202,7 @@ export class DesktopIpcModule implements Module {
   readonly #artifactFolders: ArtifactFoldersHost | undefined;
   readonly #piPrewarmer: BundledPiPrewarmHost | undefined;
   readonly #changelog: ChangelogReader | undefined;
+  readonly #setupTelemetry: SetupTelemetryHost | undefined;
   readonly #unsubscribe: (() => void)[] = [];
 
   constructor(options: {
@@ -212,6 +215,7 @@ export class DesktopIpcModule implements Module {
     artifactFolders?: ArtifactFoldersHost;
     piPrewarmer?: BundledPiPrewarmHost;
     changelog?: ChangelogReader;
+    setupTelemetry?: SetupTelemetryHost;
     imessage?: boolean;
   }) {
     this.#defaultDisplayName = options.defaultDisplayName;
@@ -236,6 +240,7 @@ export class DesktopIpcModule implements Module {
     this.#artifactFolders = options.artifactFolders;
     this.#piPrewarmer = options.piPrewarmer;
     this.#changelog = options.changelog;
+    this.#setupTelemetry = options.setupTelemetry;
   }
 
   async start(ctx: ModuleContext): Promise<void> {
@@ -603,6 +608,19 @@ export class DesktopIpcModule implements Module {
       handleMainFrame(IPC.piRuntimePrewarm, (reason) => {
         piPrewarmer.prewarm(`settings:${piPrewarmReasonInput.parse(reason)}`);
       });
+    }
+
+    const setupTelemetry = this.#setupTelemetry;
+    if (setupTelemetry) {
+      void setupTelemetry.recordBaselineIfMissing().catch((error) => {
+        ctx.log.warn("setup_telemetry.baseline_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+      handleMainFrame(IPC.setupTelemetryState, () => setupTelemetry.getState());
+      handleMainFrame(IPC.setupTelemetryRespond, (decision) =>
+        setupTelemetry.respond(setupTelemetryDecisionInput.parse(decision)),
+      );
     }
 
     if (this.#imessage) {

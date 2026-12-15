@@ -54,6 +54,8 @@ set -euo pipefail
 #   LINGER_DIAGNOSTICS_UPLOAD_URL
 #                                hosted diagnostics receiver that build.mjs builds in (https);
 #                                without it Send Diagnostics is hidden
+#   LINGER_SETUP_TELEMETRY_URL   hosted anonymous setup telemetry receiver that build.mjs builds
+#                                in (https); without it the post-update opt-in prompt stays hidden
 #   RELEASE_OUT                  output root (.linger-runtime/desktop-release); release
 #                                files go to $RELEASE_OUT/assets/
 #   DESKTOP_PACKAGING_IMAGE_PREFIX

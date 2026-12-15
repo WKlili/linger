@@ -133,6 +133,11 @@ const api: LingerDesktopApi = {
   diagnostics: {
     save: () => ipcRenderer.invoke(IPC.diagnosticsSave),
   },
+  setupTelemetry: {
+    getState: () => ipcRenderer.invoke(IPC.setupTelemetryState),
+    respond: (decision) =>
+      ipcRenderer.invoke(IPC.setupTelemetryRespond, decision),
+  },
   driverUpdate: {
     getCapabilities: () => ipcRenderer.invoke(IPC.driverUpdateCapabilities),
     openNvidiaApp: () => ipcRenderer.invoke(IPC.driverUpdateOpenNvidiaApp),

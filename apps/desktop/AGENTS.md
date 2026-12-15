@@ -819,6 +819,15 @@ Gateway and runs Agents. The daemon exits with the app.
   protocol and shows the receiver's report id; a retryable failure keeps the
   zip for Try Again. The setup page draws the flow itself; the tray and the
   start failure page use native dialogs (`diagnostics-dialogs.ts`).
+- `src/main/setup-telemetry.ts`: one-time post-update anonymous setup telemetry
+  (`docs/setup-telemetry.md`). Uses `setupTelemetryUrl` in `config.json`, else
+  `HOSTED_SETUP_TELEMETRY_URL` baked in by `build.mjs` from the
+  `LINGER_SETUP_TELEMETRY_URL` Actions secret (`scripts/setup-telemetry-url.mjs`).
+  First launch records `setupTelemetryBaselineVersion` without prompting; only a
+  subsequent version change with a configured receiver becomes eligible, and any
+  decision immediately persists `setupTelemetryPrompted: true`. Clicking Share
+  sends one fire-and-forget `POST` with strictly five anonymous fields
+  (`deployment_id`, `os_type`, `os_version`, `ram_tier`, `app_version`).
 - `src/main/window-manager.ts`: one `BaseWindow` with two views, the title bar
   (`app://shell/titlebar`) and the SPA. macOS keeps native traffic lights,
   Windows uses `titleBarOverlay`, Linux draws its own controls. The title bar

@@ -33,7 +33,7 @@ A release **MUST** ship as a full Desktop Shell installer (`desktop-vX.Y.Z`) if 
 - `apps/desktop/distribution/**` (PostgreSQL, LiveKit, voice tools, `localmodelsTool`, Node, Windows runtime pins)
 - `apps/desktop/resources/**`
 - `apps/desktop/package.json` or `apps/desktop/build.mjs`
-- Desktop shell build/staging scripts: `apps/desktop/scripts/build-steps.mjs`, `build-shell-seed-manifest.mjs`, `stage-bundled-localmodels-kit.mjs`, `stage-computer-tools.mjs`, `diagnostics-upload-url.mjs`, `teamhub.sh`
+- Desktop shell build/staging scripts: `apps/desktop/scripts/build-steps.mjs`, `build-shell-seed-manifest.mjs`, `stage-bundled-localmodels-kit.mjs`, `stage-computer-tools.mjs`, `diagnostics-upload-url.mjs`, `setup-telemetry-url.mjs`, `teamhub.sh`
 - Bundled Computer Tools & pinned Node: `apps/computer/tools/**`, `apps/computer/assets/cursor-themes/**`, `apps/computer/local-daemon/cmd/linger-pi-launcher/**`, `apps/computer/scripts/bundle-computer-tools.mjs`, `patches/playwright-core@*`, `scripts/computer-tool-bundle.mjs`, `scripts/local-computer-node-distributions.mjs`, `scripts/prepare-local-computer-release.mjs`
 - Bundled installer, `@linger/local-installation`, and offline source skeleton: `apps/linger-installer/**`, `packages/local-installation/**` (except `packages/local-installation/src/v2-esm-resolve.mjs`, which ships in `backend`), `scripts/prepare-source-archive.mjs`, and its `SOURCE_SKELETON_FILES` (excluding the `apps/teamhub/go.mod` directory marker)
 - `.node-version` (updates the bundled Node runtime inside the Desktop Shell)

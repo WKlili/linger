@@ -63,6 +63,7 @@ export const SHELL_REQUIRED_EXACT = new Set([
   "apps/desktop/scripts/stage-bundled-localmodels-kit.mjs",
   "apps/desktop/scripts/stage-computer-tools.mjs",
   "apps/desktop/scripts/diagnostics-upload-url.mjs",
+  "apps/desktop/scripts/setup-telemetry-url.mjs",
   "apps/desktop/scripts/teamhub.sh",
   "apps/computer/scripts/bundle-computer-tools.mjs",
   "scripts/computer-tool-bundle.mjs",

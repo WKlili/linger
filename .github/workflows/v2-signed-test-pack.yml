@@ -197,6 +197,7 @@ jobs:
           macos-window-share-bin: ${{ matrix.target == 'darwin-arm64' && format('{0}/window-share/linger-window-share', runner.temp) || '' }}
           ghcr-token: ${{ github.token }}
           diagnostics-upload-url: ${{ secrets.LINGER_DIAGNOSTICS_UPLOAD_URL }}
+          setup-telemetry-url: ${{ secrets.LINGER_SETUP_TELEMETRY_URL }}
           macos-developer-id-p12-base64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
           macos-developer-id-password: ${{ secrets.MACOS_DEVELOPER_ID_PASSWORD }}
           macos-notary-key-json: ${{ secrets.MACOS_NOTARY_KEY_JSON }}
@@ -265,6 +266,7 @@ jobs:
           docker-image: wintool
           ghcr-token: ${{ github.token }}
           diagnostics-upload-url: ${{ secrets.LINGER_DIAGNOSTICS_UPLOAD_URL }}
+          setup-telemetry-url: ${{ secrets.LINGER_SETUP_TELEMETRY_URL }}
           windows-signing-p12-base64: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 }}
           windows-signing-password: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
           upload-artifacts: "false"

@@ -161,6 +161,21 @@ const desktopConfig = z.object({
     .refine(isUploadUrl)
     .optional()
     .catch(undefined),
+  // Optional self-hosted/dev override for one-time anonymous setup telemetry
+  // (docs/setup-telemetry.md). Invalid values are dropped safely.
+  setupTelemetryUrl: z.string().refine(isUploadUrl).optional().catch(undefined),
+  // App version recorded on first launch so the one-time anonymous setup
+  // telemetry prompt never triggers on first install and only becomes eligible
+  // after a subsequent update.
+  setupTelemetryBaselineVersion: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .catch(undefined),
+  // Permanently set to true as soon as the user interacts with the one-time
+  // setup telemetry prompt (Share, No thanks, Close, Esc, or backdrop).
+  setupTelemetryPrompted: z.boolean().optional().catch(undefined),
   // Persisted when a Windows NVIDIA driver update requires a reboot, so the
   // next launch after reboot can auto-recheck local models and surface a ready
   // notice for the model the person tried to unlock.

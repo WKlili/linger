@@ -17,6 +17,9 @@ inputs:
   diagnostics-upload-url:
     description: Hosted diagnostics receiver URL built into the desktop app.
     default: ""
+  setup-telemetry-url:
+    description: Hosted anonymous setup telemetry receiver URL built into the desktop app.
+    default: ""
   macos-developer-id-p12-base64:
     description: Base64-encoded macOS Developer ID Application .p12 certificate.
     default: ""
@@ -229,6 +232,9 @@ runs:
         # The hosted diagnostics receiver this build carries; a secret so
         # the address stays masked. Without it Send Diagnostics is hidden.
         LINGER_DIAGNOSTICS_UPLOAD_URL: ${{ inputs.diagnostics-upload-url }}
+        # The hosted anonymous setup telemetry receiver; a secret so the
+        # address stays masked. Without it the opt-in prompt stays hidden.
+        LINGER_SETUP_TELEMETRY_URL: ${{ inputs.setup-telemetry-url }}
         DESKTOP_REQUIRE_MACOS_SIGNING: ${{ inputs.require-macos-signing }}
         LINGER_MACOS_WINDOW_SHARE_BIN: ${{ inputs.macos-window-share-bin }}
       run: scripts/ci/desktop-release.sh build ${{ inputs.target }}

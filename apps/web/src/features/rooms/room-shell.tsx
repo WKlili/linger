@@ -24,6 +24,7 @@ import {
   DesktopUpdateEntry,
   hasDesktopUpdateBridge,
 } from "@/features/desktop-update/desktop-update-entry";
+import { SetupTelemetryEntry } from "@/features/setup-telemetry/setup-telemetry-entry";
 import { authMessages } from "@/features/auth/auth.messages";
 import { useLogout } from "@/features/auth/use-logout";
 
@@ -383,6 +384,7 @@ function RoomShellContent({
             identity.actors.find((actor) => actor.tenant_id === tenantId)?.id
           }
         />
+        {inert ? null : <SetupTelemetryEntry />}
         <div
           className="app-shell flex h-dvh min-h-0 overflow-hidden bg-app-canvas text-app-ink"
           inert={inert}
