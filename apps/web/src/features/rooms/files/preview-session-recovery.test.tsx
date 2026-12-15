@@ -8,6 +8,11 @@ import {
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { DocumentVersionPreview } from "../documents/document-version-preview";
 import { ArtifactPreviewSurface } from "./artifact-preview-surface";
+import { PreviewSessionExpiryNotice } from "./preview-session-expiry-notice";
+
+const MAX_SET_TIMEOUT_MS = 2_147_483_647;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+const HUNDRED_YEARS_MS = 100 * 365 * ONE_DAY_MS;
 
 // These cases exercise session expiry and refresh, not the renderer's cold
 // module load. Prepare the real renderer before starting the expiry clock.
@@ -15,7 +20,10 @@ beforeAll(async () => {
   await import("@/components/read-only-blocknote-document");
 });
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 for (const surface of ["details", "attachment"] as const) {
   for (const kind of ["html", "markdown"] as const) {
@@ -111,3 +119,127 @@ for (const surface of ["details", "attachment"] as const) {
     });
   }
 }
+
+it("does not trigger immediate expiry or overflow setTimeout for 100-year preview links", async () => {
+  const runtime = createDocumentTestRuntime();
+  const document = await seedUploadedDocument(runtime, "long-lived-html", {
+    file: new File(["<h1>Long-lived</h1>"], "index.html", {
+      type: "text/html",
+    }),
+    representationFormat: "binary",
+  });
+  const baseNow = Date.parse("2026-12-14T00:00:00Z");
+  vi.useFakeTimers({ shouldAdvanceTime: true, now: baseNow });
+  const setTimeoutSpy = vi.spyOn(window, "setTimeout");
+
+  const longExpiresAt = new Date(baseNow + HUNDRED_YEARS_MS).toISOString();
+  runtime.server.on(
+    "POST",
+    "/v0/document-versions/{documentVersionId}/preview-sessions",
+    () => ({
+      expires_at: longExpiresAt,
+      preview_url:
+        "https://preview.example.test/v0/document-previews/token-long/index.html",
+    }),
+  );
+
+  const view = render(
+    <TeamHubRuntimeProvider runtime={runtime}>
+      <ArtifactPreviewSurface node={document} />
+    </TeamHubRuntimeProvider>,
+  );
+
+  expect(
+    await vi.waitFor(() => screen.getByTitle("Preview index.html"), {
+      timeout: 5_000,
+    }),
+  ).toHaveAttribute("src", expect.stringContaining("/token-long/"));
+
+  // Every scheduled delay must stay within the 32-bit signed int ceiling so
+  // browsers/Electron never wrap it to 0 ms.
+  for (const [, delay] of setTimeoutSpy.mock.calls) {
+    if (typeof delay === "number") {
+      expect(delay).toBeLessThanOrEqual(MAX_SET_TIMEOUT_MS);
+    }
+  }
+
+  // Still not expired immediately, after the old 10-minute TTL, or past the
+  // first 24.85-day chunk boundary.
+  for (const stepMs of [1_000, 10 * 60 * 1_000, MAX_SET_TIMEOUT_MS + 1_000]) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(stepMs);
+    });
+    expect(
+      screen.queryByRole("button", { name: "Refresh preview" }),
+    ).toBeNull();
+  }
+
+  view.unmount();
+});
+
+it("chains safe setTimeout chunks across the 32-bit boundary and fires at exact deadline", async () => {
+  const baseNow = Date.parse("2026-12-14T00:00:00Z");
+  vi.useFakeTimers({ now: baseNow });
+  const setTimeoutSpy = vi.spyOn(window, "setTimeout");
+  const onRefresh = vi.fn();
+  const thirtyDaysMs = 30 * ONE_DAY_MS;
+  const expiresAt = new Date(baseNow + thirtyDaysMs).toISOString();
+
+  const view = render(
+    <PreviewSessionExpiryNotice expiresAt={expiresAt} onRefresh={onRefresh} />,
+  );
+
+  // First timer is clamped to MAX_SET_TIMEOUT_MS instead of overflowing.
+  expect(setTimeoutSpy).toHaveBeenCalledWith(
+    expect.any(Function),
+    MAX_SET_TIMEOUT_MS,
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+
+  // Crossing the first 24.85-day chunk reschedules the remaining ~5.14 days
+  // without prematurely displaying the expiry banner.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(MAX_SET_TIMEOUT_MS);
+  });
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(setTimeoutSpy).toHaveBeenLastCalledWith(
+    expect.any(Function),
+    thirtyDaysMs - MAX_SET_TIMEOUT_MS,
+  );
+
+  // One millisecond before the real deadline: still active.
+  const remaining = thirtyDaysMs - MAX_SET_TIMEOUT_MS;
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(remaining - 1);
+  });
+  expect(screen.queryByRole("status")).toBeNull();
+
+  // At the exact deadline: shows notice and calls onRefresh when clicked.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(screen.getByRole("status")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh preview" }));
+  expect(onRefresh).toHaveBeenCalledTimes(1);
+
+  view.unmount();
+});
+
+it("shows expiry notice promptly when expiresAt is already in the past", async () => {
+  const baseNow = Date.parse("2026-12-14T00:00:00Z");
+  vi.useFakeTimers({ now: baseNow });
+  const onRefresh = vi.fn();
+
+  const view = render(
+    <PreviewSessionExpiryNotice
+      expiresAt={new Date(baseNow - 5_000).toISOString()}
+      onRefresh={onRefresh}
+    />,
+  );
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(screen.getByRole("status")).toBeInTheDocument();
+  view.unmount();
+});

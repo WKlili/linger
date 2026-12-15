@@ -1,7 +1,8 @@
-// Document previews are short-lived signed URLs for My Documents files. A URL
-// names the account, the entry Document Version, and its expiry; every request
-// resolves the path against the entry's current folder and re-checks read
-// access. A URL cannot be revoked before it expires.
+// Document previews are signed capability URLs for My Documents files. A URL
+// names the account, the issuing login session, the entry Document Version,
+// and its expiry; every request resolves the path against the entry's current
+// folder and re-checks that the issuing session is still active and the caller
+// still has read access.
 
 package document
 
@@ -20,9 +21,16 @@ import (
 )
 
 const (
-	// PreviewLinkTTL is how long a preview URL works.
-	PreviewLinkTTL     = 10 * time.Minute
-	previewTokenDomain = "teamhub/document-preview/v1"
+	// PreviewLinkTTL is how long a preview URL stays valid on remote
+	// deployments (also capped by the issuing login session's expires_at).
+	PreviewLinkTTL = 24 * time.Hour
+	// LocalPreviewLinkTTL is how long a preview URL stays valid on local
+	// desktop installations. Kept under the 32-bit signed setTimeout ceiling
+	// (2^31 - 1 ms ≈ 24.85 days) so even unrefreshed older browser tabs cannot
+	// overflow their expiry timer, while remaining effectively non-expiring
+	// for normal local preview sessions.
+	LocalPreviewLinkTTL = 24 * 24 * time.Hour
+	previewTokenDomain  = "teamhub/document-preview/v1"
 	// maxPreviewDepth bounds the folder levels one request path may walk.
 	maxPreviewDepth = 64
 )
@@ -39,6 +47,7 @@ type PreviewService struct {
 	objects      artifactstore.ObjectStore
 	publicOrigin string
 	key          []byte
+	ttl          time.Duration
 	now          func() time.Time
 }
 
@@ -60,6 +69,7 @@ type File struct {
 // previewToken is what a preview URL signs.
 type previewToken struct {
 	AccountID string `json:"a"`
+	SessionID string `json:"s"`
 	VersionID string `json:"v"`
 	ExpiresAt int64  `json:"e"`
 }
@@ -70,20 +80,27 @@ type previewToken struct {
 type previewEntry struct {
 	tenantID, principalActorID, documentID string
 	placementID, folderID                  *string
+	sessionExpiresAt                       time.Time
 	file                                   File
 }
 
-// NewPreviewService returns a PreviewService that signs with key.
-func NewPreviewService(pool *pgxpool.Pool, objects artifactstore.ObjectStore, publicOrigin string, key []byte) *PreviewService {
+// NewPreviewService returns a PreviewService that signs with key and uses ttl
+// (defaulting to PreviewLinkTTL when ttl <= 0).
+func NewPreviewService(pool *pgxpool.Pool, objects artifactstore.ObjectStore, publicOrigin string, key []byte, ttl time.Duration) *PreviewService {
+	if ttl <= 0 {
+		ttl = PreviewLinkTTL
+	}
 	return &PreviewService{
 		pool: pool, objects: objects, publicOrigin: strings.TrimRight(publicOrigin, "/"),
-		key: key, now: time.Now,
+		key: key, ttl: ttl, now: time.Now,
 	}
 }
 
-// Create signs a preview URL for a Document Version the account can read.
-func (s *PreviewService) Create(ctx context.Context, accountID, documentVersionID string) (PreviewLink, error) {
-	if s == nil || s.pool == nil || s.objects == nil || len(s.key) == 0 || accountID == "" || documentVersionID == "" {
+// Create signs a session-bound preview URL for a Document Version the account
+// can read.
+func (s *PreviewService) Create(ctx context.Context, accountID, sessionID, documentVersionID string) (PreviewLink, error) {
+	if s == nil || s.pool == nil || s.objects == nil || len(s.key) == 0 ||
+		accountID == "" || sessionID == "" || documentVersionID == "" {
 		return PreviewLink{}, ErrPreviewNotFound
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -91,7 +108,7 @@ func (s *PreviewService) Create(ctx context.Context, accountID, documentVersionI
 		return PreviewLink{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	entry, err := loadPreviewEntry(ctx, tx, accountID, documentVersionID)
+	entry, err := loadPreviewEntry(ctx, tx, accountID, sessionID, documentVersionID)
 	if err != nil {
 		return PreviewLink{}, err
 	}
@@ -101,9 +118,12 @@ func (s *PreviewService) Create(ctx context.Context, accountID, documentVersionI
 	if err := s.verifyObject(ctx, entry.file); err != nil {
 		return PreviewLink{}, err
 	}
-	expiresAt := s.now().UTC().Add(PreviewLinkTTL).Truncate(time.Second)
+	expiresAt, ok := s.effectiveExpiresAt(s.now(), entry.sessionExpiresAt)
+	if !ok {
+		return PreviewLink{}, ErrPreviewNotFound
+	}
 	token, err := secretbox.Sign(s.key, previewTokenDomain, previewToken{
-		AccountID: accountID, VersionID: documentVersionID, ExpiresAt: expiresAt.Unix(),
+		AccountID: accountID, SessionID: sessionID, VersionID: documentVersionID, ExpiresAt: expiresAt.Unix(),
 	})
 	if err != nil {
 		return PreviewLink{}, err
@@ -112,6 +132,23 @@ func (s *PreviewService) Create(ctx context.Context, accountID, documentVersionI
 		PreviewURL: s.publicOrigin + "/v0/document-previews/" + token + "/" + url.PathEscape(entry.file.Filename),
 		ExpiresAt:  expiresAt,
 	}, nil
+}
+
+func (s *PreviewService) effectiveExpiresAt(now, sessionExpiresAt time.Time) (time.Time, bool) {
+	nowUTC := now.UTC()
+	ttl := s.ttl
+	if ttl <= 0 {
+		ttl = PreviewLinkTTL
+	}
+	expiresAt := nowUTC.Add(ttl)
+	if !sessionExpiresAt.IsZero() && sessionExpiresAt.UTC().Before(expiresAt) {
+		expiresAt = sessionExpiresAt.UTC()
+	}
+	expiresAt = expiresAt.Truncate(time.Second)
+	if expiresAt.Unix() <= nowUTC.Unix() {
+		return time.Time{}, false
+	}
+	return expiresAt, true
 }
 
 // Resolve serves the entry at its signed Version and any other path at the
@@ -138,7 +175,7 @@ func (s *PreviewService) Resolve(ctx context.Context, token, requestPath string)
 		return File{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	entry, err := loadPreviewEntry(ctx, tx, signed.AccountID, signed.VersionID)
+	entry, err := loadPreviewEntry(ctx, tx, signed.AccountID, signed.SessionID, signed.VersionID)
 	if err != nil {
 		return File{}, err
 	}
@@ -157,15 +194,20 @@ func (s *PreviewService) Resolve(ctx context.Context, token, requestPath string)
 	return file, nil
 }
 
-func loadPreviewEntry(ctx context.Context, tx pgx.Tx, accountID, documentVersionID string) (previewEntry, error) {
+func loadPreviewEntry(ctx context.Context, tx pgx.Tx, accountID, sessionID, documentVersionID string) (previewEntry, error) {
 	var entry previewEntry
 	err := tx.QueryRow(ctx, `
 		SELECT version.tenant_id,principal.id,version.document_id,
 			version.filename,version.media_type,version.size_bytes,version.sha256,
-			version.content_object_id,placement.id,placement.parent_id
+			version.content_object_id,placement.id,placement.parent_id,
+			session.expires_at
 		FROM document_versions version
 		JOIN documents document ON document.id=version.document_id
 			AND document.tenant_id=version.tenant_id AND document.status='active'
+		JOIN auth_sessions session ON session.id=$3
+			AND session.account_id=$2
+			AND session.revoked_at IS NULL
+			AND session.expires_at>clock_timestamp()
 		JOIN actors principal ON principal.account_id=$2 AND principal.kind='human'
 			AND principal.tenant_id=document.tenant_id
 		LEFT JOIN document_placements placement ON placement.document_id=document.id
@@ -173,10 +215,11 @@ func loadPreviewEntry(ctx context.Context, tx pgx.Tx, accountID, documentVersion
 			AND placement.owner_human_actor_id=principal.id
 			AND placement.node_kind='document' AND placement.deleted_at IS NULL
 		WHERE version.id=$1
-	`, documentVersionID, accountID).Scan(
+	`, documentVersionID, accountID, sessionID).Scan(
 		&entry.tenantID, &entry.principalActorID, &entry.documentID,
 		&entry.file.Filename, &entry.file.MediaType, &entry.file.SizeBytes,
 		&entry.file.SHA256, &entry.file.ObjectKey, &entry.placementID, &entry.folderID,
+		&entry.sessionExpiresAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return previewEntry{}, ErrPreviewNotFound
@@ -262,7 +305,7 @@ func resolvePreviewSibling(ctx context.Context, tx pgx.Tx, accountID string, ent
 func (s *PreviewService) verifyToken(token string) (previewToken, bool) {
 	var signed previewToken
 	if !secretbox.Verify(s.key, previewTokenDomain, token, &signed) || signed.AccountID == "" ||
-		signed.VersionID == "" || s.now().Unix() >= signed.ExpiresAt {
+		signed.SessionID == "" || signed.VersionID == "" || s.now().Unix() >= signed.ExpiresAt {
 		return previewToken{}, false
 	}
 	return signed, true

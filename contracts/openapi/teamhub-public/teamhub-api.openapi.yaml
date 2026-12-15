@@ -4447,10 +4447,11 @@ paths:
     post:
       tags: [Documents]
       operationId: createDocumentPreviewSession
-      summary: Create a short-lived signed preview URL for the Document Version and its folder.
+      summary: Create a signed preview URL for the Document Version and its folder.
       description: >-
-        The URL cannot be revoked; it stops working when it expires or when the caller loses
-        read access to the previewed Document.
+        The URL is bound to the issuing login session; it stops working when it expires,
+        when that session ends or is revoked, or when the caller loses read access to
+        the previewed Document.
       responses:
         '201':
           description: Signed Document preview URL.

@@ -7932,7 +7932,7 @@ type DocumentPreviewSession struct {
 	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
 	ExpiresAt Timestamp `json:"expires_at"`
 
-	// PreviewUrl Service-signed short-lived capability URL. Its path begins with /v0/document-previews/ and the bearer capability is returned only in this URL; clients must not construct it. The entry serves the selected Document Version; relative paths resolve at request time against the entry's current parent folder and serve each Document's current Version. It cannot be revoked before expires_at, except by the caller losing read access to the previewed Document.
+	// PreviewUrl Service-signed capability URL. Its path begins with /v0/document-previews/ and the bearer capability is returned only in this URL; clients must not construct it. The entry serves the selected Document Version; relative paths resolve at request time against the entry's current parent folder and serve each Document's current Version. It is bound to the issuing login session and stops working when it expires, when that session ends or is revoked, or when the caller loses read access to the previewed Document.
 	PreviewUrl string `json:"preview_url"`
 }
 
