@@ -628,7 +628,7 @@ func TestKitUpdaterV4TrackFallsBackToRootWhenIneligible(t *testing.T) {
 			wantVersion:  "0.1.0.dev120",
 		},
 		{
-			name:         "v4 HTTP 403 (CloudFront missing object) falls back to root v3",
+			name:         "v4 HTTP 403 (legacy CDN missing object) falls back to root v3",
 			v4StatusCode: http.StatusForbidden,
 			wantRootHits: 1,
 			wantState:    KitUpdateStateAvailable,

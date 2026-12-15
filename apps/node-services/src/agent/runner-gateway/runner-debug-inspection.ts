@@ -280,9 +280,14 @@ export class RunnerDebugInspection {
     else waiter.reject(result.error);
   }
 
-  rejectWaitersForComputer(runnerId: string): void {
+  rejectWaitersForComputer(connection: ConnectedRunner): void {
     for (const [commandId, waiter] of this.#debugInspectionWaiters) {
-      if (waiter.command.runner_id !== runnerId) continue;
+      if (
+        waiter.command.runner_id !== connection.runnerId ||
+        waiter.command.connection_epoch !== connection.connectionEpoch
+      ) {
+        continue;
+      }
       this.#finishDebugInspection(commandId, {
         error: new LocalComputerOfflineError(),
       });

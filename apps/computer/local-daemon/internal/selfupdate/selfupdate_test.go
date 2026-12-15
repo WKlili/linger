@@ -1612,6 +1612,63 @@ func TestNewerTargetDuringPrepareIsPreparedNext(t *testing.T) {
 	}
 }
 
+func TestNewerTargetStartsImmediatelyWhenSupersededPrepareFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX handoff and directory sync are not used by Windows upgrades")
+	}
+	root, executable := installRoot(t, "lib-old")
+	release := make(chan struct{})
+	var attempts atomic.Int32
+	var resetFailures atomic.Int32
+	resetFailures.Store(-1)
+	var manager *Manager
+	stop := newStopSignal()
+	stager := &fakeStager{
+		stage: func(context.Context, StageRequest) error {
+			switch attempts.Add(1) {
+			case 1:
+				return &StageError{Stage: "download", ExitCode: 1, Err: errors.New("404 not found")}
+			case 2:
+				<-release
+				return &StageError{Stage: "verify", ExitCode: 1, Err: errors.New("checksum mismatch")}
+			default:
+				manager.mu.Lock()
+				resetFailures.Store(int32(manager.transientFailures))
+				manager.mu.Unlock()
+				return nil
+			}
+		},
+		activate: switchingActivate(t, root, "lib-new"),
+	}
+	options := testOptions(executable, &fakeAdmission{}, stager, stop.stop)
+	options.RetryDelay = time.Hour
+	options.TransientBackoff = []time.Duration{5 * time.Millisecond}
+	manager = New(options)
+
+	manager.WelcomeAccepted(context.Background(), target("2.0.0"))
+	eventually(t, func() bool { return stager.calls.Load() == 2 })
+	manager.mu.Lock()
+	priorFailures := manager.transientFailures
+	manager.mu.Unlock()
+	if priorFailures != 1 {
+		t.Fatalf("transientFailures before superseded prepare = %d, want 1", priorFailures)
+	}
+	manager.WelcomeAccepted(context.Background(), target("2.0.1"))
+	close(release)
+	stop.wait(t)
+
+	if got := resetFailures.Load(); got != 0 {
+		t.Fatalf("transientFailures at start of replacement prepare = %d, want 0", got)
+	}
+	prepared, activated := stager.targets()
+	if want := shas("2.0.0", "2.0.0", "2.0.1"); !slices.Equal(prepared, want) {
+		t.Fatalf("prepared targets = %v, want %v", prepared, want)
+	}
+	if want := shas("2.0.1"); !slices.Equal(activated, want) {
+		t.Fatalf("activated targets = %v, want %v", activated, want)
+	}
+}
+
 func TestNewerTargetWhileWaitingForIdleIsPreparedNext(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX handoff and directory sync are not used by Windows upgrades")
@@ -1636,6 +1693,140 @@ func TestNewerTargetWhileWaitingForIdleIsPreparedNext(t *testing.T) {
 	}
 	if want := shas("2.0.1"); !slices.Equal(activated, want) {
 		t.Fatalf("activated targets = %v, want %v", activated, want)
+	}
+}
+
+func TestWithdrawnTargetAbandonsFailedPrepareWithoutBackoff(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX handoff and directory sync are not used by Windows upgrades")
+	}
+	_, executable := installRoot(t, "lib-old")
+	logs := &lockedBuffer{}
+	release := make(chan struct{})
+	stager := &fakeStager{
+		stage: func(context.Context, StageRequest) error {
+			<-release
+			return &StageError{Stage: "verify", ExitCode: 1, Err: errors.New("checksum mismatch")}
+		},
+	}
+	options := testOptions(executable, &fakeAdmission{}, stager, func() {})
+	options.RetryDelay = time.Hour
+	options.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+	manager := New(options)
+
+	manager.WelcomeAccepted(context.Background(), target("2.0.0"))
+	eventually(t, func() bool { return stager.calls.Load() == 1 })
+	manager.WelcomeAccepted(context.Background(), target("lib-old"))
+	close(release)
+
+	waitForPhase(t, manager, phaseIdle)
+	manager.mu.Lock()
+	timer := manager.retryTimer
+	manager.mu.Unlock()
+	if timer != nil {
+		t.Fatal("retryTimer was scheduled after withdrawn target")
+	}
+	if got := strings.Count(logs.String(), "Computer upgrade abandoned; the target changed"); got != 1 {
+		t.Fatalf("abandonment log count = %d, want 1; logs:\n%s", got, logs.String())
+	}
+}
+
+func TestCanceledPrepareReturnsToIdle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX handoff and directory sync are not used by Windows upgrades")
+	}
+	_, executable := installRoot(t, "lib-old")
+	release := make(chan struct{})
+	stager := &fakeStager{
+		stage: func(context.Context, StageRequest) error {
+			<-release
+			return &StageError{Stage: "download", ExitCode: 1, Err: errors.New("aborted")}
+		},
+	}
+	options := testOptions(executable, &fakeAdmission{}, stager, func() {})
+	options.RetryDelay = time.Hour
+	manager := New(options)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	manager.WelcomeAccepted(ctx, target("2.0.0"))
+	eventually(t, func() bool { return stager.calls.Load() == 1 })
+	cancel()
+	close(release)
+
+	waitForPhase(t, manager, phaseIdle)
+	manager.mu.Lock()
+	timer := manager.retryTimer
+	manager.mu.Unlock()
+	if timer != nil {
+		t.Fatal("retryTimer was scheduled after canceled Prepare")
+	}
+}
+
+func TestCanceledFailReturnsToIdleWhenTargetMatches(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX handoff and directory sync are not used by Windows upgrades")
+	}
+	_, executable := installRoot(t, "lib-old")
+	options := testOptions(executable, &fakeAdmission{}, &fakeStager{}, func() {})
+	options.RetryDelay = time.Hour
+	manager := New(options)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	targetID := shas("2.0.0")[0]
+	manager.mu.Lock()
+	manager.wantTarget = StageRequest{ID: targetID}
+	manager.phase = phaseRunning
+	manager.mu.Unlock()
+
+	if retryNow := manager.fail(ctx, targetID, errors.New("boom"), false, false); retryNow {
+		t.Fatal("fail returned retryNow=true for canceled context")
+	}
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if manager.phase != phaseIdle {
+		t.Fatalf("phase = %v, want phaseIdle", manager.phase)
+	}
+	if manager.retryTimer != nil {
+		t.Fatal("retryTimer was scheduled for canceled context")
+	}
+}
+
+func TestSupersededActivatedFailureDoesNotBypassPreconditions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX handoff and directory sync are not used by Windows upgrades")
+	}
+	root, executable := installRoot(t, "lib-old")
+	logs := &lockedBuffer{}
+	var manager *Manager
+	stager := &fakeStager{
+		activate: func(context.Context, *Prepared) error {
+			// Simulate Activate switching active-bundle to a broken bundle while
+			// a newer target arrives before activated() fails in stagedBundle().
+			manager.WelcomeAccepted(context.Background(), target("2.0.1"))
+			writeFile(t, filepath.Join(root, "active-bundle"), "lib-200\n", 0o600)
+			return nil
+		},
+	}
+	options := testOptions(executable, &fakeAdmission{}, stager, func() {})
+	options.RetryDelay = 10 * time.Millisecond
+	options.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+	manager = New(options)
+
+	manager.WelcomeAccepted(context.Background(), target("2.0.0"))
+	eventually(t, func() bool {
+		return strings.Contains(logs.String(), "active-bundle does not name the running daemon's bundle")
+	})
+
+	prepared, activated := stager.targets()
+	if want := shas("2.0.0"); !slices.Equal(prepared, want) {
+		t.Fatalf("prepared targets = %v, want %v", prepared, want)
+	}
+	if want := shas("2.0.0"); !slices.Equal(activated, want) {
+		t.Fatalf("activated targets = %v, want %v", activated, want)
+	}
+	if !strings.Contains(logs.String(), "Computer upgrade failed; retrying after backoff") {
+		t.Fatalf("expected failure backoff log, got:\n%s", logs.String())
 	}
 }
 

@@ -59,6 +59,9 @@ func (d *Daemon) handleDownloadSourceCommand(ctx context.Context, stream transpo
 			Payload:         payload,
 		})
 	}
+	if request.RunnerID != d.computerID || !d.ownedBy(request.TenantID, request.OwnerActorID) {
+		return sendFailed("DOWNLOAD_SOURCE_FORBIDDEN", "This Computer does not belong to the owner.")
+	}
 	if d.downloadSourceFile == "" {
 		return sendFailed("DOWNLOAD_SOURCE_UNAVAILABLE", "Download source is not configured on this Computer.")
 	}

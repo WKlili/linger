@@ -28,6 +28,69 @@ func InspectPi(ctx context.Context, request Request) Page {
 	return Page{Status: "unavailable", ProviderKind: "pi", Reason: reason, Instructions: Instructions{Status: "unavailable", Source: "pi_session", Reason: reason, Blocks: []InstructionBlock{}}, Records: []Record{}}
 }
 
+// OpenPiTranscript opens the single regular transcript under a Pi Runtime home.
+// The caller owns the file and must validate the session header before use.
+func OpenPiTranscript(ctx context.Context, root *os.Root, sessionID string) (*os.File, os.FileInfo, error) {
+	if !threadIDRE.MatchString(sessionID) {
+		return nil, nil, fail("transcript_session_invalid")
+	}
+	directory := filepath.Join("sessions", sessionID)
+	for _, name := range []string{"sessions", directory} {
+		info, err := root.Lstat(name)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, nil, fail("transcript_unavailable")
+		}
+	}
+	dir, err := root.Open(directory)
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, err := dir.ReadDir(maxDirectoryEntries + 1)
+	closeErr := dir.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, nil, err
+	}
+	if closeErr != nil {
+		return nil, nil, closeErr
+	}
+	if len(entries) > maxDirectoryEntries {
+		return nil, nil, fail("transcript_scan_limit")
+	}
+	transcript := ""
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		if !strings.HasSuffix(entry.Name(), "_"+sessionID+".jsonl") {
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 || entry.IsDir() {
+			return nil, nil, fail("transcript_symlink")
+		}
+		if transcript != "" {
+			return nil, nil, fail("transcript_session_ambiguous")
+		}
+		transcript = filepath.Join(directory, entry.Name())
+	}
+	if transcript == "" {
+		return nil, nil, fail("transcript_unavailable")
+	}
+	named, err := root.Lstat(transcript)
+	if err != nil || !named.Mode().IsRegular() {
+		return nil, nil, fail("transcript_unavailable")
+	}
+	file, err := root.Open(transcript)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := file.Stat()
+	if err != nil || !os.SameFile(named, info) {
+		_ = file.Close()
+		return nil, nil, fail("transcript_unavailable")
+	}
+	return file, info, nil
+}
+
 func inspectPi(ctx context.Context, request Request) (Page, error) {
 	if !threadIDRE.MatchString(request.ThreadID) {
 		return Page{}, fail("transcript_session_invalid")
@@ -43,47 +106,11 @@ func inspectPi(ctx context.Context, request Request) (Page, error) {
 		return Page{}, err
 	}
 	defer root.Close()
-	directory := filepath.Join("sessions", request.ThreadID)
-	for _, name := range []string{"sessions", directory} {
-		info, err := root.Lstat(name)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return Page{}, fail("transcript_unavailable")
-		}
-	}
-	dir, err := root.Open(directory)
+	file, info, err := OpenPiTranscript(ctx, root, request.ThreadID)
 	if err != nil {
 		return Page{}, err
 	}
-	entries, err := dir.ReadDir(maxDirectoryEntries + 1)
-	closeErr := dir.Close()
-	if err != nil && !errors.Is(err, io.EOF) {
-		return Page{}, err
-	}
-	if closeErr != nil {
-		return Page{}, closeErr
-	}
-	if len(entries) > maxDirectoryEntries {
-		return Page{}, fail("transcript_scan_limit")
-	}
-	transcript := ""
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			return Page{}, err
-		}
-		if !strings.HasSuffix(entry.Name(), "_"+request.ThreadID+".jsonl") {
-			continue
-		}
-		if entry.Type()&os.ModeSymlink != 0 || entry.IsDir() {
-			return Page{}, fail("transcript_symlink")
-		}
-		if transcript != "" {
-			return Page{}, fail("transcript_session_ambiguous")
-		}
-		transcript = filepath.Join(directory, entry.Name())
-	}
-	if transcript == "" {
-		return Page{}, fail("transcript_unavailable")
-	}
+	defer file.Close()
 	var cursor *cursorPayload
 	if request.Cursor != "" {
 		cursor, err = decodeCursor(request.Cursor, request.ThreadID)
@@ -94,15 +121,6 @@ func inspectPi(ctx context.Context, request Request) (Page, error) {
 	frozen := 0
 	if cursor != nil {
 		frozen = cursor.SnapshotBytes
-	}
-	file, err := root.Open(transcript)
-	if err != nil {
-		return Page{}, err
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return Page{}, fail("transcript_unavailable")
 	}
 	count := info.Size()
 	if frozen != 0 {
@@ -171,7 +189,7 @@ func inspectPi(ctx context.Context, request Request) (Page, error) {
 	records = branch
 	instructions := Instructions{Status: "unavailable", Source: "pi_session", Reason: "Native session has no instruction snapshot", Blocks: []InstructionBlock{}}
 	sections := make(map[string]InstructionBlock)
-	turnLinks := readTurnLinks(root, filepath.Join(directory, turnLinksFileName))
+	turnLinks := readTurnLinks(root, filepath.Join("sessions", request.ThreadID, turnLinksFileName))
 	turn := ""
 	for i := range records {
 		item := &records[i]

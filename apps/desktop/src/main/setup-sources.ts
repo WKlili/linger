@@ -537,12 +537,17 @@ export class BackgroundModel {
             const incomingRate = count(line.bytesPerSecond);
             const incomingPhase =
               line.phase === "verify" ? "verify" : "download";
-            const merged = steadyModelDownload(steady, "downloading", {
-              bytes_per_second: incomingRate,
-              done_bytes: incomingCompleted,
-              step: incomingPhase,
-              total_bytes: incomingTotal ?? 0,
-            });
+            const merged = steadyModelDownload(
+              steady,
+              "downloading",
+              {
+                bytes_per_second: incomingRate,
+                done_bytes: incomingCompleted,
+                step: incomingPhase,
+                total_bytes: incomingTotal ?? 0,
+              },
+              { nowMs: Date.now() },
+            );
             if (!merged) return;
             steady = merged;
             const rate = merged.verifying

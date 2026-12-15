@@ -221,6 +221,7 @@ type TtsLibrary struct {
 	polling            bool
 	mutationSeq        uint64
 	jobs               map[string]int
+	downloadTracker    *downloadProgressTracker
 	current            *wire.LocalTtsSnapshot
 	lastRefreshAt      time.Time
 	ttsSupport         speechSupportState
@@ -280,6 +281,7 @@ func NewTts(options TtsOptions) *TtsLibrary {
 		ctx:              ctx,
 		stop:             stop,
 		jobs:             make(map[string]int),
+		downloadTracker:  newDownloadProgressTracker(defaultDownloadStallGrace),
 		voicesCache:      make(map[string][]wire.LocalTtsVoice),
 	}
 	if t.progressInterval <= 0 {
@@ -390,8 +392,21 @@ func ttsUnavailable(code, detail string, now time.Time) wire.LocalTtsSnapshot {
 	}
 }
 
+func (t *TtsLibrary) pruneDownloadTrackerLocked(snapshot *wire.LocalTtsSnapshot) {
+	activeDownloads := make(map[string]struct{})
+	if snapshot != nil && snapshot.Available {
+		for i := range snapshot.Models {
+			if snapshot.Models[i].State == "downloading" {
+				activeDownloads[snapshot.Models[i].ID] = struct{}{}
+			}
+		}
+	}
+	t.downloadTracker.prune(activeDownloads)
+}
+
 func (t *TtsLibrary) commitAndPublish(snapshot wire.LocalTtsSnapshot) {
 	t.publisher.commitAndPublish(&t.mu, &t.closed, &t.current, t.publish, snapshot, func() {
+		t.pruneDownloadTrackerLocked(t.current)
 		if snapshot.Available {
 			t.lastRefreshAt = t.now()
 		}
@@ -594,9 +609,10 @@ func (t *TtsLibrary) refreshLocked(ctx context.Context) wire.LocalTtsSnapshot {
 			snap,
 			func() bool { return t.mutationSeq == startMutationSeq },
 			func(prev, next *wire.LocalTtsSnapshot) {
-				preserveSupervisedTtsDownloadsLocked(prev, next, t.jobs)
+				preserveSupervisedTtsDownloadsLocked(prev, next, t.jobs, t.downloadTracker, t.now())
 			},
 			func() {
+				t.pruneDownloadTrackerLocked(t.current)
 				if snap.Available {
 					t.lastRefreshAt = t.now()
 				}
@@ -760,7 +776,7 @@ func (t *TtsLibrary) applyDiskAdoptedJobs(jobs []diskSidecarJob) {
 		t.progressInterval,
 		t.publish,
 		func(snapshot *wire.LocalTtsSnapshot) (bool, bool) {
-			return applyDiskTtsJobs(snapshot, jobs, t.jobs, t.now())
+			return applyDiskTtsJobsWithTracker(snapshot, jobs, t.jobs, t.downloadTracker, t.now())
 		},
 	)
 }
@@ -769,6 +785,16 @@ func applyDiskTtsJobs(
 	snapshot *wire.LocalTtsSnapshot,
 	jobs []diskSidecarJob,
 	supervised map[string]int,
+	now time.Time,
+) (changed, immediate bool) {
+	return applyDiskTtsJobsWithTracker(snapshot, jobs, supervised, nil, now)
+}
+
+func applyDiskTtsJobsWithTracker(
+	snapshot *wire.LocalTtsSnapshot,
+	jobs []diskSidecarJob,
+	supervised map[string]int,
+	tracker *downloadProgressTracker,
 	now time.Time,
 ) (changed, immediate bool) {
 	if snapshot == nil || !snapshot.Available {
@@ -792,14 +818,14 @@ func applyDiskTtsJobs(
 			if model.Download != nil {
 				prevStep = model.Download.Step
 			}
-			merged := mergeSpeechDownloadProgress(model.Download, &wire.LocalSpeechDownloadProgress{
+			merged := mergeSpeechDownloadProgressWithTracker(tracker, model.ID, model.Download, &wire.LocalSpeechDownloadProgress{
 				Step:           job.Step,
 				DoneBytes:      job.DoneBytes,
 				TotalBytes:     job.TotalBytes,
 				BytesPerSecond: job.BytesPerSecond,
 				Source:         job.Source,
 				Connections:    cloneUint64Ptr(job.Connections),
-			})
+			}, now)
 			if model.State == "downloading" &&
 				speechDownloadProgressEqual(model.Download, merged) &&
 				model.Error == nil {
@@ -1369,6 +1395,7 @@ func (t *TtsLibrary) superviseStreamingAction(actionName, modelID string, doneCh
 		refresh:          func(ctx context.Context) { t.Refresh(ctx) },
 		refreshOnSuccess: refreshOnSuccess,
 		onProgress:       func(ev speechEventLine) { t.applyProgressEvent(actionName, modelID, ev) },
+		onReleaseLocked:  func() { t.downloadTracker.clear(modelID) },
 	})
 }
 
@@ -1388,12 +1415,16 @@ func (t *TtsLibrary) applyProgressEvent(actionName, fallbackModelID string, ev s
 		t.progressInterval,
 		t.publish,
 		func(snapshot *wire.LocalTtsSnapshot) (bool, bool) {
-			return applyTtsProgress(snapshot, actionName, fallbackModelID, ev, t.now())
+			return applyTtsProgressWithTracker(snapshot, actionName, fallbackModelID, ev, t.downloadTracker, t.now())
 		},
 	)
 }
 
 func applyTtsProgress(snapshot *wire.LocalTtsSnapshot, actionName, fallbackModelID string, ev speechEventLine, now time.Time) (changed bool, immediate bool) {
+	return applyTtsProgressWithTracker(snapshot, actionName, fallbackModelID, ev, nil, now)
+}
+
+func applyTtsProgressWithTracker(snapshot *wire.LocalTtsSnapshot, actionName, fallbackModelID string, ev speechEventLine, tracker *downloadProgressTracker, now time.Time) (changed bool, immediate bool) {
 	if snapshot == nil || !snapshot.Available {
 		return false, false
 	}
@@ -1423,7 +1454,7 @@ func applyTtsProgress(snapshot *wire.LocalTtsSnapshot, actionName, fallbackModel
 				prevStep = model.Download.Step
 				prevDownload = model.Download
 			}
-			merged := mergeSpeechDownloadProgress(prevDownload, buildSidecarDownloadProgress(dlStep, ev))
+			merged := mergeSpeechDownloadProgressWithTracker(tracker, model.ID, prevDownload, buildSidecarDownloadProgress(dlStep, ev), now)
 			if prevState == "downloading" && model.Error == nil && speechDownloadProgressEqual(model.Download, merged) {
 				return false, false
 			}
@@ -1449,6 +1480,7 @@ func applyTtsProgress(snapshot *wire.LocalTtsSnapshot, actionName, fallbackModel
 			model.Active = true
 			model.Download = nil
 			model.Error = nil
+			tracker.clear(model.ID)
 			if snapshot.Runtime != nil {
 				snapshot.Runtime.State = "loading"
 				snapshot.Runtime.ActiveModel = id

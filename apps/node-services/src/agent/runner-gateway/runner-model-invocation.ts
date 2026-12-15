@@ -22,6 +22,7 @@ import {
   type ModelWork,
 } from "./model-queue.js";
 import type {
+  ConnectedRunner,
   RunnerGatewayContext,
   RunnerGatewayControllers,
 } from "./runner-gateway-context.js";
@@ -351,14 +352,16 @@ export class RunnerModelInvocation {
     return alreadyYielding + candidates.length;
   }
 
-  rejectWaitersForComputer(runnerId: string): void {
+  rejectWaitersForComputer(connection: ConnectedRunner): void {
     for (const [invokeId, call] of this.#inFlight) {
-      if (call.runnerId !== runnerId) continue;
+      if (
+        call.runnerId !== connection.runnerId ||
+        call.connectionEpoch !== connection.connectionEpoch
+      ) {
+        continue;
+      }
       this.#finish(invokeId, { error: new LocalComputerOfflineError() });
     }
-    this.owners
-      .queue()
-      .rejectWaiters(runnerId, new LocalComputerOfflineError());
   }
 
   #assertAvailable(

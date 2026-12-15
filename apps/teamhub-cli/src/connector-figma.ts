@@ -194,8 +194,9 @@ export const figmaCommandDefinitions: CommandDefinition[] = (
   }),
 );
 function figmaNode(value: string): string {
-  const node = value.replace(/^(\d+)-(\d+)$/u, "$1:$2");
-  if (!/^\d+:\d+$/u.test(node)) usage("Use a node ID such as 1:2 or 1-2.");
+  const node = value.replaceAll("-", ":");
+  if (!/^(?:\d+:\d+|I\d+:\d+(?:;\d+:\d+)+)$/u.test(node))
+    usage("Use a node ID such as 1:2 or a nested instance ID.");
   return node;
 }
 export function figmaTarget(value: string): {
@@ -391,7 +392,7 @@ async function executeFigma(
         ? String(input.output)
         : path.join(
             String(input.output),
-            `${id.replaceAll(":", "-")}.${displayText(input.format)}`,
+            `${id.replaceAll(":", "-").replaceAll(";", "_")}.${displayText(input.format)}`,
           );
     files.push({
       nodeId: id,

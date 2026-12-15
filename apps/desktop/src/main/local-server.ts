@@ -12,6 +12,7 @@ import {
   constants as fsConstants,
   copyFile,
   cp,
+  lstat,
   mkdir,
   readdir,
   readFile,
@@ -65,9 +66,11 @@ import {
 import {
   localmodelsToolEnvironment,
   localmodelsToolFromEnvironment,
+  type LocalmodelsComputerTool,
 } from "@linger/local-installation/localmodels-computer";
 import {
   bundledToolArchivePath,
+  configuredDevTool,
   ensureLocalmodelsTool,
   localmodelsBaseDirectory,
   localmodelsStateDirectory,
@@ -770,6 +773,7 @@ export class LocalServerModule implements Module {
   #resuming = false;
   #activeResume: Promise<void> | undefined;
   #activeReconcile: Promise<void> | undefined;
+  readonly #activeBackgroundTools = new Set<Promise<void>>();
   #busyCount = 0;
   #started = false;
   #running: Promise<void> | undefined;
@@ -808,6 +812,7 @@ export class LocalServerModule implements Module {
   #backgroundTool:
     | { home: string; controller: AbortController; promise: Promise<void> }
     | undefined;
+  #runtimeToolVerifiedByInstaller = false;
   #abortedStaging = new WeakSet<Promise<void>>();
   #prestage: PrestageTask | undefined;
   readonly #prestageSettling = new Map<string, Promise<unknown>>();
@@ -1257,9 +1262,11 @@ export class LocalServerModule implements Module {
   }
 
   async #waitForInFlightResume(waitMs = RESUME_ABORT_WAIT_MS): Promise<void> {
-    const active = [this.#activeResume, this.#activeReconcile].filter(
-      (task): task is Promise<void> => task !== undefined,
-    );
+    const active = [
+      this.#activeResume,
+      this.#activeReconcile,
+      ...this.#activeBackgroundTools,
+    ].filter((task): task is Promise<void> => task !== undefined);
     if (active.length === 0) return;
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -3071,6 +3078,9 @@ export class LocalServerModule implements Module {
             : this.#runtimeOf(installer, lookupSignal),
         );
         const preferredRuntime = setupRuntime(runtime.setupChoice);
+        this.#runtimeToolVerifiedByInstaller = Boolean(
+          localmodelsToolFromEnvironment(runtime.environment),
+        );
         this.#ctx?.config.update({
           runtimeEnvironment: runtime.environment,
           ...(preferredRuntime ? { preferredRuntime } : {}),
@@ -3502,20 +3512,29 @@ export class LocalServerModule implements Module {
     if (this.#recoverySuspendCount === 1) {
       this.#recoveryGraceAbort?.abort();
       this.#cancelBackgroundReconcile();
+      void this.#cancelBackgroundLocalmodelsTool();
       this.#ctx?.log.info("local_server.recovery_suspended", { reason });
     }
     if (this.#recoveryPromise) {
       await this.#recoveryPromise.catch(() => undefined);
       // An already-in-flight resume could finish via fast-ready and spawn a
-      // background reconcile right before settling; cancel it before yielding.
+      // background reconcile or kit staging right before settling; cancel both
+      // before yielding.
       this.#cancelBackgroundReconcile();
+      void this.#cancelBackgroundLocalmodelsTool();
     }
-    // Also wait boundedly for any in-flight startup/retry resume or aborted
-    // background reconcile child process to exit and release `operation.sqlite`
-    // before the V2 transition invokes installer commands.
+    // Also wait boundedly for any in-flight startup/retry resume, aborted
+    // background reconcile child process, or aborted background localmodels
+    // staging task to unwind and release locks before the V2 transition
+    // invokes installer commands.
     await this.#waitForInFlightResume(SUSPEND_RESUME_WAIT_MS);
-    if (this.#activeReconcile) {
+    if (
+      this.#activeReconcile ||
+      this.#backgroundTool ||
+      this.#activeBackgroundTools.size > 0
+    ) {
       this.#cancelBackgroundReconcile();
+      void this.#cancelBackgroundLocalmodelsTool();
       await this.#waitForInFlightResume(RESUME_ABORT_WAIT_MS);
     }
     let released = false;
@@ -3541,6 +3560,7 @@ export class LocalServerModule implements Module {
     this.#beforeResumeBlocked = true;
     this.#recoveryGraceAbort?.abort();
     this.#cancelBackgroundReconcile();
+    void this.#cancelBackgroundLocalmodelsTool();
     this.#set("failed", reason);
     this.#ctx
       ?.get<WindowManagerModule>("WindowManager")
@@ -6447,7 +6467,7 @@ export class LocalServerModule implements Module {
     } else {
       this.#localModelsDegraded = undefined;
     }
-    this.#adoptRuntime(outcome.runtime);
+    await this.#adoptRuntime(outcome.runtime);
     const { source, origin } = outcome.details ?? {};
     return {
       ...(typeof source === "string" ? { source } : {}),
@@ -6468,8 +6488,12 @@ export class LocalServerModule implements Module {
 
   // Every resume reports the runtime and localmodels tool paths, so an
   // install from before the Computer knew one gains it. A change restarts
-  // the Computer once its running tasks end.
-  #adoptRuntime(runtime: InstanceRuntime | undefined): boolean {
+  // the Computer once its running tasks end. When --resume skips staging a
+  // newly pinned kit (installIfMissing: false on BYOK/Subscription), preserve
+  // existing verified LINGER_LOCALMODELS_* paths instead of wiping them so
+  // offline upgrades never lose a working kit and online upgrades avoid an
+  // intermediate disabled daemon boot.
+  async #adoptRuntime(runtime: InstanceRuntime | undefined): Promise<boolean> {
     const ctx = this.#ctx;
     if (
       !ctx ||
@@ -6480,17 +6504,34 @@ export class LocalServerModule implements Module {
       )
     )
       return false;
-    if (
-      isDeepStrictEqual(
-        ctx.config.get().runtimeEnvironment ?? {},
-        runtime.environment,
-      )
-    )
+    const previousEnv = ctx.config.get().runtimeEnvironment ?? {};
+    let nextEnv: Record<string, string> = { ...runtime.environment };
+    const adoptedTool = Boolean(localmodelsToolFromEnvironment(nextEnv));
+    this.#runtimeToolVerifiedByInstaller = adoptedTool;
+    let preservedTool = false;
+    if (!adoptedTool) {
+      const previousTool = localmodelsToolFromEnvironment(previousEnv);
+      if (previousTool && (await isExistingLocalmodelsTool(previousTool))) {
+        nextEnv = {
+          ...nextEnv,
+          ...localmodelsToolEnvironment(previousTool),
+        };
+        preservedTool = true;
+      }
+    }
+    if (isDeepStrictEqual(previousEnv, nextEnv)) {
+      if (preservedTool) {
+        ctx.log.info("local_server.runtime_tool_preserved", {
+          module_dir: nextEnv.LINGER_LOCALMODELS_MODULE_DIR,
+        });
+      }
       return false;
-    ctx.config.update({ runtimeEnvironment: runtime.environment });
+    }
+    ctx.config.update({ runtimeEnvironment: nextEnv });
     ctx.log.info("local_server.runtime", {
       runtime: runtime.setupChoice,
-      keys: Object.keys(runtime.environment),
+      keys: Object.keys(nextEnv),
+      ...(preservedTool ? { preservedTool: true } : {}),
     });
     ctx.bus.emit("computer.runtime");
     return true;
@@ -6508,12 +6549,25 @@ export class LocalServerModule implements Module {
   // kit during setup and resume so Ready never stalls on the network. Stage the
   // pinned kit asynchronously afterward and hand its paths to ComputerDaemon
   // when idle so local models, speech, TTS, and decoupled kit updates still
-  // become available once online.
+  // become available once online. When an older working kit was preserved
+  // across an upgrade, still run so online upgrades stage and switch atomically
+  // to the newly pinned kit.
   #scheduleBackgroundLocalmodelsTool(home: string): void {
     const ctx = this.#ctx;
-    if (!ctx || this.#abort.signal.aborted) return;
-    if (localmodelsToolFromEnvironment(ctx.config.get().runtimeEnvironment))
+    if (
+      !ctx ||
+      this.#abort.signal.aborted ||
+      this.#recoverySuspendCount > 0 ||
+      this.#beforeResumeBlocked
+    ) {
       return;
+    }
+    if (
+      this.#runtimeToolVerifiedByInstaller &&
+      localmodelsToolFromEnvironment(ctx.config.get().runtimeEnvironment)
+    ) {
+      return;
+    }
     const normalizedHome = path.resolve(home);
     if (
       this.#backgroundTool &&
@@ -6533,10 +6587,12 @@ export class LocalServerModule implements Module {
         });
       })
       .finally(() => {
+        this.#activeBackgroundTools.delete(promise);
         if (this.#backgroundTool?.controller === controller) {
           this.#backgroundTool = undefined;
         }
       });
+    this.#activeBackgroundTools.add(promise);
     this.#backgroundTool = { home: normalizedHome, controller, promise };
   }
 
@@ -6544,6 +6600,14 @@ export class LocalServerModule implements Module {
     home: string,
     signal: AbortSignal,
   ): Promise<void> {
+    if (
+      signal.aborted ||
+      this.#recoverySuspendCount > 0 ||
+      this.#beforeResumeBlocked
+    ) {
+      return;
+    }
+    if (configuredDevTool()) return;
     const distributionFile = path.join(
       this.#options.installerDirectory,
       "distribution.json",
@@ -6577,7 +6641,13 @@ export class LocalServerModule implements Module {
     await privateDirectory(baseDirectory);
     if (signal.aborted) return;
     const record = await this.#readRecord();
-    if (signal.aborted) return;
+    if (
+      signal.aborted ||
+      this.#recoverySuspendCount > 0 ||
+      this.#beforeResumeBlocked
+    ) {
+      return;
+    }
     const currentConfig = this.#ctx?.config.get();
     if (
       !this.#ctx ||
@@ -6585,8 +6655,7 @@ export class LocalServerModule implements Module {
       record?.home !== home ||
       currentConfig.serverUrl === undefined ||
       !sameOrigin(currentConfig.serverUrl, record.origin) ||
-      !currentConfig.computerId ||
-      localmodelsToolFromEnvironment(currentConfig.runtimeEnvironment)
+      !currentConfig.computerId
     ) {
       return;
     }
@@ -6599,10 +6668,27 @@ export class LocalServerModule implements Module {
         baseDirectory,
       }),
     };
-    this.#ctx.config.update({ runtimeEnvironment: nextEnvironment });
+    const sameEnvironment = isDeepStrictEqual(
+      currentConfig.runtimeEnvironment ?? {},
+      nextEnvironment,
+    );
+    const repairedInPlace = sameEnvironment && tool.changed === true;
+    this.#runtimeToolVerifiedByInstaller = true;
+    if (sameEnvironment && !repairedInPlace) {
+      return;
+    }
+    const version =
+      effective.active?.manifest.version ?? effective.source.version;
+    if (!sameEnvironment) {
+      this.#ctx.config.update({ runtimeEnvironment: nextEnvironment });
+    }
     this.#ctx.log.info("local_server.background_tool_ready", {
       sha256: effective.source.sha256.slice(0, 12),
       origin: effective.origin,
+      ...(version ? { version } : {}),
+      reason: effective.reason,
+      retiredStale: effective.retiredStale,
+      ...(repairedInPlace ? { repaired: true } : {}),
       ms: Date.now() - startedAt,
     });
     this.#ctx.bus.emit("computer.runtime");
@@ -9288,6 +9374,45 @@ function normalizeRequestedAt(
     requestedAt >= 0
     ? Math.trunc(requestedAt)
     : undefined;
+}
+
+const KIT_SHA256_DIR_PATTERN = /^[a-f0-9]{64}$/;
+
+function kitDirForModuleDirectory(moduleDirectory: string): string | undefined {
+  let current = path.resolve(moduleDirectory);
+  for (let depth = 0; depth < 3; depth += 1) {
+    if (KIT_SHA256_DIR_PATTERN.test(path.basename(current))) {
+      return current;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return undefined;
+}
+
+async function isExistingLocalmodelsTool(
+  tool: LocalmodelsComputerTool,
+): Promise<boolean> {
+  const [pyInfo, modInfo] = await Promise.all([
+    stat(tool.python).catch(() => undefined),
+    stat(tool.moduleDirectory).catch(() => undefined),
+  ]);
+  if (!pyInfo?.isFile() || !modInfo?.isDirectory()) return false;
+  const kitDir = kitDirForModuleDirectory(tool.moduleDirectory);
+  if (kitDir) {
+    const manifestInfo = await lstat(path.join(kitDir, "tool.json")).catch(
+      () => undefined,
+    );
+    if (
+      !manifestInfo ||
+      manifestInfo.isSymbolicLink() ||
+      !manifestInfo.isFile()
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 const raceAbort = <T>(promise: Promise<T>, signal: AbortSignal): Promise<T> => {

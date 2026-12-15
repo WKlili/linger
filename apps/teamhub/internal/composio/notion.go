@@ -248,6 +248,7 @@ type notionBlock struct {
 	Bulleted    notionRichText  `json:"bulleted_list_item"`
 	Numbered    notionRichText  `json:"numbered_list_item"`
 	ToDo        notionTodo      `json:"to_do"`
+	Toggle      notionRichText  `json:"toggle"`
 	Quote       notionRichText  `json:"quote"`
 	Callout     notionRichText  `json:"callout"`
 	Code        notionRichText  `json:"code"`
@@ -283,6 +284,8 @@ func notionBlockLine(block notionBlock) string {
 			marker = "- [x] "
 		}
 		return marker + notionRichPlain(block.ToDo.notionRichText)
+	case "toggle":
+		return notionRichPlain(block.Toggle)
 	case "quote":
 		return "> " + notionRichPlain(block.Quote)
 	case "callout":

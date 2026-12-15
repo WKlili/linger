@@ -168,6 +168,10 @@ func piSessionHeaderMatches(path, id, resolvedDir string) bool {
 		return false
 	}
 	defer file.Close()
+	return piSessionHeaderValid(file, id, resolvedDir)
+}
+
+func piSessionHeaderValid(file io.Reader, id, resolvedDir string) bool {
 	var header struct {
 		Type string `json:"type"`
 		ID   string `json:"id"`

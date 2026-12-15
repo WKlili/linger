@@ -180,6 +180,27 @@ describe("precomputed document and skill token maps", () => {
     );
   });
 
+  it("strips the document separator from token edges and falls back on punctuation-only names", () => {
+    const documents = [
+      { documentId: "doc-a", name: "Launch plan!", updatedAt: "" },
+      { documentId: "doc-b", name: "!!!", updatedAt: "" },
+      { documentId: "doc-c", name: "review (draft)", updatedAt: "" },
+      { documentId: "doc-d", name: "---", updatedAt: "" },
+      { documentId: "doc-e", name: "- Launch plan!", updatedAt: "" },
+    ];
+    // The trailing punctuation becomes a trailing separator, which must not
+    // survive into the token; a name with no letters at all falls back.
+    expect(documents.map((doc) => formatDocumentToken(doc, documents))).toEqual(
+      [
+        "@Launch_plan",
+        "@document",
+        "@review__draft",
+        "@document_2",
+        "@Launch_plan_2",
+      ],
+    );
+  });
+
   it("disambiguates skill tokens per Agent without cross-Agent collisions", () => {
     const skills: MessageSkillOption[] = [
       {

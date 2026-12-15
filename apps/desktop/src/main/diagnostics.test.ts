@@ -923,4 +923,260 @@ describe("collectDiagnostics", () => {
       "schema",
     ]);
   });
+
+  it("collects bounded redacted daemon job streams, localmodels domain jobs, runtime state, and kit records", async () => {
+    const root = tempDirectory();
+    const userHome = path.join(root, "people", "alex");
+    const userData = path.join(root, "userData");
+    const home = path.join(userHome, ".linger");
+    const output = path.join(root, "out");
+    mkdirSync(output);
+
+    const speechSecret = "speech-loopback-secret-9988";
+    write(
+      path.join(home, "runtime", "localmodels", "state", "speech", "api-key"),
+      `${speechSecret}\n`,
+    );
+
+    // Oversized daemon job JSONL stream (> 256 KiB) with secret + home path.
+    const bigPrefix = `${"x".repeat(MAX_LOCALMODELS_BYTES + 4096)}\n`;
+    write(
+      path.join(
+        userData,
+        "computer",
+        "state",
+        "local-models",
+        "jobs",
+        "active-download.jsonl",
+      ),
+      `${bigPrefix}{"phase":"download","done":28991029248,"bytes_per_second":0,"token":"tok-secret-1","home":"${home}","echo":"${speechSecret}"}\n`,
+    );
+
+    // Domain job JSON and optional .log files across library, speech, tts.
+    for (const domain of ["library", "speech", "tts"]) {
+      write(
+        path.join(
+          home,
+          "runtime",
+          "localmodels",
+          "state",
+          domain,
+          "jobs",
+          `${domain}-job.json`,
+        ),
+        JSON.stringify({ domain, state: "downloading", bytes_per_second: 0 }),
+      );
+      write(
+        path.join(
+          home,
+          "runtime",
+          "localmodels",
+          "state",
+          domain,
+          "jobs",
+          `${domain}-job.log`,
+        ),
+        `${domain} stall trace at ${home}\n`,
+      );
+    }
+
+    // State region.json and runtime-index.json.
+    write(
+      path.join(home, "runtime", "localmodels", "state", "region.json"),
+      JSON.stringify({ region: "cn", method: "probe" }),
+    );
+    write(
+      path.join(home, "runtime", "localmodels", "state", "runtime-index.json"),
+      JSON.stringify({ schema: "localmodels.runtime-index/v1", models: {} }),
+    );
+
+    // Kit records under <linger-home>/tools/localmodels/{active,bundled,rejected}.json.
+    write(
+      path.join(home, "tools", "localmodels", "active.json"),
+      JSON.stringify({
+        schema: "linger.localmodels-active/v1",
+        kitDir: path.join(home, "tools", "localmodels", "a".repeat(64)),
+      }),
+    );
+    write(
+      path.join(home, "tools", "localmodels", "bundled.json"),
+      JSON.stringify({
+        schema: "linger.localmodels-bundled/v1",
+        version: "0.2.0",
+        kitDir: path.join(home, "tools", "localmodels", "b".repeat(64)),
+      }),
+    );
+    write(
+      path.join(home, "tools", "localmodels", "rejected.json"),
+      JSON.stringify({ schema: "linger.localmodels-rejected/v1", entries: [] }),
+    );
+
+    // Symlink in jobs directory must be skipped.
+    const outsideSecret = path.join(root, "outside.json");
+    write(outsideSecret, '{"outside":"should-not-bundle"}');
+    symlinkSync(
+      outsideSecret,
+      path.join(
+        home,
+        "runtime",
+        "localmodels",
+        "state",
+        "library",
+        "jobs",
+        "linked.json",
+      ),
+    );
+
+    const { file } = await collectDiagnostics({
+      userData,
+      homes: [home],
+      output,
+      summary: { version: "0.2.5" },
+      userHome,
+    });
+    const entries = unzip(file);
+
+    const stream = entries.get(
+      "desktop/computer/state/local-models/jobs/active-download.jsonl",
+    );
+    expect(stream).toBeDefined();
+    expect(stream).toContain("[first ");
+    expect(stream).toContain('"bytes_per_second":0');
+    expect(stream).not.toContain("tok-secret-1");
+    expect(stream).not.toContain(speechSecret);
+    expect(stream).not.toContain(userHome);
+
+    for (const expected of [
+      "linger-home/runtime/localmodels/state/library/jobs/library-job.json",
+      "linger-home/runtime/localmodels/state/library/jobs/library-job.log",
+      "linger-home/runtime/localmodels/state/speech/jobs/speech-job.json",
+      "linger-home/runtime/localmodels/state/speech/jobs/speech-job.log",
+      "linger-home/runtime/localmodels/state/tts/jobs/tts-job.json",
+      "linger-home/runtime/localmodels/state/tts/jobs/tts-job.log",
+      "linger-home/runtime/localmodels/state/region.json",
+      "linger-home/runtime/localmodels/state/runtime-index.json",
+      "linger-home/tools/localmodels/active.json",
+      "linger-home/tools/localmodels/bundled.json",
+      "linger-home/tools/localmodels/rejected.json",
+    ]) {
+      expect(entries.has(expected), `missing ${expected}`).toBe(true);
+    }
+    expect(
+      entries.has(
+        "linger-home/runtime/localmodels/state/library/jobs/linked.json",
+      ),
+    ).toBe(false);
+    expect(
+      entries.has("linger-home/runtime/localmodels/state/speech/api-key"),
+    ).toBe(false);
+    expect(
+      entries.get("linger-home/tools/localmodels/bundled.json"),
+    ).not.toContain(userHome);
+  });
+
+  it("rejects symlinked parent directories for daemon jobs, localmodels jobs, and tools/localmodels", async () => {
+    const root = tempDirectory();
+    const userData = path.join(root, "userData");
+    const home = path.join(root, ".linger");
+    const output = path.join(root, "out");
+    const outsideDaemonJobs = path.join(root, "outside-daemon-jobs");
+    const outsideLibraryJobs = path.join(root, "outside-library-jobs");
+    const outsideSpeechState = path.join(root, "outside-speech-state");
+    const outsideTools = path.join(root, "outside-tools");
+
+    write(
+      path.join(outsideDaemonJobs, "escape.jsonl"),
+      '{"secret":"outside-daemon-stream"}\n',
+    );
+    write(
+      path.join(outsideLibraryJobs, "escape-lib.json"),
+      '{"secret":"outside-library-job"}\n',
+    );
+    write(
+      path.join(outsideLibraryJobs, "escape-lib.log"),
+      "outside-library-log-line\n",
+    );
+    write(
+      path.join(outsideSpeechState, "jobs", "escape-speech.json"),
+      '{"secret":"outside-speech-job"}\n',
+    );
+    write(
+      path.join(outsideTools, "active.json"),
+      '{"secret":"outside-active-kit"}\n',
+    );
+    write(
+      path.join(outsideTools, "bundled.json"),
+      '{"secret":"outside-bundled-kit"}\n',
+    );
+    write(
+      path.join(outsideTools, "rejected.json"),
+      '{"secret":"outside-rejected-kit"}\n',
+    );
+
+    mkdirSync(path.join(userData, "computer", "state", "local-models"), {
+      recursive: true,
+    });
+    mkdirSync(path.join(home, "runtime", "localmodels", "state", "library"), {
+      recursive: true,
+    });
+    mkdirSync(path.join(home, "tools"), { recursive: true });
+    mkdirSync(output, { recursive: true });
+
+    const dirLinkType = process.platform === "win32" ? "junction" : "dir";
+    symlinkSync(
+      outsideDaemonJobs,
+      path.join(userData, "computer", "state", "local-models", "jobs"),
+      dirLinkType,
+    );
+    symlinkSync(
+      outsideLibraryJobs,
+      path.join(home, "runtime", "localmodels", "state", "library", "jobs"),
+      dirLinkType,
+    );
+    symlinkSync(
+      outsideSpeechState,
+      path.join(home, "runtime", "localmodels", "state", "speech"),
+      dirLinkType,
+    );
+    symlinkSync(
+      outsideTools,
+      path.join(home, "tools", "localmodels"),
+      dirLinkType,
+    );
+
+    const { file } = await collectDiagnostics({
+      userData,
+      homes: [home],
+      output,
+      summary: { version: "0.2.5" },
+      userHome: root,
+    });
+    const entries = unzip(file);
+
+    for (const forbidden of [
+      "desktop/computer/state/local-models/jobs/escape.jsonl",
+      "linger-home/runtime/localmodels/state/library/jobs/escape-lib.json",
+      "linger-home/runtime/localmodels/state/library/jobs/escape-lib.log",
+      "linger-home/runtime/localmodels/state/speech/jobs/escape-speech.json",
+      "linger-home/tools/localmodels/active.json",
+      "linger-home/tools/localmodels/bundled.json",
+      "linger-home/tools/localmodels/rejected.json",
+    ]) {
+      expect(entries.has(forbidden), `unexpected entry ${forbidden}`).toBe(
+        false,
+      );
+    }
+    const allContent = [...entries.values()].join("\n");
+    for (const leaked of [
+      "outside-daemon-stream",
+      "outside-library-job",
+      "outside-library-log-line",
+      "outside-speech-job",
+      "outside-active-kit",
+      "outside-bundled-kit",
+      "outside-rejected-kit",
+    ]) {
+      expect(allContent).not.toContain(leaked);
+    }
+  });
 });

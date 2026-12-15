@@ -1750,3 +1750,77 @@ func TestBootstrapDiskFastPathFencedByStopAllDuringPropsProbe(t *testing.T) {
 		t.Fatalf("fresh BootstrapDiskFastPath missing provider in models.json: %+v", providers)
 	}
 }
+
+func TestLibraryDownloadPostFinalVerifyRetryExitsVerifyAndSurfacesStall(t *testing.T) {
+	fake := newFakeTool(t)
+	const modelID = "qwen3-4b:Q4_K_M"
+	fake.write("status.json", status(model(modelID, "absent")))
+
+	gateRetry := filepath.Join(fake.state, "retry-gate")
+	gateFinish := filepath.Join(fake.state, "finish-gate")
+	for _, path := range []string{gateRetry, gateFinish} {
+		if err := os.WriteFile(path, []byte("hold"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() {
+		_ = os.Remove(gateRetry)
+		_ = os.Remove(gateFinish)
+	}()
+
+	idleAfter, _ := json.Marshal(status(model(modelID, "idle")))
+	fake.script("download", fakeScript{
+		Lines: []fakeLine{
+			{Line: json.RawMessage(`{"schema":"localmodels.library-event/v1","event":"progress","model":"qwen3-4b:Q4_K_M","phase":"download","done":1000000000,"total":1000000000,"bytes_per_second":20000000,"source":"modelscope"}`)},
+			{DelayMS: 30, Line: json.RawMessage(`{"schema":"localmodels.library-event/v1","event":"progress","model":"qwen3-4b:Q4_K_M","phase":"verify","done":1000000000,"total":1000000000,"bytes_per_second":0,"source":"modelscope"}`)},
+			{WaitFile: "retry-gate", Line: json.RawMessage(`{"schema":"localmodels.library-event/v1","event":"progress","model":"qwen3-4b:Q4_K_M","phase":"download","done":200000000,"total":1000000000,"bytes_per_second":15000000,"source":"modelscope"}`)},
+			{DelayMS: 220, Line: json.RawMessage(`{"schema":"localmodels.library-event/v1","event":"progress","model":"qwen3-4b:Q4_K_M","phase":"download","done":200000000,"total":1000000000,"bytes_per_second":0,"source":"modelscope"}`)},
+			{WaitFile: "finish-gate", Line: json.RawMessage(`{"schema":"localmodels.library-event/v1","event":"result","ok":true,"model":{"id":"qwen3-4b:Q4_K_M"}}`)},
+		},
+		StatusAfter: idleAfter,
+	})
+
+	record := &recorder{}
+	lib := newLibrary(t, fake, record, 20*time.Millisecond)
+	lib.mu.Lock()
+	lib.downloadTracker = newDownloadProgressTracker(120 * time.Millisecond)
+	lib.mu.Unlock()
+	lib.Refresh(context.Background())
+
+	if refusal, answered := lib.Act(context.Background(), Action{Name: ActionDownload, Model: modelID}, soon()); refusal != nil || !answered {
+		t.Fatalf("download refused=%+v answered=%v", refusal, answered)
+	}
+
+	waitFor(t, "model enters final verify", func() bool {
+		row := modelState(record.last(), modelID)
+		return row != nil && row.State == "downloading" && row.Download != nil && row.Download.Step == "verify"
+	})
+
+	_ = os.Remove(gateRetry)
+	waitFor(t, "retry exits final verify with live speed", func() bool {
+		record.mu.Lock()
+		defer record.mu.Unlock()
+		for _, snap := range record.snapshots {
+			row := modelState(snap, modelID)
+			if row != nil && row.State == "downloading" && row.Download != nil &&
+				row.Download.Step == "download" &&
+				row.Download.BytesPerSecond != nil && *row.Download.BytesPerSecond == 15_000_000 {
+				return true
+			}
+		}
+		return false
+	})
+
+	waitFor(t, "subsequent retry stall surfaces 0 B/s", func() bool {
+		row := modelState(record.last(), modelID)
+		return row != nil && row.State == "downloading" && row.Download != nil &&
+			row.Download.Step == "download" &&
+			row.Download.BytesPerSecond != nil && *row.Download.BytesPerSecond == 0
+	})
+
+	_ = os.Remove(gateFinish)
+	waitFor(t, "model settles to idle", func() bool {
+		row := modelState(record.last(), modelID)
+		return row != nil && row.State == "idle"
+	})
+}

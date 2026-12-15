@@ -63,7 +63,7 @@ describe("nonPublicUrlReason", () => {
     ).toBeUndefined();
     expect(
       nonPublicUrlReason(
-        "https://d2ikbbcl3j6jz9.cloudfront.net/cli/localmodels/a.tgz",
+        "https://releases.heylinger.com/cli/localmodels/a.tgz",
       ),
     ).toBeUndefined();
     expect(

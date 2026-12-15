@@ -1,15 +1,48 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import { setTheme } from "@/app/theme";
 import { defineGlobalProperty } from "@/test/global-properties";
 
 import {
   fragmentDownloadFileName,
   htmlFragmentSizeMessageType,
+  htmlFragmentThemeMessageType,
 } from "./html-fragment-host";
 import { MessageHtmlFragment } from "./message-html-fragment";
 
 describe("MessageHtmlFragment", () => {
+  it("updates mounted frames in place and stops sending the palette on unmount", () => {
+    const { unmount } = render(
+      <MessageHtmlFragment html="<input>" title="Calculator" />,
+    );
+    const frame = screen.getByTitle<HTMLIFrameElement>("Calculator");
+    const source = frame.srcdoc;
+    const post = vi.spyOn(frame.contentWindow!, "postMessage");
+    const root = document.documentElement;
+    root.style.colorScheme = "dark";
+    root.style.setProperty("--app-ink", "#eeeeee");
+    act(() => setTheme("dark"));
+    expect(post).toHaveBeenCalledWith(
+      {
+        type: htmlFragmentThemeMessageType,
+        theme: expect.objectContaining({
+          "color-scheme": "dark",
+          "--color-text-primary": "#eeeeee",
+        }),
+      },
+      "*",
+    );
+    expect(screen.getByTitle("Calculator")).toBe(frame);
+    expect(frame.srcdoc).toBe(source);
+    post.mockClear();
+    fireEvent.load(frame);
+    expect(post).toHaveBeenCalledTimes(1);
+    unmount();
+    act(() => setTheme("light"));
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
   it("inlines hosted HTML in a script-only sandbox iframe", () => {
     render(
       <MessageHtmlFragment

@@ -6,6 +6,7 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { subscribeToTheme } from "@/app/theme";
 import { Icon } from "@/components/ui/icon";
 
 import { commonMessages } from "@/i18n/common.messages";
@@ -19,6 +20,7 @@ import {
   fragmentDownloadFileName,
   hostedFragmentDocument,
   htmlFragmentSizeMessageType,
+  htmlFragmentThemeMessageType,
 } from "./html-fragment-host";
 
 const minFragmentHeight = 48;
@@ -45,7 +47,7 @@ export function MessageHtmlFragment({
   html: string;
   title: string;
 }) {
-  // The fragment takes the app's theme values, so its colors and font match.
+  // Changing srcDoc would discard form input and restart the widget's scripts.
   const source = useMemo(
     () => hostedFragmentDocument(html, currentFragmentTheme(), appFontFaces()),
     [html],
@@ -72,6 +74,18 @@ export function HtmlFragmentFrame({
   const [nearViewport, setNearViewport] = useState(
     () => typeof IntersectionObserver === "undefined",
   );
+
+  function syncTheme() {
+    // A script-only sandbox has an opaque origin. Only send public style tokens.
+    frameRef.current?.contentWindow?.postMessage(
+      { type: htmlFragmentThemeMessageType, theme: currentFragmentTheme() },
+      "*",
+    );
+  }
+
+  useEffect(() => {
+    if (nearViewport) return subscribeToTheme(syncTheme);
+  }, [nearViewport]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -147,6 +161,7 @@ export function HtmlFragmentFrame({
         <iframe
           className="block w-full rounded-xl border border-app-border bg-app-surface shadow-[var(--chat-card-shadow)]"
           data-html-fragment=""
+          onLoad={syncTheme}
           ref={frameRef}
           sandbox="allow-scripts"
           srcDoc={source}

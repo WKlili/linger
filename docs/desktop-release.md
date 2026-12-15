@@ -17,6 +17,13 @@ The newest stable packages are always at
 <https://github.com/simplexai-labs/linger/releases/latest>; a prerelease never
 becomes the latest release. Link there, not to a version.
 
+For the mobile companion app (Beta), desktop release notes should always reuse
+these permanent rolling links rather than per-release mobile tags:
+
+- iOS (TestFlight): <https://testflight.apple.com/join/vgz851MA>
+- Android (APK): <https://github.com/simplexai-labs/linger/releases/download/mobile-latest/Linger-android-latest.apk>
+  ([SHA256SUMS.txt](https://github.com/simplexai-labs/linger/releases/download/mobile-latest/SHA256SUMS.txt))
+
 ## Releasing
 
 Before cutting any release, run the deterministic release-mode and version

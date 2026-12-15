@@ -17,6 +17,9 @@ export const settingsMessages = defineMessages("settings", {
   loadingComputers: "Loading Computers",
   loadingContent: "Loading content",
   interfaceLanguage: "Interface language",
+  theme: "Theme",
+  lightTheme: "Light",
+  blackTheme: "Black",
   languageUnavailable:
     "That language could not be loaded. Check your connection and try again.",
   saveDiagnostics: "Save diagnostics",

@@ -402,7 +402,8 @@ button.agent-mention:focus-visible {
   outline: 2px solid var(--app-focus);
   outline-offset: 1px;
 }
-/* On the reader's own dark bubble the colour is lifted toward white. */
+/* Lift the avatar colour on dark surfaces, including the reader's own bubble. */
+:root[data-theme="dark"] .agent-mention,
 .room-message-card[data-current-actor="true"]
   .room-message-bubble
   .agent-mention {

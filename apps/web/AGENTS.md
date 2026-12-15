@@ -33,6 +33,12 @@ tool completions and the next call, until a narrative beat or Run stop.
   page asks TeamHub to verify the return and refreshes its connector queries.
 
 - `src/app`: routes, providers, route error boundaries, and global CSS.
+- Settings › General › Preferences offers Light (default) and Black. The Web
+  client restores `localStorage["linger.theme"]` in the HTML head before
+  first paint. Sandboxed chat fragments receive palette changes through
+  parent messages so inputs and running scripts survive a switch. Use the
+  semantic tokens in `visual-theme.css` for both themes and `useTheme()` for
+  components that require an explicit light or dark mode.
 - `src/features/desktop-update`: lazy-loaded v12 bottom-left porcelain update orb and centered luminous porcelain macOS-style single-version Software Update sheet (plus `openDesktopUpdatePanel()` / `linger:open-desktop-update-panel` bridge for `AccountMenu`). Mounted only when `window.lingerDesktop.update` is present so browsers pay zero JS/CSS beyond the entry gate.
 - `src/features/teamhub`: Human API, Session, error, and realtime adapters.
 - `src/features/rooms`: Room routes, Chat, Timeline, the right sidebar (Agent Info, Activity, Thread, Document) and membership UI. External IM Channel Rooms (`room.channel` such as `wechat` or `imessage`) group under the sidebar `Channels` section with `<ChannelBrandIcon>`, render strictly view-only in Web (`ChannelViewOnlyBanner` in place of the composer, with threads, quote replies, `@` mentions, emoji reactions, forwarding into Channel Rooms, and Voice Mode disabled), and omit the top room header chip and Room Settings entry (all channel configuration lives under `Settings › Channels`).

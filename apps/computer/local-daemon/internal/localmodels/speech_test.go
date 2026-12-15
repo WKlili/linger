@@ -1407,3 +1407,66 @@ func TestMapSpeechStatusRejectsTotalRowDropAndAllowsEmptyCatalog(t *testing.T) {
 		}
 	})
 }
+
+func TestSpeechLibraryPrunesAndClearsDownloadTrackerAcrossRedownload(t *testing.T) {
+	const modelID = "qwen3-asr-0.6b"
+	const total uint64 = 941_000_000
+	now := time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC)
+
+	lib := NewSpeech(SpeechOptions{})
+	lib.now = func() time.Time { return now }
+	defer lib.Close()
+
+	// Seed an initial downloading snapshot and tracker entry at 200 MB at t0.
+	snapDownloading := wire.LocalSpeechSnapshot{
+		Available:  true,
+		ObservedAt: now.UTC().Format(time.RFC3339Nano),
+		Models: []wire.LocalSpeechModel{
+			{
+				ID:    modelID,
+				State: "downloading",
+				Download: &wire.LocalSpeechDownloadProgress{
+					Step: "download", DoneBytes: 200_000_000, TotalBytes: total, BytesPerSecond: 10_000_000, Source: "modelscope",
+				},
+			},
+		},
+	}
+	lib.commitAndPublish(snapDownloading)
+	_ = mergeSpeechDownloadProgressWithTracker(lib.downloadTracker, modelID, nil, snapDownloading.Models[0].Download, now)
+
+	// Committing a non-downloading snapshot (completion/cancellation) prunes the tracker.
+	snapIdle := wire.LocalSpeechSnapshot{
+		Available:  true,
+		ObservedAt: now.Add(time.Second).UTC().Format(time.RFC3339Nano),
+		Models:     []wire.LocalSpeechModel{{ID: modelID, State: "idle"}},
+	}
+	lib.commitAndPublish(snapIdle)
+
+	// Re-downloading 30s later at the exact same byte offset (200 MB) must get a fresh
+	// 7s grace window and preserve live speed on a transient 0 B/s tick.
+	now = now.Add(30 * time.Second)
+	prev := &wire.LocalSpeechDownloadProgress{
+		Step: "download", DoneBytes: 200_000_000, TotalBytes: total, BytesPerSecond: 8_000_000, Source: "modelscope",
+	}
+	got := mergeSpeechDownloadProgressWithTracker(lib.downloadTracker, modelID, prev, &wire.LocalSpeechDownloadProgress{
+		Step: "download", DoneBytes: 200_000_000, TotalBytes: total, BytesPerSecond: 0, Source: "modelscope",
+	}, now)
+	if got.BytesPerSecond != 8_000_000 {
+		t.Fatalf("speech redownload after prune speed = %d, want 8000000", got.BytesPerSecond)
+	}
+
+	// Transitioning to loading via applySpeechProgressWithTracker clears the tracker.
+	snapForLoad := wire.LocalSpeechSnapshot{
+		Available: true,
+		Models:    []wire.LocalSpeechModel{{ID: modelID, State: "downloading", Download: prev}},
+	}
+	changed, _ := applySpeechProgressWithTracker(&snapForLoad, SpeechActionLoad, modelID, speechEventLine{
+		Event: "progress", Model: json.RawMessage(`"` + modelID + `"`), Step: "load",
+	}, lib.downloadTracker, now)
+	if !changed {
+		t.Fatal("expected load progress to mutate speech snapshot")
+	}
+	if _, exists := lib.downloadTracker.items[modelID]; exists {
+		t.Fatal("expected SpeechActionLoad to clear downloadTracker entry")
+	}
+}

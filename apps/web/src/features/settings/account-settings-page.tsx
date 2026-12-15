@@ -1,10 +1,15 @@
-import { Tick02Icon } from "@hugeicons/core-free-icons";
+import { Moon02Icon, Sun01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useParams } from "react-router";
 
 import { useDesktopLocalWorkspaceState } from "@/app/desktop-shell";
+import { setTheme, useTheme } from "@/app/theme";
 import { Icon } from "@/components/ui/icon";
+import {
+  segmentedItemClassName,
+  segmentedTrackClassName,
+} from "@/components/ui/segmented-tabs";
 import { Select, SelectItem } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -46,6 +51,7 @@ import {
 
 function GeneralPreferencesSection() {
   const { language, t } = useTranslation();
+  const theme = useTheme();
   const [failed, setFailed] = useState(false);
   const [switching, setSwitching] = useState(false);
 
@@ -87,6 +93,41 @@ function GeneralPreferencesSection() {
                 </SelectItem>
               ))}
             </Select>
+          </div>
+        </SettingRow>
+        <SettingRow label={t(settingsMessages.theme)}>
+          <div
+            aria-label={t(settingsMessages.theme)}
+            className={segmentedTrackClassName}
+            role="radiogroup"
+          >
+            {(["light", "dark"] as const).map((value) => (
+              <label
+                className={cn(
+                  segmentedItemClassName(theme === value),
+                  "cursor-pointer has-focus-visible:ring-2 has-focus-visible:ring-ring",
+                )}
+                key={value}
+              >
+                <input
+                  checked={theme === value}
+                  className="sr-only"
+                  name="theme"
+                  onChange={() => setTheme(value)}
+                  type="radio"
+                  value={value}
+                />
+                <Icon
+                  icon={value === "light" ? Sun01Icon : Moon02Icon}
+                  size={14}
+                />
+                {t(
+                  value === "light"
+                    ? settingsMessages.lightTheme
+                    : settingsMessages.blackTheme,
+                )}
+              </label>
+            ))}
           </div>
         </SettingRow>
         <DesktopPreventSleep hint={null} />

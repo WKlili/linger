@@ -1867,6 +1867,28 @@ func resolveStartupLocalModelsTool(
 	return resolveStartupLocalModelsToolWithKeys(cfgTool, environment, retireStale, nil)
 }
 
+func logSelectedLocalModelsKit(resolution localmodels.EffectiveKitResolution) {
+	var version, kitDir string
+	switch {
+	case resolution.Origin == localmodels.KitOriginActive && resolution.Active != nil:
+		version = resolution.Active.Manifest.Version
+		kitDir = resolution.Active.KitDir
+	case resolution.Tool != nil:
+		version = resolution.Tool.VersionFromDisk()
+		if _, dir, ok := localmodels.KitDirFromTool(resolution.Tool); ok {
+			kitDir = dir
+		} else {
+			kitDir = strings.TrimSpace(resolution.Tool.ModuleDirectory)
+		}
+	}
+	slog.Info("localmodels.kit_selected",
+		"origin", string(resolution.Origin),
+		"version", version,
+		"reason", resolution.Reason,
+		"kit_dir", kitDir,
+	)
+}
+
 func resolveStartupLocalModelsToolWithKeys(
 	cfgTool *localmodels.Tool,
 	environment map[string]string,
@@ -1874,25 +1896,31 @@ func resolveStartupLocalModelsToolWithKeys(
 	publicKeys map[string]ed25519.PublicKey,
 ) (*localmodels.ToolHandle, localmodels.EffectiveKitResolution) {
 	if cfgTool == nil {
-		return localmodels.NewToolHandle(nil), localmodels.EffectiveKitResolution{
+		res := localmodels.EffectiveKitResolution{
 			Origin: localmodels.KitOriginBundled,
 			Reason: "tool_unconfigured",
 		}
+		logSelectedLocalModelsKit(res)
+		return localmodels.NewToolHandle(nil), res
 	}
 	if localmodels.IsDevLocalModelsEnvironment(environment) {
-		return localmodels.NewToolHandleWithOrigin(cfgTool, localmodels.KitOriginDev), localmodels.EffectiveKitResolution{
+		res := localmodels.EffectiveKitResolution{
 			Tool:   cfgTool,
 			Origin: localmodels.KitOriginDev,
 			Reason: "dev_override",
 		}
+		logSelectedLocalModelsKit(res)
+		return localmodels.NewToolHandleWithOrigin(cfgTool, localmodels.KitOriginDev), res
 	}
 	toolsRoot := localmodels.KitToolsRoot(cfgTool)
 	if toolsRoot == "" {
-		return localmodels.NewToolHandleWithOrigin(cfgTool, localmodels.KitOriginBundled), localmodels.EffectiveKitResolution{
+		res := localmodels.EffectiveKitResolution{
 			Tool:   cfgTool,
 			Origin: localmodels.KitOriginBundled,
 			Reason: "non_hashed_tool_dir",
 		}
+		logSelectedLocalModelsKit(res)
+		return localmodels.NewToolHandleWithOrigin(cfgTool, localmodels.KitOriginBundled), res
 	}
 	daemonVersion := ""
 	if localmodels.IsValidSemver(transport.ReleaseVersion) {
@@ -1920,5 +1948,6 @@ func resolveStartupLocalModelsToolWithKeys(
 	case resolution.Err != nil:
 		slog.Warn("localmodels.active_kit_ignored", "reason", resolution.Reason, "error", resolution.Err)
 	}
+	logSelectedLocalModelsKit(resolution)
 	return localmodels.NewToolHandleWithOrigin(resolution.Tool, resolution.Origin), resolution
 }

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -199,5 +201,37 @@ func TestResolveStartupLocalModelsToolUsesVerifiedActiveKit(t *testing.T) {
 	}
 	if _, err := os.Stat(localmodels.ActiveKitFilePath(toolsRoot)); !os.IsNotExist(err) {
 		t.Fatalf("expected active.json to be retired on incompatible LINGER_APP_VERSION")
+	}
+}
+
+func TestResolveStartupLocalModelsToolLogsKitSelectedOnBundledStartup(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	defer slog.SetDefault(prev)
+
+	base := t.TempDir()
+	toolsRoot := filepath.Join(base, "tools", "localmodels")
+	bundledSHA := strings.Repeat("c", 64)
+	bundledDir, bundledPy, bundledMod, _ := createStartupKitFixture(t, toolsRoot, bundledSHA, "0.2.0", strings.Repeat("d", 40))
+
+	bundledTool := &localmodels.Tool{
+		Python:          bundledPy,
+		ModuleDirectory: bundledMod,
+		StateDirectory:  filepath.Join(base, "state"),
+		BaseDirectory:   filepath.Join(base, "models"),
+	}
+
+	_, res := resolveStartupLocalModelsTool(bundledTool, map[string]string{
+		"LINGER_APP_VERSION": "0.2.5",
+	}, true)
+	if res.Origin != localmodels.KitOriginBundled || res.Reason != "no_active_record" {
+		t.Fatalf("unexpected bundled resolution: %+v", res)
+	}
+	logged := buf.String()
+	for _, want := range []string{`"msg":"localmodels.kit_selected"`, `"origin":"bundled"`, `"version":"0.2.0"`, `"reason":"no_active_record"`, filepath.Base(bundledDir)} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("expected startup log to contain %s, got: %s", want, logged)
+		}
 	}
 }

@@ -20,6 +20,54 @@ declare global {
   }
 }
 
+test("Black is painted before the production entry module loads", async ({
+  page,
+}) => {
+  test.skip(
+    process.env.VERIFY_ROOM_STARTUP_PRODUCTION !== "1",
+    "Requires production Web assets",
+  );
+  await page.goto("/login");
+  await expect(page.getByLabel("Email")).toBeVisible();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
+  const entry = await page
+    .locator('script[type="module"][src]')
+    .first()
+    .evaluate((element) => (element as HTMLScriptElement).src);
+  await page.evaluate(() => localStorage.setItem("linger.theme", "dark"));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    entry,
+    async (route) => {
+      await gate;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await Promise.all([
+      page.waitForRequest(entry),
+      page.reload({ waitUntil: "commit" }),
+    ]);
+    await page.waitForFunction(
+      () => performance.getEntriesByName("first-paint").length > 0,
+    );
+    await expect(page.locator("#root")).toBeEmpty();
+    await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+    await expect(page.locator("body")).toHaveCSS(
+      "background-color",
+      "rgb(0, 0, 0)",
+    );
+  } finally {
+    release();
+  }
+  await expect(page.getByLabel("Email")).toBeVisible();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+});
+
 test("production Room startup records cold and warm document loads", async ({
   page,
   context,

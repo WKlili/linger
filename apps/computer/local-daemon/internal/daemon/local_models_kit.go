@@ -214,6 +214,13 @@ func (d *Daemon) handleLocalModelsKitCommand(ctx context.Context, stream transpo
 		})
 	}
 
+	forceRetry := request.ForceRetry != nil && *request.ForceRetry
+	slog.Info("local_models_kit.action_received",
+		"action", request.Action,
+		"channel", request.Channel,
+		"force_retry", forceRetry,
+	)
+
 	if request.Action == "dismiss" {
 		current := updater.Status()
 		if current.State == localmodels.KitUpdateStateDisabled {
@@ -253,7 +260,6 @@ func (d *Daemon) handleLocalModelsKitCommand(ctx context.Context, stream transpo
 	d.localModelsKitActionInFlight = true
 	d.localModelsKitActionMu.Unlock()
 
-	forceRetry := request.ForceRetry != nil && *request.ForceRetry
 	channel := request.Channel
 	action := request.Action
 

@@ -3802,7 +3802,9 @@ test("npm-package-v2 downloads shared Python runtime once and reuses it across t
 
   // installedPinnedTool verifies the v2 thin kit + shared runtime offline.
   const pinned = await installedPinnedTool(home, v2Build.toolSource);
-  expect(pinned).toEqual(second);
+  expect(pinned).toBeDefined();
+  expect(second).toMatchObject(pinned!);
+  expect(second.changed).toBe(true);
 
   // Tampering the shared runtime causes installedPinnedTool to fail closed.
   if (process.platform !== "win32") await chmod(expectedRuntimeDir, 0o700);
@@ -4051,3 +4053,72 @@ test.skipIf(process.platform === "win32")(
     ).rejects.toThrow(/owned directory/i);
   },
 );
+
+test("ensureLocalmodelsTool reports changed=true on install and repair and changed=false on warm reuse", async () => {
+  const f = await fixture();
+  const bytes = await packed(f);
+  const source: LocalmodelsToolSource = {
+    ...f.source,
+    sha256: hash(bytes),
+    bytes: bytes.length,
+  };
+  let fetches = 0;
+  const fetcher: typeof fetch = async () => {
+    fetches += 1;
+    return new Response(new Uint8Array(bytes), { status: 200 });
+  };
+
+  const installed = await ensureLocalmodelsTool(
+    f.home,
+    {},
+    { source, origin: "bundled", fetcher },
+  );
+  expect(installed.changed).toBe(true);
+  expect(fetches).toBe(1);
+
+  // Warm reuse on an already-valid on-disk kit makes zero fetches and sets changed=false.
+  const reused = await ensureLocalmodelsTool(
+    f.home,
+    {},
+    { source, origin: "bundled", fetcher },
+  );
+  expect(reused.changed).toBe(false);
+  expect(reused.python).toBe(installed.python);
+  expect(fetches).toBe(1);
+
+  // Tampering a kit file forces in-place repair and reports changed=true.
+  const kitDir = path.dirname(installed.moduleDir);
+  await reopenDirectories(kitDir);
+  await writeFile(
+    path.join(installed.moduleDir, "localmodels/__init__.py"),
+    "corrupt",
+  );
+  const repaired = await ensureLocalmodelsTool(
+    f.home,
+    {},
+    { source, origin: "bundled", fetcher },
+  );
+  expect(repaired.changed).toBe(true);
+  expect(fetches).toBe(2);
+
+  // Within withLocalmodelsToolCache, a session cache hit after a fresh install returns changed=false.
+  await reopenDirectories(kitDir);
+  await rm(kitDir, { recursive: true, force: true });
+  await rm(`${kitDir}.verified.json`, { force: true });
+  await withLocalmodelsToolCache(async () => {
+    const first = await ensureLocalmodelsTool(
+      f.home,
+      {},
+      { source, origin: "bundled", fetcher },
+    );
+    const second = await ensureLocalmodelsTool(
+      f.home,
+      {},
+      { source, origin: "bundled", fetcher },
+    );
+    expect(first.changed).toBe(true);
+    expect(second.changed).toBe(false);
+    expect(second.python).toBe(first.python);
+    expect(second.moduleDir).toBe(first.moduleDir);
+  });
+});

@@ -124,4 +124,240 @@ describe("steadyModelDownload", () => {
       verifying: true,
     });
   });
+
+  it("smooths transient 0 B/s ticks during grace window and surfaces stalls after grace elapses", () => {
+    const active = steadyModelDownload(
+      null,
+      "downloading",
+      {
+        bytes_per_second: 45 * MB,
+        done_bytes: 970 * MB,
+        source: "modelscope",
+        step: "download",
+        total_bytes: TOTAL,
+      },
+      { nowMs: 1_000, stallGraceMs: 7_000 },
+    );
+    expect(active).toMatchObject({
+      bytesPerSecond: 45 * MB,
+      percent: 97,
+    });
+
+    // Within 7s grace window: speed stays smoothed.
+    const dipping = steadyModelDownload(
+      active,
+      "downloading",
+      {
+        bytes_per_second: 0,
+        done_bytes: 970 * MB,
+        source: "modelscope",
+        step: "download",
+        total_bytes: TOTAL,
+      },
+      { nowMs: 5_000, stallGraceMs: 7_000 },
+    );
+    expect(dipping).toMatchObject({
+      bytesPerSecond: 45 * MB,
+    });
+
+    // Past 7s grace window with unchanged bytes: surfaces 0 B/s.
+    const stalled = steadyModelDownload(
+      dipping,
+      "downloading",
+      {
+        bytes_per_second: 0,
+        done_bytes: 970 * MB,
+        source: "modelscope",
+        step: "download",
+        total_bytes: TOTAL,
+      },
+      { nowMs: 8_000, stallGraceMs: 7_000 },
+    );
+    expect(stalled).toMatchObject({
+      bytesPerSecond: 0,
+      percent: 97,
+      source: "modelscope",
+    });
+
+    // Recovery resumes live speed.
+    const recovered = steadyModelDownload(
+      stalled,
+      "downloading",
+      {
+        bytes_per_second: 22 * MB,
+        done_bytes: 980 * MB,
+        source: "modelscope",
+        step: "download",
+        total_bytes: TOTAL,
+      },
+      { nowMs: 11_000, stallGraceMs: 7_000 },
+    );
+    expect(recovered).toMatchObject({
+      bytesPerSecond: 22 * MB,
+      percent: 98,
+    });
+  });
+
+  it("surfaces post-grace daemon stall snapshots immediately without injecting 0 for omitted speed", () => {
+    const active = steadyModelDownload(null, "downloading", {
+      bytes_per_second: 45 * MB,
+      done_bytes: 970 * MB,
+      source: "modelscope",
+      step: "download",
+      total_bytes: TOTAL,
+    });
+    const stalled = steadyModelDownload(active, "downloading", {
+      bytes_per_second: 0,
+      done_bytes: 970 * MB,
+      source: "modelscope",
+      step: "download",
+      total_bytes: TOTAL,
+    });
+    expect(stalled?.bytesPerSecond).toBe(0);
+
+    // Omitted bytes_per_second (older daemon) never injects 0.
+    const legacyInput: {
+      bytes_per_second?: number;
+      done_bytes: number;
+      step: "download";
+      total_bytes: number;
+    } = {
+      done_bytes: 320 * MB,
+      step: "download",
+      total_bytes: TOTAL,
+    };
+    const legacy = steadyModelDownload(null, "downloading", legacyInput);
+    expect(legacy?.bytesPerSecond).toBe(0);
+    expect(
+      applySteadyDownload(legacyInput, legacy)?.bytes_per_second,
+    ).toBeUndefined();
+  });
+
+  it("caps active downloading percentage at 99% until all bytes arrive", () => {
+    const almostDone = steadyModelDownload(null, "downloading", {
+      bytes_per_second: 10 * MB,
+      done_bytes: 997 * MB,
+      source: "modelscope",
+      step: "download",
+      total_bytes: TOTAL,
+    });
+    expect(almostDone?.percent).toBe(99);
+
+    const complete = steadyModelDownload(almostDone, "downloading", {
+      bytes_per_second: 10 * MB,
+      done_bytes: TOTAL,
+      source: "modelscope",
+      step: "download",
+      total_bytes: TOTAL,
+    });
+    expect(complete?.percent).toBe(100);
+  });
+
+  it("exits final verify on active retry download and surfaces subsequent stall while keeping legacy 0 B/s hash restart sticky", () => {
+    const downloading = steadyModelDownload(
+      null,
+      "downloading",
+      {
+        bytes_per_second: 20 * MB,
+        done_bytes: TOTAL,
+        source: "modelscope",
+        step: "download",
+        total_bytes: TOTAL,
+      },
+      { nowMs: 1_000, stallGraceMs: 7_000 },
+    );
+    const finalVerify = steadyModelDownload(
+      downloading,
+      "downloading",
+      {
+        bytes_per_second: 0,
+        done_bytes: TOTAL,
+        source: "modelscope",
+        step: "verify",
+        total_bytes: TOTAL,
+      },
+      { nowMs: 2_000, stallGraceMs: 7_000 },
+    );
+    expect(finalVerify).toMatchObject({
+      bytesPerSecond: 0,
+      doneBytes: TOTAL,
+      percent: 100,
+      verifying: true,
+    });
+
+    // Legacy hash restart with step="download" and 0 B/s stays sticky in verify.
+    const legacyHashRestart = steadyModelDownload(
+      finalVerify,
+      "downloading",
+      {
+        bytes_per_second: 0,
+        done_bytes: 120 * MB,
+        source: "modelscope",
+        step: "download",
+        total_bytes: TOTAL,
+      },
+      { nowMs: 3_000, stallGraceMs: 7_000 },
+    );
+    expect(legacyHashRestart).toMatchObject({
+      bytesPerSecond: 0,
+      doneBytes: TOTAL,
+      verifying: true,
+    });
+
+    // Active checksum-mismatch retry with bytes_per_second > 0 exits verify.
+    const retryActive = steadyModelDownload(
+      finalVerify,
+      "downloading",
+      {
+        bytes_per_second: 15 * MB,
+        done_bytes: 200 * MB,
+        source: "modelscope",
+        step: "download",
+        total_bytes: TOTAL,
+      },
+      { nowMs: 3_000, stallGraceMs: 7_000 },
+    );
+    expect(retryActive).toMatchObject({
+      bytesPerSecond: 15 * MB,
+      doneBytes: TOTAL,
+      source: "modelscope",
+      verifying: false,
+    });
+
+    // Brief 0 B/s dip inside the 7s grace window smooths the retry speed.
+    const retryDip = steadyModelDownload(
+      retryActive,
+      "downloading",
+      {
+        bytes_per_second: 0,
+        done_bytes: 200 * MB,
+        source: "modelscope",
+        step: "download",
+        total_bytes: TOTAL,
+      },
+      { nowMs: 6_000, stallGraceMs: 7_000 },
+    );
+    expect(retryDip).toMatchObject({
+      bytesPerSecond: 15 * MB,
+      verifying: false,
+    });
+
+    // Once 7s elapse without progress, the retry stall surfaces as 0 B/s.
+    const retryStalled = steadyModelDownload(
+      retryDip,
+      "downloading",
+      {
+        bytes_per_second: 0,
+        done_bytes: 200 * MB,
+        source: "modelscope",
+        step: "download",
+        total_bytes: TOTAL,
+      },
+      { nowMs: 10_000, stallGraceMs: 7_000 },
+    );
+    expect(retryStalled).toMatchObject({
+      bytesPerSecond: 0,
+      verifying: false,
+    });
+  });
 });

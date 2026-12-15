@@ -66,6 +66,9 @@
     "loadingComputers": "正在加载电脑",
     "loadingContent": "正在加载内容",
     "interfaceLanguage": "界面语言",
+    "theme": "主题",
+    "lightTheme": "浅色",
+    "blackTheme": "黑色",
     "languageUnavailable": "无法加载这种语言，请检查网络后重试。",
     "saveDiagnostics": "保存诊断信息",
     "saveDiagnosticsFailed": "无法保存诊断信息，请重试。"

@@ -203,6 +203,10 @@ describe("scripts/ci/changelog.mjs", () => {
     expect(notes).toContain("Faster page refresh");
     expect(notes).toContain("Instant web refresh");
     expect(notes).toContain("Fixed copy button feedback");
+    expect(notes).toContain("https://testflight.apple.com/join/vgz851MA");
+    expect(notes).toContain(
+      "https://github.com/simplexai-labs/linger/releases/download/mobile-latest/Linger-android-latest.apk",
+    );
     expect(notes).toContain("SHA256SUMS.txt");
 
     const preNotes = renderReleaseNotes(sampleData, {

@@ -52,6 +52,12 @@ const (
 	// defaultIdleSweepInterval bounds how often the idle sweeper checks for
 	// loaded models past their idle TTL.
 	defaultIdleSweepInterval = 30 * time.Second
+	// Bounded capture for non-JSON stderr lines written to a job output file.
+	maxJobStderrRingLines = 20
+	maxJobStderrLineLen   = 400
+	maxJobStderrLogLines  = 50
+	jobStderrBurstLines   = 5
+	jobStderrLogInterval  = 5 * time.Second
 )
 
 // Options configures a Library.
@@ -165,11 +171,12 @@ type Library struct {
 	// status read (catalogKey); nil before the first one.
 	catalog *string
 	// unreadable is whether the last status read failed.
-	unreadable   bool
-	jobs         map[string]*job
-	probes       map[string]*activeProbe
-	probeUnknown map[string]probeFingerprint
-	polySlots    map[string]polySlotResult
+	unreadable      bool
+	jobs            map[string]*job
+	downloadTracker *downloadProgressTracker
+	probes          map[string]*activeProbe
+	probeUnknown    map[string]probeFingerprint
+	polySlots       map[string]polySlotResult
 	// polySlotGenerations fences in-flight slot lookups against lifecycle changes.
 	polySlotGenerations map[string]uint64
 	prober              *concurrencyProber
@@ -198,6 +205,8 @@ type Library struct {
 	// activity tracks active use leases and last-used timestamps by model ID
 	// for idle auto-unload.
 	activity map[string]*modelActivity
+	// piInstances keeps a stable identity for each continuous model load.
+	piInstances map[string]*PiModelInstance
 	// unloading tracks model IDs currently being unloaded by the idle sweeper
 	// so EnsureLoaded and IsLoadedHealthy never take the cached-loaded fast path
 	// against a model server that is shutting down.
@@ -312,7 +321,7 @@ func New(options Options) *Library {
 		idleUnloadTTL:     idleUnloadTTL, idleSweepInterval: idleSweepInterval,
 		managedPiRoots:     options.ManagedPiRoots,
 		withPiSettingsSync: options.WithPiSettingsSync,
-		now:                nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), probes: make(map[string]*activeProbe), probeUnknown: make(map[string]probeFingerprint),
+		now:                nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), downloadTracker: newDownloadProgressTracker(defaultDownloadStallGrace), probes: make(map[string]*activeProbe), probeUnknown: make(map[string]probeFingerprint),
 		polySlots:           make(map[string]polySlotResult),
 		polySlotGenerations: make(map[string]uint64),
 		prefixWarmups:       make(map[string]*activePrefixWarmup), prefixWarmed: make(map[string]prefixWarmupFingerprint),
@@ -320,6 +329,7 @@ func New(options Options) *Library {
 		installerLockWait: defaultInstallerLockWait, installerLockRetry: defaultInstallerLockRetry, settledCh: make(chan struct{}),
 		changed: make(chan struct{}), jobEnded: make(map[string]uint64), ensures: make(map[string]*ensureLoad),
 		activity: make(map[string]*modelActivity), unloading: make(map[string]struct{}),
+		piInstances:           make(map[string]*PiModelInstance),
 		pendingEngineUpgrades: make(map[string]pendingEngineUpgrade),
 		engineUpgrades:        make(map[string]*engineUpgradeOverlay),
 		engineUpgradeNotices:  make(map[string]*engineUpgradeNotice),
@@ -1117,6 +1127,9 @@ func (l *Library) ensureDiskPiProfileSynced(records []diskModelRecord, targetSpe
 		return
 	}
 	l.recordDiskEnginesLocked(records)
+	if rec, ok := matchDiskModelByPiModel(records, targetSpec.PiModel); ok {
+		l.observePiModelLocked(rec.ID, targetSpec.PiModel, targetSpec.BaseURL)
+	}
 	// Merge only targetSpec (never pre-unload disk records) and do not bump
 	// specGen so an authoritative Refresh still prunes unloaded providers.
 	l.specs = mergeLoadedSpecsInto(l.specs, []DirectPiModelSpec{targetSpec})
@@ -1721,6 +1734,7 @@ func (l *Library) markModelsUnloaded(unloadedIDs map[string]struct{}) {
 	unloadedProviders := make(map[string]struct{}, len(unloadedIDs))
 	unloadedPiModels := make(map[string]struct{}, len(unloadedIDs))
 	for id := range unloadedIDs {
+		delete(l.piInstances, id)
 		l.evictThinkingControlsForModelLocked(id)
 		if pid := localPiProviderID(id); pid != "" {
 			unloadedProviders[pid] = struct{}{}
@@ -1957,7 +1971,7 @@ func (l *Library) preserveSupervisedDownloadsLocked(snapshot *wire.LocalModelsSn
 		}
 		switch model.State {
 		case "downloading":
-			model.Download = mergeModelDownloadProgress(prevDL, model.Download)
+			model.Download = mergeModelDownloadProgressWithTracker(l.downloadTracker, model.ID, prevDL, model.Download, l.now())
 			model.Endpoint = nil
 			model.ConcurrencyProbing = nil
 			model.Error = nil
@@ -1979,6 +1993,13 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 	l.mu.Lock()
 	l.preserveSupervisedDownloadsLocked(&snapshot)
 	l.applyEngineUpgradeOverlaysLocked(&snapshot)
+	activeDownloads := make(map[string]struct{})
+	for i := range snapshot.Models {
+		if snapshot.Models[i].State == "downloading" {
+			activeDownloads[snapshot.Models[i].ID] = struct{}{}
+		}
+	}
+	l.downloadTracker.prune(activeDownloads)
 	l.current = &snapshot
 	if snapshot.Available {
 		l.lastRefreshAt = l.now()
@@ -2406,10 +2427,10 @@ func (l *Library) launchJob(launchCtx context.Context, action Action, answer *pe
 		exited <- cmd.ProcessState.ExitCode()
 	}()
 	events := make(chan libraryEvent, 64)
-	ended := make(chan int, 1)
+	ended := make(chan jobTailResult, 1)
 	go func() {
 		defer l.wg.Done()
-		ended <- l.tail(output.Name(), exited, events)
+		ended <- l.tail(action, output.Name(), exited, events)
 	}()
 	go func() {
 		defer l.wg.Done()
@@ -2428,9 +2449,16 @@ func (l *Library) jobOutput() (*os.File, error) {
 	return os.OpenFile(filepath.Join(l.jobDirectory, hex.EncodeToString(name)+".jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 }
 
+type jobTailResult struct {
+	exitCode   int
+	stderrTail []string
+	suppressed int
+}
+
 // tail reads event lines from the job's output file until the job exits,
-// then returns its exit code. It closes events.
-func (l *Library) tail(path string, exited <-chan int, events chan<- libraryEvent) int {
+// then returns its exit code and bounded redacted non-JSON stderr tail. It
+// closes events.
+func (l *Library) tail(action Action, path string, exited <-chan int, events chan<- libraryEvent) jobTailResult {
 	defer close(events)
 	defer func() { _ = os.Remove(path) }()
 	file, err := os.Open(path)
@@ -2438,14 +2466,56 @@ func (l *Library) tail(path string, exited <-chan int, events chan<- libraryEven
 		// The job outlives Close, so do not wait for it past then.
 		select {
 		case code := <-exited:
-			return code
+			return jobTailResult{exitCode: code}
 		case <-l.ctx.Done():
-			return -1
+			return jobTailResult{exitCode: -1}
 		}
 	}
 	defer file.Close()
 	reader := bufio.NewReader(file)
-	var pending []byte
+	var (
+		pending    []byte
+		stderrRing []string
+		logged     int
+		suppressed int
+		lastLogAt  time.Time
+	)
+	recordNonEvent := func(trimmed []byte) {
+		if len(trimmed) == 0 {
+			return
+		}
+		line := clip(redact.Text(string(trimmed)), maxJobStderrLineLen)
+		if len(stderrRing) >= maxJobStderrRingLines {
+			copy(stderrRing, stderrRing[1:])
+			stderrRing[len(stderrRing)-1] = line
+		} else {
+			stderrRing = append(stderrRing, line)
+		}
+		now := l.now()
+		if logged < maxJobStderrLogLines && (logged < jobStderrBurstLines || now.Sub(lastLogAt) >= jobStderrLogInterval) {
+			attrs := []any{"action", action.Name, "model", action.Model, "line", line}
+			if suppressed > 0 {
+				attrs = append(attrs, "suppressed", suppressed)
+				suppressed = 0
+			}
+			slog.Warn("local_models.job_stderr", attrs...)
+			logged++
+			lastLogAt = now
+			return
+		}
+		suppressed++
+	}
+	handleLine := func(raw []byte) {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 {
+			return
+		}
+		if event, ok := parseEvent(trimmed); ok {
+			events <- event
+			return
+		}
+		recordNonEvent(trimmed)
+	}
 	drain := func() {
 		for {
 			chunk, err := reader.ReadBytes('\n')
@@ -2456,9 +2526,7 @@ func (l *Library) tail(path string, exited <-chan int, events chan<- libraryEven
 			if err != nil {
 				return
 			}
-			if event, ok := parseEvent(bytes.TrimSpace(pending)); ok {
-				events <- event
-			}
+			handleLine(pending)
 			pending = nil
 		}
 	}
@@ -2469,12 +2537,18 @@ func (l *Library) tail(path string, exited <-chan int, events chan<- libraryEven
 		select {
 		case code := <-exited:
 			drain()
-			if event, ok := parseEvent(bytes.TrimSpace(pending)); ok {
-				events <- event
+			handleLine(pending)
+			return jobTailResult{
+				exitCode:   code,
+				stderrTail: stderrRing,
+				suppressed: suppressed,
 			}
-			return code
 		case <-l.ctx.Done():
-			return -1
+			return jobTailResult{
+				exitCode:   -1,
+				stderrTail: stderrRing,
+				suppressed: suppressed,
+			}
 		case <-ticker.C:
 		}
 	}
@@ -2482,7 +2556,7 @@ func (l *Library) tail(path string, exited <-chan int, events chan<- libraryEven
 
 // superviseJob answers the action from its first event, then follows the
 // job to its end.
-func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended <-chan int, answer *pendingAnswer, refreshOnRefusal bool) {
+func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended <-chan jobTailResult, answer *pendingAnswer, refreshOnRefusal bool) {
 	answered := false
 	accepted := false
 	reply := func(refusal *wire.LocalModelActionRefusal) {
@@ -2513,7 +2587,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 		switch event.Event {
 		case "progress":
 			reply(nil)
-			nextGroup := libraryPhaseGroup(event.Phase)
+			nextGroup := libraryEventPhaseGroup(event)
 			if nextGroup != phaseGroup {
 				phaseGroup = nextGroup
 				if nextGroup == "download" {
@@ -2534,12 +2608,20 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 			final = &event
 		}
 	}
-	exitCode := <-ended
+	tailRes := <-ended
+	exitCode := tailRes.exitCode
 	if l.ctx.Err() != nil {
 		return
 	}
 	if !answered {
-		slog.Warn("local_models.job_without_events", "action", action.Name, "model", action.Model, "exit_code", exitCode)
+		noEventAttrs := []any{"action", action.Name, "model", action.Model, "exit_code", exitCode}
+		if len(tailRes.stderrTail) > 0 {
+			noEventAttrs = append(noEventAttrs, "stderr_tail", clipTail(strings.Join(tailRes.stderrTail, "\n"), 1000))
+		}
+		if tailRes.suppressed > 0 {
+			noEventAttrs = append(noEventAttrs, "stderr_suppressed", tailRes.suppressed)
+		}
+		slog.Warn("local_models.job_without_events", noEventAttrs...)
 		reply(&wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "localmodels exited without a result"})
 	}
 	outcome := "failed"
@@ -2553,6 +2635,12 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 	if final != nil && final.Event == "error" && strings.TrimSpace(final.Detail) != "" {
 		// Local diagnostics only: redacted detail aids debugging gateway registration failures.
 		attrs = append(attrs, "detail", redact.Text(clip(strings.TrimSpace(final.Detail), 500)))
+	}
+	if outcome != "succeeded" && len(tailRes.stderrTail) > 0 {
+		attrs = append(attrs, "stderr_tail", clipTail(strings.Join(tailRes.stderrTail, "\n"), 1000))
+	}
+	if tailRes.suppressed > 0 {
+		attrs = append(attrs, "stderr_suppressed", tailRes.suppressed)
 	}
 	slog.Info("local_models.job_finished", attrs...)
 	if !accepted {
@@ -2568,10 +2656,12 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 	}
 	l.mu.Lock()
 	delete(l.jobs, action.Model)
+	l.downloadTracker.clear(action.Model)
 	l.jobEnded[action.Model] = l.commits
 	if action.Name == ActionLoad {
 		l.evictThinkingControlsForModelLocked(action.Model)
 		if final != nil && final.Event == "result" {
+			delete(l.piInstances, action.Model)
 			l.touchActivityLocked(action.Model)
 		}
 	}
@@ -2630,7 +2720,7 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	l.mu.Lock()
 	l.preserveSupervisedDownloadsLocked(&snapshot)
 	if event.Phase != "load" && event.Phase != "warm" {
-		applyProgress(&snapshot, event)
+		applyProgressWithTracker(&snapshot, event, l.downloadTracker, l.now())
 	}
 	l.applyEngineUpgradeOverlaysLocked(&snapshot)
 	key := loadedKey(snapshot)
@@ -2667,7 +2757,7 @@ func (l *Library) applyProgressEvent(event libraryEvent, immediate bool) {
 	defer l.publishMu.Unlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.current == nil || !applyProgress(l.current, event) {
+	if l.current == nil || !applyProgressWithTracker(l.current, event, l.downloadTracker, l.now()) {
 		return
 	}
 	l.signalLocked()
@@ -2715,20 +2805,35 @@ func (l *Library) publishProgressLocked() {
 	l.publish(snapshot)
 }
 
-// libraryPhaseGroup collapses download and verify into one reservation phase so
-// multi-file verification flips do not spawn redundant library status reads.
-func libraryPhaseGroup(phase string) string {
-	switch phase {
+// libraryEventPhaseGroup collapses download, verify, and future byte-bearing
+// download sub-phases into one reservation phase so multi-file transitions do
+// not spawn redundant library status reads.
+func libraryEventPhaseGroup(event libraryEvent) string {
+	switch event.Phase {
 	case "download", "verify":
 		return "download"
+	case "load", "warm":
+		return event.Phase
 	default:
-		return phase
+		if bytesValue(event.Done) > 0 || bytesValue(event.Total) > 0 || bytesValue(event.BytesPerSecond) > 0 {
+			return "download"
+		}
+		return event.Phase
 	}
 }
 
 // applyProgress moves the progress line's model into downloading or
 // loading. It reports whether the snapshot changed.
 func applyProgress(snapshot *wire.LocalModelsSnapshot, event libraryEvent) bool {
+	return applyProgressWithTracker(snapshot, event, nil, time.Time{})
+}
+
+func applyProgressWithTracker(
+	snapshot *wire.LocalModelsSnapshot,
+	event libraryEvent,
+	tracker *downloadProgressTracker,
+	now time.Time,
+) bool {
 	id := event.modelID()
 	for index := range snapshot.Models {
 		model := &snapshot.Models[index]
@@ -2737,36 +2842,53 @@ func applyProgress(snapshot *wire.LocalModelsSnapshot, event libraryEvent) bool 
 		}
 		switch event.Phase {
 		case "download", "verify":
-			var prevDownload *wire.LocalModelDownloadProgress
-			if model.State == "downloading" {
-				prevDownload = model.Download
-			}
-			incoming := &wire.LocalModelDownloadProgress{
-				Step:       event.Phase,
-				DoneBytes:  bytesValue(event.Done),
-				TotalBytes: bytesValue(event.Total),
-				Source:     clip(strings.TrimSpace(event.Source), 200),
-			}
-			if event.Phase == "download" {
-				rate := bytesValue(event.BytesPerSecond)
-				incoming.BytesPerSecond = &rate
-			}
-			merged := mergeModelDownloadProgress(prevDownload, incoming)
-			if model.State == "downloading" &&
-				modelDownloadProgressEqual(model.Download, merged) &&
-				model.Endpoint == nil && model.ConcurrencyProbing == nil &&
-				model.Error == nil && model.Note == nil {
+			return applyModelDownloadProgress(model, event.Phase, event, tracker, now)
+		case "load", "warm":
+			tracker.clear(id)
+			model.State, model.Download, model.Endpoint, model.ConcurrencyProbing, model.Error, model.Note = "loading", nil, nil, nil, nil, nil
+			return true
+		default:
+			if bytesValue(event.Done) == 0 && bytesValue(event.Total) == 0 && bytesValue(event.BytesPerSecond) == 0 && model.State != "downloading" {
 				return false
 			}
-			model.State, model.Download, model.Endpoint, model.ConcurrencyProbing, model.Error, model.Note = "downloading", merged, nil, nil, nil, nil
-		case "load", "warm":
-			model.State, model.Download, model.Endpoint, model.ConcurrencyProbing, model.Error, model.Note = "loading", nil, nil, nil, nil, nil
-		default:
-			return false
+			// Future download sub-phases map onto wire step "download" so
+			// strict OpenAPI step enums remain valid while preserving bytes.
+			return applyModelDownloadProgress(model, "download", event, tracker, now)
 		}
-		return true
 	}
 	return false
+}
+
+func applyModelDownloadProgress(
+	model *wire.LocalModel,
+	step string,
+	event libraryEvent,
+	tracker *downloadProgressTracker,
+	now time.Time,
+) bool {
+	var prevDownload *wire.LocalModelDownloadProgress
+	if model.State == "downloading" {
+		prevDownload = model.Download
+	}
+	incoming := &wire.LocalModelDownloadProgress{
+		Step:       step,
+		DoneBytes:  bytesValue(event.Done),
+		TotalBytes: bytesValue(event.Total),
+		Source:     clip(strings.TrimSpace(event.Source), 200),
+	}
+	if step == "download" {
+		rate := bytesValue(event.BytesPerSecond)
+		incoming.BytesPerSecond = &rate
+	}
+	merged := mergeModelDownloadProgressWithTracker(tracker, model.ID, prevDownload, incoming, now)
+	if model.State == "downloading" &&
+		modelDownloadProgressEqual(model.Download, merged) &&
+		model.Endpoint == nil && model.ConcurrencyProbing == nil &&
+		model.Error == nil && model.Note == nil {
+		return false
+	}
+	model.State, model.Download, model.Endpoint, model.ConcurrencyProbing, model.Error, model.Note = "downloading", merged, nil, nil, nil, nil
+	return true
 }
 
 func cloneSnapshot(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
@@ -2893,7 +3015,7 @@ func (l *Library) applyDiskAdoptedJobs(jobs []diskLibraryJob) {
 		if _, probing := l.probes[job.Model]; probing {
 			continue
 		}
-		rowChanged, rowImmediate := applyDiskLibraryJob(l.current, job)
+		rowChanged, rowImmediate := applyDiskLibraryJobWithTracker(l.current, job, l.downloadTracker, l.now())
 		if rowChanged {
 			changed = true
 		}
@@ -2914,6 +3036,15 @@ func (l *Library) applyDiskAdoptedJobs(jobs []diskLibraryJob) {
 }
 
 func applyDiskLibraryJob(snapshot *wire.LocalModelsSnapshot, job diskLibraryJob) (changed, immediate bool) {
+	return applyDiskLibraryJobWithTracker(snapshot, job, nil, time.Time{})
+}
+
+func applyDiskLibraryJobWithTracker(
+	snapshot *wire.LocalModelsSnapshot,
+	job diskLibraryJob,
+	tracker *downloadProgressTracker,
+	now time.Time,
+) (changed, immediate bool) {
 	if snapshot == nil || !snapshot.Available {
 		return false, false
 	}
@@ -2946,13 +3077,13 @@ func applyDiskLibraryJob(snapshot *wire.LocalModelsSnapshot, job diskLibraryJob)
 			if model.Download != nil {
 				prevStep = model.Download.Step
 			}
-			merged := mergeModelDownloadProgress(model.Download, &wire.LocalModelDownloadProgress{
+			merged := mergeModelDownloadProgressWithTracker(tracker, model.ID, model.Download, &wire.LocalModelDownloadProgress{
 				Step:           step,
 				DoneBytes:      job.Done,
 				TotalBytes:     job.Total,
 				BytesPerSecond: ratePtr,
 				Source:         job.Source,
-			})
+			}, now)
 			if model.State == "downloading" &&
 				modelDownloadProgressEqual(model.Download, merged) &&
 				model.Endpoint == nil && model.ConcurrencyProbing == nil &&
@@ -3822,11 +3953,21 @@ func (l *Library) syncLoadedActivityLocked(snapshot wire.LocalModelsSnapshot) {
 			continue
 		}
 		loaded[model.ID] = struct{}{}
+		if model.Endpoint != nil {
+			l.observePiModelLocked(model.ID, model.PiModel, model.Endpoint.BaseURL)
+		} else {
+			delete(l.piInstances, model.ID)
+		}
 		act := l.activity[model.ID]
 		if act == nil {
 			l.activity[model.ID] = &modelActivity{lastUsedAt: now}
 		} else if act.lastUsedAt.IsZero() && act.activeLeases == 0 {
 			act.lastUsedAt = now
+		}
+	}
+	for id := range l.piInstances {
+		if _, stillLoaded := loaded[id]; !stillLoaded {
+			delete(l.piInstances, id)
 		}
 	}
 	for id, act := range l.activity {

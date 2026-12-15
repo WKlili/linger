@@ -74,27 +74,27 @@
   --color-sidebar: hsl(var(--town-sidebar));
   --color-sidebar-muted: hsl(var(--town-sidebar-muted));
   --color-sun-500: #d95b31;
-  --color-sun-700: #912b00;
+  --color-sun-700: light-dark(#912b00, #ffa487);
   --color-lichen-500: #839127;
-  --color-lichen-700: #515a16;
+  --color-lichen-700: light-dark(#515a16, #c3d275);
   --color-rain-500: #4e9ba2;
-  --color-rain-700: #2c5b60;
+  --color-rain-700: light-dark(#2c5b60, #86ced4);
   --color-butter-500: #a08e00;
-  --color-butter-700: #5f5302;
+  --color-butter-700: light-dark(#5f5302, #dbc85b);
   --color-lake-500: #509578;
-  --color-lake-700: #305d4a;
+  --color-lake-700: light-dark(#305d4a, #8bd6b6);
   --color-bubblegum-500: #df5583;
-  --color-bubblegum-700: #95154b;
+  --color-bubblegum-700: light-dark(#95154b, #ff95b9);
   --color-grass-500: #5e9662;
-  --color-grass-700: #39603c;
+  --color-grass-700: light-dark(#39603c, #93d596);
   --color-lavender-500: #a17cb9;
-  --color-lavender-700: #65417b;
+  --color-lavender-700: light-dark(#65417b, #d4a9ef);
   --color-acorn-500: #b88022;
-  --color-acorn-700: #6e4b0f;
+  --color-acorn-700: light-dark(#6e4b0f, #efbe6d);
   --color-bluebell-500: #698cc7;
-  --color-bluebell-700: #2e518d;
+  --color-bluebell-700: light-dark(#2e518d, #a5c4fd);
   --color-fawn-500: #b07f77;
-  --color-fawn-700: #6b4944;
+  --color-fawn-700: light-dark(#6b4944, #eeb8ae);
   --font-sans: var(--app-font-sans);
   --font-slab: var(--app-font-slab);
   --font-weight-normal: 400;
@@ -998,9 +998,14 @@ a[href][aria-disabled="true"],
 }
 
 .app-dialog.porcelain-confirm-dialog::backdrop {
-  background: rgb(250 250 247 / 74%);
+  background: light-dark(rgb(250 250 247 / 74%), var(--app-overlay));
   -webkit-backdrop-filter: blur(16px) saturate(1.25);
   backdrop-filter: blur(16px) saturate(1.25);
+}
+
+:root[data-theme="dark"] .app-dialog.porcelain-confirm-dialog {
+  background: hsl(var(--town-popover));
+  box-shadow: var(--town-shadow-xl);
 }
 
 .app-dialog.porcelain-confirm-dialog .app-dialog-header {
@@ -1602,12 +1607,12 @@ a[href][aria-disabled="true"],
   width: 172px;
   padding: 5px;
   border-radius: 11px;
-  background: rgb(255 255 255 / 94%);
+  background: hsl(var(--town-popover) / 0.94);
   color: hsl(var(--town-foreground));
   -webkit-backdrop-filter: blur(22px) saturate(1.4);
   backdrop-filter: blur(22px) saturate(1.4);
   box-shadow:
-    inset 0 0.5px 0 rgb(255 255 255 / 95%),
+    inset 0 0.5px 0 hsl(var(--town-popover) / 0.95),
     0 0 0 0.5px rgb(26 25 23 / 10%),
     0 12px 30px -8px rgb(26 25 23 / 15%),
     0 3px 8px -2px rgb(26 25 23 / 6%);
@@ -1632,12 +1637,12 @@ a[href][aria-disabled="true"],
 
 .room-nav-action-item:hover,
 .room-nav-action-item:focus-visible {
-  background: rgb(26 25 23 / 5.5%);
+  background: hsl(var(--town-foreground) / 0.055);
 }
 
 .room-nav-action-item.text-destructive:hover,
 .room-nav-action-item.text-destructive:focus-visible {
-  background: rgb(198 56 18 / 6.5%);
+  background: var(--app-danger-hover);
 }
 
 .room-nav-action-item:disabled {
@@ -1648,14 +1653,14 @@ a[href][aria-disabled="true"],
 .room-nav-action-sep {
   height: 1px;
   margin: 4px 5px;
-  background: rgb(26 25 23 / 7%);
+  background: var(--app-border);
 }
 
 /* macOS Finder-style inline rename row in sidebar and right detail panel. */
 .room-nav-row-renaming {
-  background: #ffffff;
+  background: var(--app-surface);
   box-shadow:
-    inset 0 0.5px 0 #ffffff,
+    inset 0 0.5px 0 var(--app-surface),
     0 0 0 0.5px rgb(26 25 23 / 14%),
     0 3px 10px -2px rgb(26 25 23 / 7%);
 }
@@ -1691,18 +1696,18 @@ a[href][aria-disabled="true"],
 }
 
 .room-nav-rename-btn:hover {
-  background: rgb(26 25 23 / 7%);
+  background: hsl(var(--town-foreground) / 0.07);
   color: hsl(var(--town-foreground));
 }
 
 .room-nav-rename-btn-confirm {
-  background: rgb(26 25 23 / 6%);
+  background: hsl(var(--town-foreground) / 0.06);
   color: hsl(var(--town-foreground));
 }
 
 .room-nav-rename-btn-confirm:hover {
   background: hsl(var(--town-foreground));
-  color: #ffffff;
+  color: var(--app-action-foreground);
 }
 
 .room-nav-rename-btn:disabled {
@@ -1973,7 +1978,7 @@ a[href][aria-disabled="true"],
    it meets a neighbour, so the pieces read as one card. */
 :root[data-desktop-shell] {
   --app-card-gap: 6px;
-  --desktop-seam: rgb(0 0 0 / 8%);
+  --desktop-seam: light-dark(rgb(0 0 0 / 8%), var(--app-border));
   --app-card-shadow:
     0 0 0 1px rgb(0 0 0 / 5%), 0 1px 2px rgb(0 0 0 / 4%),
     0 6px 20px rgb(0 0 0 / 6%);
@@ -2034,13 +2039,13 @@ a[href][aria-disabled="true"],
     height: 30px;
     gap: 7px;
     border-radius: 9999px;
-    background: rgb(0 0 0 / 5%);
+    background: hsl(var(--town-foreground) / 0.05);
     padding-inline: 12px;
     box-shadow: none;
     font-size: 14px;
   }
   :root[data-desktop-shell] .room-secondary-navigation-search:hover {
-    background: rgb(0 0 0 / 8%);
+    background: hsl(var(--town-foreground) / 0.08);
   }
   /* The list sits on the frame, as the bar along the top does. The rail
      and the navigation around it stack above the page for the rail's
@@ -2066,7 +2071,7 @@ a[href][aria-disabled="true"],
     font-size: 14px;
     font-weight: 500;
     text-transform: uppercase;
-    color: rgb(0 0 0 / 40%);
+    color: light-dark(rgb(0 0 0 / 40%), var(--app-muted));
   }
   :root[data-desktop-shell]
     .room-secondary-navigation-list
@@ -2074,7 +2079,7 @@ a[href][aria-disabled="true"],
     > div
     > h2
     > button:hover {
-    color: rgb(0 0 0 / 60%);
+    color: light-dark(rgb(0 0 0 / 60%), var(--app-ink));
   }
   :root[data-desktop-shell]
     .room-secondary-navigation-list
@@ -3120,7 +3125,7 @@ a[href][aria-disabled="true"],
 
 .message-composer-send {
   background: var(--composer-send);
-  color: #fff;
+  color: var(--app-action-foreground);
   transition:
     background-color 140ms var(--ease-town-out),
     scale 110ms var(--chat-own-send-ease);
@@ -3249,7 +3254,10 @@ a[href][aria-disabled="true"],
   box-shadow: none;
 }
 .composer-agent-mention {
-  color: var(--agent-mention-ink);
+  color: light-dark(
+    var(--agent-mention-ink),
+    color-mix(in srgb, var(--agent-mention-color) 45%, white)
+  );
 }
 .composer-agent-mention-at {
   position: relative;
@@ -3379,7 +3387,7 @@ a[href][aria-disabled="true"],
   display: grid;
   place-items: center;
   border-radius: calc(10 * var(--room-avatar-unit));
-  background: rgb(0 0 0 / 6%);
+  background: hsl(var(--town-foreground) / 0.06);
   color: var(--app-muted);
 }
 
@@ -4816,7 +4824,7 @@ button.question-choice:focus-visible {
     bottom: 11px;
     left: 0;
     border-radius: 999px;
-    background: rgb(0 0 0 / 5%);
+    background: hsl(var(--town-foreground) / 0.05);
     content: "";
   }
 
@@ -4825,7 +4833,7 @@ button.question-choice:focus-visible {
   }
 
   .room-members-trigger:hover::before {
-    background: rgb(0 0 0 / 10%);
+    background: hsl(var(--town-foreground) / 0.1);
   }
 
   .message-row > div > div:first-child {
@@ -4959,7 +4967,7 @@ button.question-choice:focus-visible {
   .message-row-actions
     .message-inline-action-button[aria-expanded="true"]::before,
   .message-row-actions .message-inline-action-button:hover::before {
-    background: rgb(0 0 0 / 5%);
+    background: hsl(var(--town-foreground) / 0.05);
   }
 
   .message-row-actions .message-inline-action-button > svg,
@@ -6344,7 +6352,7 @@ button.question-choice:focus-visible {
   padding: 5px 9px;
   border-radius: var(--radius-md);
   background: var(--app-ink);
-  color: #fdfdfc;
+  color: var(--app-action-foreground);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
@@ -6613,6 +6621,37 @@ button.question-choice:focus-visible {
 /* =====================================================================
  * Published folder (artifact_tree) sculpted fan pocket & horizontal deck
  * ===================================================================== */
+:root[data-theme="dark"]
+  :is(
+    .folder-fan-sheet,
+    .folder-fan-pocket,
+    .folder-deck,
+    .folder-deck-card,
+    .folder-deck-step-btn,
+    .folder-deck-btn-soft
+  ) {
+  background: hsl(var(--town-popover));
+  box-shadow: var(--town-shadow-sm);
+}
+
+:root[data-theme="dark"]
+  :is(
+    .folder-fan-ear,
+    .folder-deck-card-skeleton,
+    .folder-deck-card:hover,
+    .folder-deck-card.is-selected
+  ) {
+  background: var(--app-selected);
+}
+
+:root[data-theme="dark"] .folder-deck-card:is(:focus-visible, .is-selected) {
+  box-shadow: 0 0 0 1px var(--app-muted);
+}
+
+:root[data-theme="dark"] :is(.folder-deck-card-tag, .folder-fan-mini-badge) {
+  color: var(--app-muted);
+}
+
 .folder-fan-trigger {
   --folder-ease: cubic-bezier(0.2, 0, 0, 1);
   --folder-spring: cubic-bezier(0.22, 1, 0.36, 1);
@@ -6905,7 +6944,7 @@ button.question-choice:focus-visible {
 .folder-fan-trigger:focus-visible .folder-fan-expand-cue,
 .folder-fan-trigger[data-hovered="true"] .folder-fan-expand-cue {
   background: hsl(var(--town-foreground));
-  color: #ffffff;
+  color: var(--app-action-foreground);
 }
 
 /* Expanded horizontal scrollable folder deck */
@@ -7034,7 +7073,11 @@ button.question-choice:focus-visible {
 
 .folder-deck-rail-wrap::before {
   left: 0;
-  background: linear-gradient(90deg, #fdfdfa 12%, rgba(253, 253, 250, 0) 100%);
+  background: linear-gradient(
+    90deg,
+    light-dark(#fdfdfa, hsl(var(--town-popover))) 12%,
+    transparent
+  );
   opacity: 0;
 }
 
@@ -7044,7 +7087,11 @@ button.question-choice:focus-visible {
 
 .folder-deck-rail-wrap::after {
   right: 0;
-  background: linear-gradient(270deg, #fdfdfa 15%, rgba(253, 253, 250, 0) 100%);
+  background: linear-gradient(
+    270deg,
+    light-dark(#fdfdfa, hsl(var(--town-popover))) 15%,
+    transparent
+  );
   opacity: 0;
 }
 
@@ -7412,7 +7459,7 @@ button.question-choice:focus-visible {
   background: hsl(var(--town-muted));
 }
 
-.dark .artifact-hdr-btn {
+:root[data-theme="dark"] .artifact-hdr-btn {
   background: rgba(255, 255, 255, 0.06);
   box-shadow:
     inset 0 0.5px 0 rgba(255, 255, 255, 0.08),
@@ -7420,7 +7467,7 @@ button.question-choice:focus-visible {
     0 1px 2px rgba(0, 0, 0, 0.28);
 }
 
-.dark .artifact-hdr-btn:hover:not(:disabled) {
+:root[data-theme="dark"] .artifact-hdr-btn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.11);
 }
 
@@ -7480,7 +7527,7 @@ button.question-choice:focus-visible {
   min-width: 184px;
   padding: 5px;
   border-radius: 11px;
-  background: rgba(255, 255, 255, 0.9);
+  background: hsl(var(--town-popover) / 0.9);
   -webkit-backdrop-filter: blur(18px) saturate(1.4);
   backdrop-filter: blur(18px) saturate(1.4);
   box-shadow:
@@ -7489,11 +7536,8 @@ button.question-choice:focus-visible {
     0 0 0 0.5px rgba(26, 25, 23, 0.12);
 }
 
-.dark .artifact-context-menu {
-  background: rgba(32, 32, 30, 0.9);
-  box-shadow:
-    0 12px 32px rgba(0, 0, 0, 0.36),
-    0 0 0 0.5px rgba(255, 255, 255, 0.12);
+:root[data-theme="dark"] .artifact-context-menu {
+  box-shadow: var(--town-shadow-xl);
 }
 
 .artifact-context-menu-item {

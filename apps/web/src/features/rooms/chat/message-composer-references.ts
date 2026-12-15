@@ -345,7 +345,8 @@ function normalizeTokenLabel(
     .replace(/^[@/]+/, "")
     .replace(/\s+/g, separator)
     .replace(/[^\p{L}\p{N}_-]+/gu, separator)
-    .replace(/^-+|-+$/g, "");
+    // Strip either separator from the edges: names can carry '-' or '_'.
+    .replace(/^[_-]+|[_-]+$/g, "");
   return normalized || fallback;
 }
 

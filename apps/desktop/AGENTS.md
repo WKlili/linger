@@ -797,13 +797,17 @@ Gateway and runs Agents. The daemon exits with the app.
   wherever a log printed it, and every text passes through `redact` plus a
   secret-key JSON filter, and the person's home folder becomes `~`. It also
   bundles the newest bounded `localmodels` active source state
-  (`runtime/localmodels/state/model-source.json`), per-model library records
-  (`runtime/localmodels/state/library/models/*.json`), stack run records
-  (`runtime/localmodels/state/stacks/*.run.json` and `.progress`), local
-  deployment records (`runtime/localmodels/state/deployments/local/*.json`),
+  (`runtime/localmodels/state/model-source.json`), state files
+  (`runtime/localmodels/state/region.json`, `runtime-index.json`), domain job
+  records and logs (`runtime/localmodels/state/{library,speech,tts}/jobs/*.{json,log}`),
+  per-model library records (`runtime/localmodels/state/library/models/*.json`),
+  kit selection metadata (`tools/localmodels/{active,bundled,rejected}.json`),
+  daemon job JSONL streams (`<userData>/computer/state/local-models/jobs/*.jsonl`),
+  stack run records (`runtime/localmodels/state/stacks/*.run.json` and `.progress`),
+  local deployment records (`runtime/localmodels/state/deployments/local/*.json`),
   and deployment engine logs (`runtime/localmodels/models/deployments/*/server.log` and `engine.log`),
   capped in count and byte size and excluding `byok.json`,
-  `byok-credentials.json`, `api-key`, `*.key`, and model weights. `summary.json`
+  `byok-credentials.json`, `api-key` (including speech/TTS sidecar keys), `*.key`, and model weights. `summary.json`
   and `local_server.install_failed` record the installer's own `stage` (such as
   `runtime` vs `services`) and structured `errorCode` / `errorCauseCode`
   alongside the setup UI `step`. It imports no Electron API, so it is tested
@@ -1491,14 +1495,23 @@ building a package.
   the runtime again; a change updates `runtimeEnvironment` and restarts the
   daemon once its tasks end (`computer.runtime`), so an install from before
   the daemon knew the tool gains it. Non-local installs (BYOK / subscription)
-  skip downloading a missing `localmodels` kit during setup and resume; once
-  Ready (or post-fast-ready port-move reconcile) completes with no complete
-  `LINGER_LOCALMODELS_*` tool set in `runtimeEnvironment`, `LocalServerModule`
-  stages the effective kit asynchronously (aborting on `stopLocalModelsOnQuit`,
-  `stop`, `#reset`, `server.changed`, and a new `#install`), merges its four
-  paths into `runtimeEnvironment`, logs `local_server.background_tool_ready`
-  (or `local_server.background_tool_failed` on error without leaving Ready),
-  and emits `computer.runtime`. Local model startup restore runs inside
+  skip downloading a missing `localmodels` kit during setup and resume; when
+  `--resume` omits `LINGER_LOCALMODELS_*` on a shell upgrade because the newly
+  pinned kit is not yet staged, `#adoptRuntime` preserves existing verified
+  `LINGER_LOCALMODELS_*` paths on disk instead of wiping them (avoiding an
+  intermediate disabled daemon restart and offline kit loss). Once Ready (or
+  post-fast-ready reconcile) completes without an installer-verified
+  `LINGER_LOCALMODELS_*` tool (including when `#adoptRuntime` preserved paths
+  from prior config across a missing or corrupted target kit),
+  `LocalServerModule` stages or repairs the effective kit asynchronously via
+  `ensureLocalmodelsTool` (aborting on `stopLocalModelsOnQuit`, `stop`, `#reset`,
+  `server.changed`, `suspendRecovery`, `blockForManualRecovery`, and a new
+  `#install`), merges its four paths into `runtimeEnvironment` when they changed
+  or `ensureLocalmodelsTool` modified files on disk (`changed: true`), logs
+  `local_server.background_tool_ready` (with `sha256`, `origin`, `version`,
+  `reason`, `retiredStale`, optional `repaired`, and `ms`, or
+  `local_server.background_tool_failed` on error without leaving Ready), and
+  emits `computer.runtime`. Local model startup restore runs inside
   the Go Computer Daemon itself and republishes snapshots and the Pi model
   catalog in-place without restarting the daemon.
 - `LINGER_BUNDLED_LOCALMODELS_KIT_DIR`: optional packaging-time directory

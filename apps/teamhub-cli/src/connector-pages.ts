@@ -48,7 +48,6 @@ export async function sliceConnectorPage(
   limit: number,
   load: () => Promise<{ rows: Json[]; token?: unknown }>,
 ): Promise<{ rows: Json[]; next?: Json }> {
-  const dir = await directory(runtime);
   let rows: Json[],
     token: unknown,
     offset = 0,
@@ -61,6 +60,7 @@ export async function sliceConnectorPage(
       Number(state.offset) < 1
     )
       throw new CliError("cursor_mismatch", "Invalid private page cursor.");
+    const dir = await directory(runtime);
     const snap = await readExactHostFile(
       dir,
       state.page + ".json",
@@ -94,6 +94,9 @@ export async function sliceConnectorPage(
     const loaded = await load();
     rows = loaded.rows;
     token = loaded.token;
+    if (rows.length <= limit) {
+      return { rows, ...(token ? { next: { token } } : {}) };
+    }
     const bytes = Buffer.from(
       JSON.stringify({
         connection: runtime.account.connection_id,
@@ -108,26 +111,25 @@ export async function sliceConnectorPage(
         "The provider page is too large to keep for --cursor; use a smaller --limit.",
       );
     page = createHash("sha256").update(bytes).digest("hex");
-    if (rows.length > limit) {
+    const dir = await directory(runtime);
+    try {
+      const file = await open(
+        path.join(dir, page + ".json"),
+        constants.O_CREAT |
+          constants.O_EXCL |
+          constants.O_WRONLY |
+          constants.O_NOFOLLOW,
+        0o600,
+      );
       try {
-        const file = await open(
-          path.join(dir, page + ".json"),
-          constants.O_CREAT |
-            constants.O_EXCL |
-            constants.O_WRONLY |
-            constants.O_NOFOLLOW,
-          0o600,
-        );
-        try {
-          await file.writeFile(bytes);
-          await file.sync();
-        } finally {
-          await file.close();
-        }
-        await syncHostDirectory(dir);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        await file.writeFile(bytes);
+        await file.sync();
+      } finally {
+        await file.close();
       }
+      await syncHostDirectory(dir);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
     }
   }
   const selected = rows.slice(offset, offset + limit);

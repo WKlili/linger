@@ -174,6 +174,18 @@ func TestInjectPreviousContextHint(t *testing.T) {
 	}
 }
 
+func TestColdCacheHintWithoutExistingReminder(t *testing.T) {
+	for _, path := range []string{"", "./playground/.previous-context/1.md"} {
+		got := injectColdCachePreviousContextHint("Continue", path)
+		reminder, prompt, ok := strings.Cut(got, "</system-reminder>")
+		if !ok || !strings.HasPrefix(reminder, "<system-reminder>\n") || prompt != "\n\nContinue" ||
+			!strings.Contains(reminder, "MUST check") || !strings.Contains(reminder, "<recent_messages>") ||
+			!strings.Contains(reminder, "Do NOT") || strings.Contains(reminder, "Previous native session transcript") != (path != "") {
+			t.Fatalf("cold reminder for %q = %q", path, got)
+		}
+	}
+}
+
 func TestExportPreviousContextAntigravityPreservesHistoryOnMissingTranscript(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()

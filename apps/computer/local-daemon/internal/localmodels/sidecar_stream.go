@@ -402,6 +402,7 @@ type sidecarStreamConfig struct {
 	refresh          func(context.Context)
 	refreshOnSuccess func(context.Context)
 	onProgress       func(speechEventLine)
+	onReleaseLocked  func()
 }
 
 func superviseSidecarStream(cfg sidecarStreamConfig) {
@@ -425,6 +426,9 @@ func superviseSidecarStream(cfg sidecarStreamConfig) {
 			cfg.mu.Lock()
 			if cfg.jobs[cfg.modelID] <= 1 {
 				delete(cfg.jobs, cfg.modelID)
+				if cfg.onReleaseLocked != nil {
+					cfg.onReleaseLocked()
+				}
 			} else {
 				cfg.jobs[cfg.modelID]--
 			}

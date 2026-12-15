@@ -214,8 +214,13 @@
   `Refresh` on process exit). Download progress across LLM, Speech, TTS, and
   engine-upgrade staging is merged monotonically in the Daemon (holding
   high-water bytes and download source across multi-file verification steps,
-  throttling mid-download step flips, and preserving active supervised download
-  progress across concurrent `Refresh` and `phaseStarted` snapshots). `Tool`
+  throttling mid-download step flips, propagating `bytes_per_second: 0` once
+  done bytes stop advancing for the stall grace window so stalls reach TeamHub
+  and Web, preserving byte-bearing future progress phases under wire step
+  `"download"`, capturing non-JSON job stderr lines in a bounded redacted ring
+  buffer with rate-limited `local_models.job_stderr` logs, and preserving active
+  supervised download progress across concurrent `Refresh` and `phaseStarted`
+  snapshots). `Tool`
   invocations strip inherited `SIMPLEX_REGION` and `SIMPLEX_REGION_FILE` and
   pass only `SIMPLEX_REGION` (`cn` or `global` for an explicit env or a
   `method: "user"` preference in Linger's private `<home>/installer/region.json`

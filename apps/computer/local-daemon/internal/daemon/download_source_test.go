@@ -38,31 +38,38 @@ func (s *downloadSourceStream) len() int {
 	return len(s.events)
 }
 
+func downloadSourceCommandFor(runnerID, tenantID, ownerActorID, action, preference string, expires time.Time) func(t *testing.T) protocol.Command {
+	return func(t *testing.T) protocol.Command {
+		t.Helper()
+		payload, err := json.Marshal(wire.CapabilityDownloadSource{
+			ProtocolVersion: protocol.Version,
+			CommandID:       "cmd-" + action,
+			RunnerID:        runnerID,
+			TenantID:        tenantID,
+			OwnerActorID:    ownerActorID,
+			ConnectionEpoch: 1,
+			ExpiresAt:       expires.UTC().Format(time.RFC3339Nano),
+			Type:            wire.TypeExecute,
+			Kind:            wire.KindDownloadSource,
+			Action:          action,
+			Preference:      preference,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return protocol.Command{
+			Type:            protocol.CommandCapabilityDownloadSource,
+			CommandID:       "cmd-" + action,
+			RunnerID:        runnerID,
+			ConnectionEpoch: 1,
+			Payload:         payload,
+		}
+	}
+}
+
 func downloadSourceCommand(t *testing.T, action, preference string, expires time.Time) protocol.Command {
 	t.Helper()
-	payload, err := json.Marshal(wire.CapabilityDownloadSource{
-		ProtocolVersion: protocol.Version,
-		CommandID:       "cmd-" + action,
-		RunnerID:        "comp-1",
-		TenantID:        "tenant-1",
-		OwnerActorID:    "owner-1",
-		ConnectionEpoch: 1,
-		ExpiresAt:       expires.UTC().Format(time.RFC3339Nano),
-		Type:            wire.TypeExecute,
-		Kind:            wire.KindDownloadSource,
-		Action:          action,
-		Preference:      preference,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return protocol.Command{
-		Type:            protocol.CommandCapabilityDownloadSource,
-		CommandID:       "cmd-" + action,
-		RunnerID:        "comp-1",
-		ConnectionEpoch: 1,
-		Payload:         payload,
-	}
+	return downloadSourceCommandFor("comp-1", "tenant-1", "owner-1", action, preference, expires)(t)
 }
 
 func TestDownloadSourceCommandIgnoresAnExpiredRequest(t *testing.T) {
@@ -89,7 +96,12 @@ func TestDownloadSourceMutationsDoNotOverlap(t *testing.T) {
 	stateDir := filepath.Join(root, "runtime", "localmodels", "state")
 	regionPath := localmodels.InstallerRegionFile(stateDir)
 	legacyPath := localmodels.LegacyRuntimeRegionFile(stateDir)
-	daemon := &Daemon{downloadSourceFile: regionPath, legacyDownloadSourceFile: legacyPath}
+	daemon := &Daemon{
+		computerID:               "comp-1",
+		owners:                   []ComputerOwner{{TenantID: "tenant-1", OwnerActorID: "owner-1"}},
+		downloadSourceFile:       regionPath,
+		legacyDownloadSourceFile: legacyPath,
+	}
 	stream := &downloadSourceStream{}
 	expires := time.Now().Add(time.Minute)
 	var group sync.WaitGroup
@@ -122,5 +134,57 @@ func TestDownloadSourceMutationsDoNotOverlap(t *testing.T) {
 	}
 	if record["method"] != "user" || record["region"] != "cn" {
 		t.Fatalf("region.json = %s", raw)
+	}
+}
+
+func TestDownloadSourceCommandRejectsUnauthorizedCaller(t *testing.T) {
+	cases := []struct {
+		name         string
+		runnerID     string
+		tenantID     string
+		ownerActorID string
+	}{
+		{name: "wrong runner", runnerID: "comp-other", tenantID: "tenant-1", ownerActorID: "owner-1"},
+		{name: "wrong tenant", runnerID: "comp-1", tenantID: "tenant-other", ownerActorID: "owner-1"},
+		{name: "wrong owner", runnerID: "comp-1", tenantID: "tenant-1", ownerActorID: "owner-other"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			stateDir := filepath.Join(root, "runtime", "localmodels", "state")
+			regionPath := localmodels.InstallerRegionFile(stateDir)
+			legacyPath := localmodels.LegacyRuntimeRegionFile(stateDir)
+			daemon := &Daemon{
+				computerID:               "comp-1",
+				owners:                   []ComputerOwner{{TenantID: "tenant-1", OwnerActorID: "owner-1"}},
+				downloadSourceFile:       regionPath,
+				legacyDownloadSourceFile: legacyPath,
+			}
+			stream := &downloadSourceStream{}
+			cmd := downloadSourceCommandFor(tc.runnerID, tc.tenantID, tc.ownerActorID, "set", "cn", time.Now().Add(time.Minute))(t)
+			if err := daemon.handleDownloadSourceCommand(context.Background(), stream, cmd); err != nil {
+				t.Fatal(err)
+			}
+			if _, statErr := os.Stat(regionPath); !os.IsNotExist(statErr) {
+				t.Fatalf("unauthorized set wrote region.json: %v", statErr)
+			}
+			if stream.len() != 1 {
+				t.Fatalf("expected 1 failed event, got %d", stream.len())
+			}
+			stream.mu.Lock()
+			event := stream.events[0]
+			stream.mu.Unlock()
+			if event.Type != protocol.EventCapabilityDownloadSourceFailed {
+				t.Fatalf("event.Type = %s, want %s", event.Type, protocol.EventCapabilityDownloadSourceFailed)
+			}
+			var failed wire.CapabilityDownloadSourceFailed
+			if err := json.Unmarshal(event.Payload, &failed); err != nil {
+				t.Fatal(err)
+			}
+			if failed.Error.Code != "DOWNLOAD_SOURCE_FORBIDDEN" {
+				t.Fatalf("failed.Error.Code = %q, want DOWNLOAD_SOURCE_FORBIDDEN", failed.Error.Code)
+			}
+		})
 	}
 }

@@ -28,6 +28,7 @@ import {
 } from "react";
 import { useNavigate } from "react-router";
 
+import { useTheme } from "@/app/theme";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { translate } from "@/i18n/language";
 import { useT, useTranslation } from "@/i18n/use-translation";
@@ -149,6 +150,7 @@ export function RoomDocumentBlockNoteEditor({
   tenantId,
 }: RoomDocumentBlockNoteEditorProps) {
   const { language, t } = useTranslation();
+  const theme = useTheme();
   const navigate = useNavigate();
   const openDocument = (path: string) => {
     void navigate(path);
@@ -524,7 +526,7 @@ export function RoomDocumentBlockNoteEditor({
           );
         }}
         slashMenu={false}
-        theme="light"
+        theme={theme}
       >
         <SuggestionMenuController
           floatingUIOptions={{

@@ -332,7 +332,18 @@ export function renderReleaseNotes(
     }
   }
 
-  lines.push("", "---", "", "Verify downloads against `SHA256SUMS.txt`.", "");
+  lines.push(
+    "",
+    "---",
+    "",
+    "### Mobile app (Beta)",
+    "",
+    "- **iOS (TestFlight)**: [Join TestFlight Beta](https://testflight.apple.com/join/vgz851MA)",
+    "- **Android (APK)**: [Linger-android-latest.apk](https://github.com/simplexai-labs/linger/releases/download/mobile-latest/Linger-android-latest.apk) ([SHA256SUMS.txt](https://github.com/simplexai-labs/linger/releases/download/mobile-latest/SHA256SUMS.txt))",
+    "",
+    "Verify downloads against `SHA256SUMS.txt`.",
+    "",
+  );
   return lines.join("\n");
 }
 

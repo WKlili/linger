@@ -70,6 +70,11 @@ type OperationSpec struct {
 	MCPRelays            json.RawMessage
 	MCPReady             func(context.Context) error
 	TrustedLocalMCPTools []string
+	// ColdCachePreviousContext applies only to a fresh retry requested by this Daemon.
+	ColdCachePreviousContext bool
+	// OnSessionStarted observes native turn starts and successful results, including
+	// session IDs assigned by the runtime. It may be called more than once.
+	OnSessionStarted func(sessionID string)
 	// LocalEvidence describes the target of a local browser or desktop
 	// call for the permission review.
 	LocalEvidence func(ctx context.Context, tool, input string) *permission.Evidence
@@ -595,6 +600,9 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		executionCtx, cancelExecution := context.WithCancel(ctx)
 		defer cancelExecution()
 		finish := func(result Result) {
+			if result.Status == "completed" && spec.OnSessionStarted != nil {
+				spec.OnSessionStarted(result.SessionID)
+			}
 			logger.Info("runtime.readiness", append([]any{"kind", spec.OperationKind}, readiness.LogAttrs()...)...)
 			if result.Error != "" {
 				logger.Error("runtime.operation.failed", "error", result.Error)
@@ -711,7 +719,9 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			exportCtx, cancelExport := context.WithTimeout(executionCtx, previousContextExportTimeout)
 			relPath, exported := exportPreviousContext(exportCtx, e.RuntimeHomeRoot, spec)
 			cancelExport()
-			if exported {
+			if spec.ColdCachePreviousContext {
+				prompt = injectColdCachePreviousContextHint(prompt, relPath)
+			} else if exported {
 				prompt = injectPreviousContextHint(prompt, relPath)
 			}
 		}
@@ -855,6 +865,9 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 				}
 				if spec.OperationKind == "run.start" && message.Kind == native.EventStatus && message.Status == "running" && message.TurnID == "" {
 					continue
+				}
+				if spec.OnSessionStarted != nil && message.Kind == native.EventStatus && message.TurnID != "" {
+					spec.OnSessionStarted(message.SessionID)
 				}
 				if message.Kind == native.EventText && (message.Body != "" || message.Output != "") {
 					emittedResponseText = true

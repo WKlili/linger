@@ -1,4 +1,5 @@
 export const htmlFragmentSizeMessageType = "linger-html-fragment-size";
+export const htmlFragmentThemeMessageType = "linger-html-fragment-theme";
 
 function fragmentSizeReporterScript() {
   return `<script>
@@ -123,6 +124,7 @@ export function extractWidgetBody(html: string): string {
  * fallback is used where no app stylesheet is loaded (tests, exports).
  */
 const fragmentThemeTokens = [
+  ["color-scheme", "color-scheme", "light"],
   ["--color-text-primary", "--app-ink", "#1a1a17"],
   ["--color-text-secondary", "--app-body", "#414038"],
   ["--color-text-tertiary", "--app-muted", "#726f66"],
@@ -198,13 +200,13 @@ export function appFontFaces(root: Document = document): string {
 }
 
 function fragmentThemeDeclarations(theme: FragmentTheme): string {
-  return [
-    "      color-scheme: light;",
-    ...Object.entries(theme).map(
-      // A value never closes the declaration or the style element.
-      ([name, value]) => `      ${name}: ${value.replace(/[;{}<>]/g, "")};`,
-    ),
-  ].join("\n");
+  return fragmentThemeTokens
+    .map(
+      ([name]) =>
+        // A value never closes the declaration or the style element.
+        `      ${name}: ${theme[name].replace(/[;{}<>]/g, "")};`,
+    )
+    .join("\n");
 }
 
 export function wrapHtmlFragment(
@@ -219,6 +221,15 @@ export function wrapHtmlFragment(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script>
+    window.addEventListener("message", (event) => {
+      if (event.source !== parent || event.data?.type !== "${htmlFragmentThemeMessageType}") return;
+      const theme = event.data.theme;
+      for (const name of ${JSON.stringify(fragmentThemeTokens.map(([name]) => name))}) {
+        if (typeof theme?.[name] === "string") document.documentElement.style.setProperty(name, theme[name]);
+      }
+    });
+  </script>
   ${presentationHead}
   ${fontFaces ? `<style>${fontFaces}</style>` : ""}
   <style>

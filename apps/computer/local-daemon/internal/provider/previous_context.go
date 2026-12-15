@@ -155,6 +155,19 @@ func injectPreviousContextHint(prompt, relPath string) string {
 	return block + "\n\n" + prompt
 }
 
+func injectColdCachePreviousContextHint(prompt, relPath string) string {
+	reminder := "You MUST check <recent_messages> and the recent conversation history before answering or acting. Do NOT load too much history at once."
+	if relPath != "" {
+		prompt = injectPreviousContextHint(prompt, relPath)
+		reminder = "You MUST check the previous conversation history before answering or acting so you preserve context and avoid losing or repeating prior work. Start with <recent_messages> and the end of " + relPath + ".\n" +
+			"Do NOT load the full transcript into context. Read only the last 80-120 lines or search for targeted keywords."
+	}
+	if before, after, ok := strings.Cut(prompt, "</system-reminder>"); ok {
+		return strings.TrimRight(before, "\n") + "\n" + reminder + "\n</system-reminder>" + after
+	}
+	return "<system-reminder>\n" + reminder + "\n</system-reminder>\n\n" + prompt
+}
+
 func openRealWorkspaceRoot(workspace string) (*os.Root, error) {
 	named, err := os.Lstat(workspace)
 	if err != nil {

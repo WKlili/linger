@@ -478,14 +478,12 @@ export class RunnerConnections {
     };
     this.#connections.set(hello.runner_id, connection);
     if (previous?.connected) {
-      this.owners.capabilities().rejectConnectionWaiters(previous);
-      this.owners.localModels().disconnected(previous);
-      this.owners.localModelsKit().disconnected(previous);
-      this.owners.localSpeech().disconnected(previous);
-      this.owners.localTts().disconnected(previous);
+      this.owners
+        .queue()
+        .rejectWaiters(previous.runnerId, new LocalComputerOfflineError());
+      this.#rejectConnectionWaiters(previous);
       this.#clearHeartbeat(previous);
       previous.connected = false;
-      this.owners.modelInvocation().rejectWaitersForComputer(previous.runnerId);
       previous.peer.close(1012, "Runner connection replaced");
       this.owners.operations().expireInputReceipts(previous.runnerId);
     }
@@ -1295,12 +1293,20 @@ export class RunnerConnections {
     return model;
   }
 
-  disconnect(connection: ConnectedRunner): void {
+  #rejectConnectionWaiters(connection: ConnectedRunner): void {
     this.owners.capabilities().rejectConnectionWaiters(connection);
+    this.owners.debug().rejectWaitersForComputer(connection);
+    this.owners.compaction().rejectWaitersForComputer(connection);
+    this.owners.modelInvocation().rejectWaitersForComputer(connection);
+    this.owners.computerTools().disconnected(connection);
+    this.owners.cli().rejectCredentialWaitersForComputer(connection);
     this.owners.localModels().disconnected(connection);
     this.owners.localModelsKit().disconnected(connection);
     this.owners.localSpeech().disconnected(connection);
     this.owners.localTts().disconnected(connection);
+  }
+
+  disconnect(connection: ConnectedRunner): void {
     this.#clearHeartbeat(connection);
     connection.connected = false;
     this.owners.operations().wakeCapacityWaiters();
@@ -1308,14 +1314,14 @@ export class RunnerConnections {
     // connection. A delayed close must preserve the current connection's work.
     if (this.#connections.get(connection.runnerId) === connection) {
       this.owners.operations().expireInputReceipts(connection.runnerId);
-      this.owners
-        .modelInvocation()
-        .rejectWaitersForComputer(connection.runnerId);
       this.#connections.delete(connection.runnerId);
       this.#lastDisconnectedAtMs.set(connection.runnerId, Date.now());
       this.owners
         .lifecycle()
         .rejectAgentRunnerStateWaitersForComputer(connection.runnerId);
+      this.owners
+        .queue()
+        .rejectWaiters(connection.runnerId, new LocalComputerOfflineError());
       void this.context.computerRegistry
         ?.touch(connection.runnerId, {
           status: "offline",
@@ -1323,11 +1329,7 @@ export class RunnerConnections {
         })
         .catch(() => undefined);
     }
-    this.owners.capabilities().rejectLocalSkillWaiters(connection.runnerId);
-    this.owners.debug().rejectWaitersForComputer(connection.runnerId);
-    this.owners.compaction().rejectWaitersForComputer(connection.runnerId);
-    this.owners.computerTools().disconnected(connection);
-    this.owners.cli().rejectCredentialWaitersForComputer(connection.runnerId);
+    this.#rejectConnectionWaiters(connection);
   }
 
   armHeartbeat(connection: ConnectedRunner): void {

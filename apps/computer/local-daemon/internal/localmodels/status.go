@@ -1049,3 +1049,16 @@ func clip(text string, limit int) string {
 	}
 	return string([]rune(text)[:limit])
 }
+
+// clipTail bounds diagnostic tail text to the trailing limit runes so the most
+// recent lines (such as a final exception type and message) are preserved.
+func clipTail(text string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return text
+	}
+	return string(runes[len(runes)-limit:])
+}

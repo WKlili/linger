@@ -293,6 +293,7 @@ type Daemon struct {
 	modelInvokeMu      sync.Mutex
 	modelInvokes       map[string]*modelInvoke
 	localModels        LocalModelLibrary
+	piSessionCache     piSessionCache
 	localModelsKit     LocalModelsKitUpdater
 	localSpeech        LocalSpeechLibrary
 	localTts           LocalTtsLibrary

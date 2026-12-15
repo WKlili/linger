@@ -61,7 +61,7 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 		spec.PrepareNativeResume = prepared.resumeMeasurement()
 	}
 	var gatewayMs, localModelMs, compactWaitMs, providerJoinMs, startMs int64
-	var failureCode string
+	var failureCode, publicDetail string
 	var modelLoadFailed bool
 	if err == nil {
 		// Off the admission lock: a gateway that must be mounted again
@@ -112,6 +112,7 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 		d.applyLocalModelPiProfile(&compactionSpec)
 		compactionSpec.ContextWindow = d.resolveLocalModelContextWindow(compactionSpec.Provider, compactionSpec.Model, compactionSpec.ContextWindow)
 		d.executor.SyncPiCompactionSettings(compactionSpec)
+		markWarm, coldPromptTokens := d.inspectPiSessionCache(ctx, compactionSpec)
 		// Admission authority may have changed while MCP was preparing. Serialize
 		// the final check with local stop and Context/Registration publication.
 		// A provider prepare admitted meanwhile holds the Codex home claim, so
@@ -160,6 +161,19 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 		}
 		if err == nil {
 			d.applyLocalModelPiProfile(&spec)
+			spec.OnSessionStarted = markWarm
+			if coldPromptTokens > coldCacheRotatePromptTokens {
+				d.recordColdCacheRotatedSession(spec.ResumeSessionID)
+				slog.Info("local_models.cold_cache_session_rotate", "model", spec.Model, "session_id", spec.ResumeSessionID,
+					"estimated_tokens", coldPromptTokens, "threshold_tokens", coldCacheRotatePromptTokens)
+				failureCode = "context_too_long"
+				publicDetail = "The resumed Pi prompt exceeds 6,144 tokens with no conversation cache. Retry in a fresh session to avoid a long local model prefill."
+				err = errors.New(publicDetail)
+			} else if markWarm != nil && spec.ResumeSessionID == "" && spec.PreviousSession != nil {
+				spec.ColdCachePreviousContext = d.consumeColdCacheRotatedSession(spec.PreviousSession.ProviderType, spec.PreviousSession.SessionID)
+			}
+		}
+		if err == nil {
 			spec.ContextWindow = d.resolveLocalModelContextWindow(spec.Provider, spec.Model, spec.ContextWindow)
 			spec.MCPConfig = proxies.Config()
 			spec.TrustedLocalMCPTools = proxies.LocalToolNames()
@@ -190,7 +204,7 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 	logTiming("failed")
 	err = errors.Join(err, proxies.Close())
 	d.finishOperation(ctx, command, spec, provider.Result{
-		Status: "failed", Error: err.Error(), FailureCode: failureCode, ModelLoadFailed: modelLoadFailed,
+		Status: "failed", Error: err.Error(), FailureCode: failureCode, PublicDetail: publicDetail, ModelLoadFailed: modelLoadFailed,
 		CleanupUnconfirmed: errors.Is(err, provider.ErrPreparationCleanupUnconfirmed) || errors.Is(err, mcpproxy.ErrCleanupUnconfirmed),
 	})
 }

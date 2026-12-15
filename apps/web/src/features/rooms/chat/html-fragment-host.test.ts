@@ -118,12 +118,16 @@ describe("fragment theme", () => {
   it("takes each variable from the app token, falling back where none is set", () => {
     const root = document.createElement("div");
     root.style.setProperty("--app-ink", "#111111");
+    root.style.colorScheme = "dark";
     root.style.setProperty("--app-surface", "#fafafa");
     root.style.setProperty("--app-font-sans", '"Geist Variable", sans-serif');
     document.body.append(root);
 
     const theme = currentFragmentTheme(root);
 
+    expect(hostedFragmentDocument("<input>", theme)).toContain(
+      "color-scheme: dark;",
+    );
     expect(theme["--color-text-primary"]).toBe("#111111");
     expect(theme["--color-background-primary"]).toBe("#fafafa");
     expect(theme["--font-sans"]).toBe('"Geist Variable", sans-serif');

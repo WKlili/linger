@@ -18,6 +18,7 @@ var (
 	linePrefix         = regexp.MustCompile(`(?m)^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,3}[.)][ \t]+)`)
 	emphasis           = regexp.MustCompile("\\*+|~~|__|`+")
 	whitespace         = regexp.MustCompile(`\s+`)
+	codePunctuation    = regexp.MustCompile(`[[:punct:]]`)
 	escapedPunctuation = regexp.MustCompile(`\\[[:punct:]]`)
 )
 
@@ -28,7 +29,7 @@ var (
 func MarkdownToSearchText(markdown string) string {
 	// PostgreSQL text rejects NUL; preserve the surrounding words as separate tokens.
 	markdown = strings.ReplaceAll(markdown, "\x00", " ")
-	markdown, escapes := protectSearchEscapes(markdown)
+	markdown, escapes := protectSearchLiterals(markdown)
 	text := fenceLine.ReplaceAllString(markdown, "")
 	text = image.ReplaceAllString(text, " $1 ")
 	text = link.ReplaceAllString(text, "$1")
@@ -50,11 +51,7 @@ func MarkdownToSearchText(markdown string) string {
 	return strings.TrimSpace(whitespace.ReplaceAllString(text, " "))
 }
 
-func protectSearchEscapes(content string) (string, *strings.Replacer) {
-	matches := escapedPunctuation.FindAllStringIndex(content, -1)
-	if len(matches) == 0 {
-		return content, nil
-	}
+func protectSearchLiterals(content string) (string, *strings.Replacer) {
 	var code [][2]int
 	// Plain table cells need no parse when neither code delimiters nor code indentation can occur.
 	if strings.ContainsAny(content, "`\t") || strings.Contains(content, "~~~") || strings.Contains(content, "    ") {
@@ -66,18 +63,15 @@ func protectSearchEscapes(content string) (string, *strings.Replacer) {
 			return ast.WalkContinue, nil
 		})
 	}
-	var output strings.Builder
+	if len(code) == 0 && !escapedPunctuation.MatchString(content) {
+		return content, nil
+	}
 	var replacements []string
 	markers := make(map[byte]string)
-	offset, codeIndex := 0, 0
-	for _, match := range matches {
-		for codeIndex < len(code) && code[codeIndex][1] <= match[0] {
-			codeIndex++
-		}
-		if codeIndex < len(code) && code[codeIndex][0] <= match[0] {
-			continue
-		}
-		punctuation := content[match[0]+1]
+	protect := func(match string) string {
+		// Inside code all punctuation is literal. In prose only the character
+		// following a Markdown escape survives.
+		punctuation := match[len(match)-1]
 		marker, exists := markers[punctuation]
 		if !exists {
 			// Input NULs are already gone, so these markers cannot collide with source text.
@@ -85,13 +79,24 @@ func protectSearchEscapes(content string) (string, *strings.Replacer) {
 			markers[punctuation] = marker
 			replacements = append(replacements, marker, string(punctuation))
 		}
-		output.WriteString(content[offset:match[0]])
-		output.WriteString(marker)
-		offset = match[1]
+		return marker
 	}
+	var output strings.Builder
+	offset := 0
+	for _, span := range code {
+		gap, literal := content[offset:span[0]], content[span[0]:span[1]]
+		// Goldmark splits inline code around the escape before a GFM table
+		// pipe. The omitted backslash is table syntax, not part of the code.
+		if offset > 0 && gap == "\\" && strings.HasPrefix(literal, "|") {
+			gap = ""
+		}
+		output.WriteString(escapedPunctuation.ReplaceAllStringFunc(gap, protect))
+		output.WriteString(codePunctuation.ReplaceAllStringFunc(literal, protect))
+		offset = span[1]
+	}
+	output.WriteString(escapedPunctuation.ReplaceAllStringFunc(content[offset:], protect))
 	if len(replacements) == 0 {
 		return content, nil
 	}
-	output.WriteString(content[offset:])
 	return output.String(), strings.NewReplacer(replacements...)
 }

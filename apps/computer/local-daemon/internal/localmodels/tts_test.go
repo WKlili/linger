@@ -1823,3 +1823,61 @@ func TestMapTtsStatusRejectsTotalRowDropAndAllowsEmptyCatalog(t *testing.T) {
 		}
 	})
 }
+
+func TestTtsLibraryPrunesAndClearsDownloadTrackerAcrossRedownload(t *testing.T) {
+	const modelID = "kokoro-82m"
+	const total uint64 = 683_000_000
+	now := time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC)
+
+	lib := NewTts(TtsOptions{})
+	lib.now = func() time.Time { return now }
+	defer lib.Close()
+
+	snapDownloading := wire.LocalTtsSnapshot{
+		Available:  true,
+		ObservedAt: now.UTC().Format(time.RFC3339Nano),
+		Models: []wire.LocalTtsModel{
+			{
+				ID:    modelID,
+				State: "downloading",
+				Download: &wire.LocalSpeechDownloadProgress{
+					Step: "download", DoneBytes: 150_000_000, TotalBytes: total, BytesPerSecond: 10_000_000, Source: "modelscope",
+				},
+			},
+		},
+	}
+	lib.commitAndPublish(snapDownloading)
+	_ = mergeSpeechDownloadProgressWithTracker(lib.downloadTracker, modelID, nil, snapDownloading.Models[0].Download, now)
+
+	snapIdle := wire.LocalTtsSnapshot{
+		Available:  true,
+		ObservedAt: now.Add(time.Second).UTC().Format(time.RFC3339Nano),
+		Models:     []wire.LocalTtsModel{{ID: modelID, State: "idle"}},
+	}
+	lib.commitAndPublish(snapIdle)
+
+	now = now.Add(30 * time.Second)
+	prev := &wire.LocalSpeechDownloadProgress{
+		Step: "download", DoneBytes: 150_000_000, TotalBytes: total, BytesPerSecond: 7_000_000, Source: "modelscope",
+	}
+	got := mergeSpeechDownloadProgressWithTracker(lib.downloadTracker, modelID, prev, &wire.LocalSpeechDownloadProgress{
+		Step: "download", DoneBytes: 150_000_000, TotalBytes: total, BytesPerSecond: 0, Source: "modelscope",
+	}, now)
+	if got.BytesPerSecond != 7_000_000 {
+		t.Fatalf("tts redownload after prune speed = %d, want 7000000", got.BytesPerSecond)
+	}
+
+	snapForLoad := wire.LocalTtsSnapshot{
+		Available: true,
+		Models:    []wire.LocalTtsModel{{ID: modelID, State: "downloading", Download: prev}},
+	}
+	changed, _ := applyTtsProgressWithTracker(&snapForLoad, TtsActionLoad, modelID, speechEventLine{
+		Event: "progress", Model: json.RawMessage(`"` + modelID + `"`), Step: "load",
+	}, lib.downloadTracker, now)
+	if !changed {
+		t.Fatal("expected load progress to mutate tts snapshot")
+	}
+	if _, exists := lib.downloadTracker.items[modelID]; exists {
+		t.Fatal("expected TtsActionLoad to clear downloadTracker entry")
+	}
+}

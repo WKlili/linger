@@ -25,9 +25,29 @@ func TestMarkdownToSearchText(t *testing.T) {
 			want:     "SELECT room_id FROM messages; Use strpos on body_text.",
 		},
 		{
+			name:     "inline code preserves identifiers and operators",
+			markdown: "Try `__init__`, `a | b` and `x ** 2` with **normal emphasis**.",
+			want:     "Try __init__, a | b and x ** 2 with normal emphasis.",
+		},
+		{
+			name:     "fenced and indented examples keep literal markup",
+			markdown: "~~~html\n<widget>\n[help](target)\n~~~\n\n    * args\n\n[help](target) after",
+			want:     "<widget> [help](target) * args help after",
+		},
+		{
+			name:     "code in link labels and escaped prose",
+			markdown: "Path a\\*b in [`foo__bar`](https://example.test) and `a\\*b`.",
+			want:     "Path a*b in foo__bar and a\\*b.",
+		},
+		{
 			name:     "tables",
 			markdown: "| Field | Meaning |\n| --- | :---: |\n| status | index state |\n",
 			want:     "Field Meaning status index state",
+		},
+		{
+			name:     "GFM table escapes only delimiters inside code",
+			markdown: "| Expr | Meaning |\n| --- | --- |\n| `a \\| b` | bitwise or |\n| `string\\|number\\|nil` | union |\n| `\\|x\\|` | norm |\n\nOutside `a \\| b`.",
+			want:     "Expr Meaning a | b bitwise or string|number|nil union |x| norm Outside a \\| b.",
 		},
 		{
 			name:     "escaped identifiers",

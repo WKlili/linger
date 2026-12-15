@@ -2450,4 +2450,78 @@ describe("RunnerGateway model invocation", () => {
       connection.disconnect();
     }
   });
+
+  it("does not abort in-flight work on a replacement connection when the replaced connection closes later", async () => {
+    const gateway = createTestRunnerGateway();
+    const placement = defaultAgentPlacement({
+      workspaceGrantId: "grant-owner",
+    });
+    const firstPeer = new RecordingPeer();
+    const first = await acceptReadyConnection(
+      gateway,
+      firstPeer,
+      invokingHello(),
+      placement,
+    );
+    const secondPeer = new RecordingPeer();
+    let second: Awaited<ReturnType<typeof acceptReadyConnection>> | undefined;
+    try {
+      const staleCall = gateway.invokeModel(
+        "runner-local",
+        request({ input: "stale" }),
+      );
+      await vi.waitFor(() =>
+        expect(sentInvocations(firstPeer)).toHaveLength(1),
+      );
+      const queuedStaleCall = gateway.invokeModel(
+        "runner-local",
+        request({ input: "queued-stale" }),
+      );
+
+      // Replace the connection without synchronously triggering first.disconnect(),
+      // mirroring an asynchronous WebSocket close on a half-open peer.
+      second = await acceptReadyConnection(
+        gateway,
+        secondPeer,
+        invokingHello(),
+        placement,
+      );
+      await expect(staleCall).rejects.toBeInstanceOf(LocalComputerOfflineError);
+      await expect(queuedStaleCall).rejects.toBeInstanceOf(
+        LocalComputerOfflineError,
+      );
+      expect(sentInvocations(secondPeer)).toHaveLength(0);
+
+      const activeCall = gateway.invokeModel(
+        "runner-local",
+        request({ input: "active" }),
+      );
+      await vi.waitFor(() =>
+        expect(sentInvocations(secondPeer)).toHaveLength(1),
+      );
+      const queuedCall = gateway.invokeModel(
+        "runner-local",
+        request({ input: "queued" }),
+      );
+
+      // Delayed close of the replaced connection must not fail active or queued work on second.
+      first.disconnect();
+      await invoked(second, sentInvocations(secondPeer)[0]!);
+      await expect(activeCall).resolves.toMatchObject({
+        outcome: "completed",
+        text: '{"summary":"ok"}',
+      });
+      await vi.waitFor(() =>
+        expect(sentInvocations(secondPeer)).toHaveLength(2),
+      );
+      await invoked(second, sentInvocations(secondPeer)[1]!);
+      await expect(queuedCall).resolves.toMatchObject({
+        outcome: "completed",
+        text: '{"summary":"ok"}',
+      });
+    } finally {
+      first.disconnect();
+      second?.disconnect();
+    }
+  });
 });

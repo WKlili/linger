@@ -11,6 +11,7 @@ import { COMPACTION_PRIORITY } from "../../model-tasks.js";
 import { LocalComputerOfflineError } from "./local-computer-management.js";
 import { resolveQueueEndpoint } from "./model-queue.js";
 import type {
+  ConnectedRunner,
   RunnerGatewayContext,
   RunnerGatewayControllers,
 } from "./runner-gateway-context.js";
@@ -31,6 +32,7 @@ const SESSION_COMPACT_REPLY_GRACE_MS = 30_000;
 
 interface InFlightCompaction {
   readonly runnerId: string;
+  readonly connectionEpoch: number;
   readonly runtimeType: SessionCompact["runtime_type"];
   readonly executionContextKey: string;
   readonly fallbackModel?: string;
@@ -198,9 +200,14 @@ export class RunnerSessionCompaction {
     this.#finish(envelope.compact_id, { outcome: envelope });
   }
 
-  rejectWaitersForComputer(runnerId: string): void {
+  rejectWaitersForComputer(connection: ConnectedRunner): void {
     for (const [compactId, entry] of this.#inFlight) {
-      if (entry.runnerId !== runnerId) continue;
+      if (
+        entry.runnerId !== connection.runnerId ||
+        entry.connectionEpoch !== connection.connectionEpoch
+      ) {
+        continue;
+      }
       this.#finish(compactId, { error: new LocalComputerOfflineError() });
     }
   }
@@ -232,6 +239,7 @@ export class RunnerSessionCompaction {
       };
       this.#inFlight.set(command.compact_id, {
         runnerId: command.runner_id,
+        connectionEpoch: command.connection_epoch,
         runtimeType: command.runtime_type,
         executionContextKey: command.execution_context_key,
         ...(options.fallbackModel !== undefined

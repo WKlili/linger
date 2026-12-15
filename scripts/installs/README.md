@@ -177,14 +177,14 @@ with that region and `fallback`. An HTTP status such as 404 does not rewrite it.
 A later download starts from a fresh fallback unless `SIMPLEX_REGION` forces a
 region or a `user` record is saved.
 
-| Download                             | global first         | cn first                                 |
-| ------------------------------------ | -------------------- | ---------------------------------------- |
-| Node.js runtime (desktop app)        | `nodejs.org`         | `cdn.npmmirror.com`                      |
-| pnpm, npm and package installs       | `registry.npmjs.org` | `registry.npmmirror.com`                 |
-| Go toolchain                         | `dl.google.com`      | `mirrors.aliyun.com`                     |
-| Go modules (`GOPROXY`, unless set)   | `proxy.golang.org`   | `goproxy.cn`                             |
-| localmodels kit                      | CloudFront, then npm | `cdn.npmmirror.com` where it has the kit |
-| Voice model packages (node-services) | `registry.npmjs.org` | `registry.npmmirror.com`                 |
+| Download                             | global first                          | cn first                                 |
+| ------------------------------------ | ------------------------------------- | ---------------------------------------- |
+| Node.js runtime (desktop app)        | `nodejs.org`                          | `cdn.npmmirror.com`                      |
+| pnpm, npm and package installs       | `registry.npmjs.org`                  | `registry.npmmirror.com`                 |
+| Go toolchain                         | `dl.google.com`                       | `mirrors.aliyun.com`                     |
+| Go modules (`GOPROXY`, unless set)   | `proxy.golang.org`                    | `goproxy.cn`                             |
+| localmodels kit                      | releases.heylinger.com (R2), then npm | `cdn.npmmirror.com` where it has the kit |
+| Voice model packages (node-services) | `registry.npmjs.org`                  | `registry.npmmirror.com`                 |
 
 A registry or `GOPROXY` the person configured still wins. Across the
 `linger <-> localmodels` process boundary, only `SIMPLEX_REGION` crosses: an

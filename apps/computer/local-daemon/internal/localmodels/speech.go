@@ -184,6 +184,7 @@ type SpeechLibrary struct {
 	polling           bool
 	mutationSeq       uint64
 	jobs              map[string]int
+	downloadTracker   *downloadProgressTracker
 	current           *wire.LocalSpeechSnapshot
 	lastRefreshAt     time.Time
 	speechSupport     speechSupportState
@@ -266,6 +267,7 @@ func NewSpeech(options SpeechOptions) *SpeechLibrary {
 		ctx:              ctx,
 		stop:             stop,
 		jobs:             make(map[string]int),
+		downloadTracker:  newDownloadProgressTracker(defaultDownloadStallGrace),
 	}
 	if s.progressInterval <= 0 {
 		s.progressInterval = defaultProgressInterval
@@ -374,8 +376,21 @@ func speechUnavailable(code, detail string, now time.Time) wire.LocalSpeechSnaps
 	}
 }
 
+func (s *SpeechLibrary) pruneDownloadTrackerLocked(snapshot *wire.LocalSpeechSnapshot) {
+	activeDownloads := make(map[string]struct{})
+	if snapshot != nil && snapshot.Available {
+		for i := range snapshot.Models {
+			if snapshot.Models[i].State == "downloading" {
+				activeDownloads[snapshot.Models[i].ID] = struct{}{}
+			}
+		}
+	}
+	s.downloadTracker.prune(activeDownloads)
+}
+
 func (s *SpeechLibrary) commitAndPublish(snapshot wire.LocalSpeechSnapshot) {
 	s.publisher.commitAndPublish(&s.mu, &s.closed, &s.current, s.publish, snapshot, func() {
+		s.pruneDownloadTrackerLocked(s.current)
 		if snapshot.Available {
 			s.lastRefreshAt = s.now()
 		}
@@ -579,9 +594,10 @@ func (s *SpeechLibrary) refreshLocked(ctx context.Context) wire.LocalSpeechSnaps
 			snap,
 			func() bool { return s.mutationSeq == startMutationSeq },
 			func(prev, next *wire.LocalSpeechSnapshot) {
-				preserveSupervisedSpeechDownloadsLocked(prev, next, s.jobs)
+				preserveSupervisedSpeechDownloadsLocked(prev, next, s.jobs, s.downloadTracker, s.now())
 			},
 			func() {
+				s.pruneDownloadTrackerLocked(s.current)
 				if snap.Available {
 					s.lastRefreshAt = s.now()
 				}
@@ -748,7 +764,7 @@ func (s *SpeechLibrary) applyDiskAdoptedJobs(jobs []diskSidecarJob) {
 		s.progressInterval,
 		s.publish,
 		func(snapshot *wire.LocalSpeechSnapshot) (bool, bool) {
-			return applyDiskSpeechJobs(snapshot, jobs, s.jobs, s.now())
+			return applyDiskSpeechJobsWithTracker(snapshot, jobs, s.jobs, s.downloadTracker, s.now())
 		},
 	)
 }
@@ -757,6 +773,16 @@ func applyDiskSpeechJobs(
 	snapshot *wire.LocalSpeechSnapshot,
 	jobs []diskSidecarJob,
 	supervised map[string]int,
+	now time.Time,
+) (changed, immediate bool) {
+	return applyDiskSpeechJobsWithTracker(snapshot, jobs, supervised, nil, now)
+}
+
+func applyDiskSpeechJobsWithTracker(
+	snapshot *wire.LocalSpeechSnapshot,
+	jobs []diskSidecarJob,
+	supervised map[string]int,
+	tracker *downloadProgressTracker,
 	now time.Time,
 ) (changed, immediate bool) {
 	if snapshot == nil || !snapshot.Available {
@@ -780,14 +806,14 @@ func applyDiskSpeechJobs(
 			if model.Download != nil {
 				prevStep = model.Download.Step
 			}
-			merged := mergeSpeechDownloadProgress(model.Download, &wire.LocalSpeechDownloadProgress{
+			merged := mergeSpeechDownloadProgressWithTracker(tracker, model.ID, model.Download, &wire.LocalSpeechDownloadProgress{
 				Step:           job.Step,
 				DoneBytes:      job.DoneBytes,
 				TotalBytes:     job.TotalBytes,
 				BytesPerSecond: job.BytesPerSecond,
 				Source:         job.Source,
 				Connections:    cloneUint64Ptr(job.Connections),
-			})
+			}, now)
 			if model.State == "downloading" &&
 				speechDownloadProgressEqual(model.Download, merged) &&
 				model.Error == nil {
@@ -1358,6 +1384,7 @@ func (s *SpeechLibrary) superviseStreamingAction(actionName, modelID string, don
 		refresh:          func(ctx context.Context) { s.Refresh(ctx) },
 		refreshOnSuccess: refreshOnSuccess,
 		onProgress:       func(ev speechEventLine) { s.applyProgressEvent(actionName, modelID, ev) },
+		onReleaseLocked:  func() { s.downloadTracker.clear(modelID) },
 	})
 }
 
@@ -1377,12 +1404,16 @@ func (s *SpeechLibrary) applyProgressEvent(actionName, fallbackModelID string, e
 		s.progressInterval,
 		s.publish,
 		func(snapshot *wire.LocalSpeechSnapshot) (bool, bool) {
-			return applySpeechProgress(snapshot, actionName, fallbackModelID, ev, s.now())
+			return applySpeechProgressWithTracker(snapshot, actionName, fallbackModelID, ev, s.downloadTracker, s.now())
 		},
 	)
 }
 
 func applySpeechProgress(snapshot *wire.LocalSpeechSnapshot, actionName, fallbackModelID string, ev speechEventLine, now time.Time) (changed bool, immediate bool) {
+	return applySpeechProgressWithTracker(snapshot, actionName, fallbackModelID, ev, nil, now)
+}
+
+func applySpeechProgressWithTracker(snapshot *wire.LocalSpeechSnapshot, actionName, fallbackModelID string, ev speechEventLine, tracker *downloadProgressTracker, now time.Time) (changed bool, immediate bool) {
 	if snapshot == nil || !snapshot.Available {
 		return false, false
 	}
@@ -1412,7 +1443,7 @@ func applySpeechProgress(snapshot *wire.LocalSpeechSnapshot, actionName, fallbac
 				prevStep = model.Download.Step
 				prevDownload = model.Download
 			}
-			merged := mergeSpeechDownloadProgress(prevDownload, buildSidecarDownloadProgress(dlStep, ev))
+			merged := mergeSpeechDownloadProgressWithTracker(tracker, model.ID, prevDownload, buildSidecarDownloadProgress(dlStep, ev), now)
 			if prevState == "downloading" && model.Error == nil && speechDownloadProgressEqual(model.Download, merged) {
 				return false, false
 			}
@@ -1438,6 +1469,7 @@ func applySpeechProgress(snapshot *wire.LocalSpeechSnapshot, actionName, fallbac
 			model.Active = true
 			model.Download = nil
 			model.Error = nil
+			tracker.clear(model.ID)
 			if snapshot.Runtime != nil {
 				snapshot.Runtime.State = "loading"
 				snapshot.Runtime.ActiveModel = id

@@ -51,6 +51,24 @@ func TestWithoutLinkTrackingKeepsLinksAndDropsTheirTracking(t *testing.T) {
 	}
 }
 
+func TestMailImportOnlyFiltersTheQueryBeforeTheFragment(t *testing.T) {
+	client := &Client{maxBodyBytes: 64 << 10, maxThreadBytes: 256 << 10}
+	route := "#/open?document=12345678-1234-1234-1234-123456789abc"
+	body := "See https://app.example.test/" + route + " and HTTPS://app.example.test/?view=1&utm_source=mail" + route + "."
+	document, ok, err := client.RenderImportedMail("gmail", ImportedMail{
+		ID: "m1", From: "author@example.test", Received: time.Unix(1735689600, 0), Body: body,
+	})
+	if err != nil || !ok {
+		t.Fatalf("ok=%t err=%v", ok, err)
+	}
+	want := "See https://app.example.test/" + route + " and HTTPS://app.example.test/?view=1" + route + "."
+	for name, text := range map[string][]byte{"wiki": document.Markdown, "profile": document.ProfileMarkdown} {
+		if !strings.Contains(string(text), want) {
+			t.Errorf("%s lost a route or retained tracking: %s", name, text)
+		}
+	}
+}
+
 func TestGmailMailImportFiltersSendersWithoutReadingTheirBodies(t *testing.T) {
 	end := time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)
 	bodyReads := 0

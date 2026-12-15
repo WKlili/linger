@@ -2,6 +2,16 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // The stylesheet can paint before the entry module runs.
+      try {
+        if (localStorage.getItem("linger.theme") === "dark") {
+          document.documentElement.dataset.theme = "dark";
+        }
+      } catch {
+        // The default palette works without storage.
+      }
+    </script>
     <meta
       name="description"
       content="Linger: where people and agents work together in Rooms"

@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -416,6 +419,44 @@ func TestHandleLocalModelsKitCommandDispatchAndValidation(t *testing.T) {
 		events := stream.eventsSnapshot()
 		if len(events) != 1 || events[0].Type != protocol.EventCapabilityLocalModelsKitRefused {
 			t.Fatalf("expected 1 refused event, got %+v", events)
+		}
+	})
+
+	t.Run("logs local_models_kit.action_received on accepted kit commands", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		defer slog.SetDefault(prev)
+
+		stream := &kitRecordingStream{}
+		updater := &fakeLocalModelsKitUpdater{
+			status: localmodels.KitUpdateStatus{State: localmodels.KitUpdateStateIdle, CurrentVersion: "0.2.0", CurrentOrigin: localmodels.KitOriginBundled, AutoCheckEnabled: true},
+			doneCh: make(chan struct{}),
+		}
+		d := &Daemon{
+			computerID:      "computer-1",
+			protocolVersion: protocol.Version,
+			owners:          []ComputerOwner{{TenantID: "tenant-1", OwnerActorID: "owner-1"}},
+			now:             func() time.Time { return now },
+		}
+		d.SetLocalModelsKitUpdater(updater)
+		d.setLocalModelsKitStream(stream, true)
+
+		req := baseReq("check")
+		req.Channel = localmodels.KitChannelStable
+		if err := d.handleLocalModelsKitCommand(t.Context(), stream, makeCmd(t, req)); err != nil {
+			t.Fatalf("handleLocalModelsKitCommand: %v", err)
+		}
+		select {
+		case <-updater.doneCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for check")
+		}
+		logged := logBuf.String()
+		for _, want := range []string{`"msg":"local_models_kit.action_received"`, `"action":"check"`, `"channel":"stable"`} {
+			if !strings.Contains(logged, want) {
+				t.Fatalf("expected log %s, got: %s", want, logged)
+			}
 		}
 	})
 

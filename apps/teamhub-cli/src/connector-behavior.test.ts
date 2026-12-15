@@ -228,6 +228,92 @@ describe("reviewed Connector command boundaries", () => {
     expect((await f.run(args)).code).toBe(2);
     expect(f.calls).toEqual([]);
   });
+  it.each([
+    ["read", "FileKey", "--node", "I1:2"],
+    [
+      "export",
+      "https://www.figma.com/design/FileKey/Components?node-id=1%3A2%3B3%3A4",
+      "--format",
+      "png",
+      "--output",
+      "x.png",
+    ],
+  ])(
+    "rejects incomplete Figma instance paths before %s authorization",
+    async (...args) => {
+      const f = await fixture("figma", () => ({}));
+      const result = await f.run(["figma", ...args]);
+      expect({ code: result.code, requests: f.calls.length }).toEqual({
+        code: 2,
+        requests: 0,
+      });
+    },
+  );
+  it("exports instance and plain Figma nodes to separate normalized filenames", async () => {
+    const instanceBytes = Buffer.from([0, 1, 2, 255]);
+    const plainBytes = Buffer.from([3, 4, 5]);
+    const f = await fixture(
+      "figma",
+      (slug, args) => {
+        if (slug === "FIGMA_GET_FILE_NODES") {
+          expect(args).toEqual({
+            file_key: "FileKey",
+            ids: ["I1:2;3:4", "1:2"],
+            depth: 1,
+          });
+          return {
+            version: "version_one",
+            nodes: {
+              "I1:2;3:4": { document: { id: "I1:2;3:4" } },
+              "1:2": { document: { id: "1:2" } },
+            },
+          };
+        }
+        expect(slug).toBe("FIGMA_RENDER_IMAGES_OF_FILE_NODES");
+        expect(args).toEqual({
+          file_key: "FileKey",
+          ids: "I1:2;3:4,1:2",
+          format: "png",
+          scale: 1,
+          version: "version_one",
+        });
+        return {
+          images: {
+            "I1:2;3:4": "https://fixture.s3.amazonaws.com/instance",
+            "1:2": "https://fixture.s3.amazonaws.com/plain",
+          },
+        };
+      },
+      {
+        "https://fixture.s3.amazonaws.com/instance": instanceBytes,
+        "https://fixture.s3.amazonaws.com/plain": plainBytes,
+      },
+    );
+    const result = await f.run([
+      "figma",
+      "export",
+      "FileKey",
+      "--node",
+      "I1:2;3:4",
+      "--node",
+      "1:2",
+      "--format",
+      "png",
+      "--output",
+      "exports",
+    ]);
+    expect(result.code, JSON.stringify(result.error)).toBe(0);
+    const output = path.join(f.cwd, "exports");
+    expect((await readdir(output)).sort()).toEqual(["1-2.png", "I1-2_3-4.png"]);
+    expect(await readFile(path.join(output, "I1-2_3-4.png"))).toEqual(
+      instanceBytes,
+    );
+    expect(await readFile(path.join(output, "1-2.png"))).toEqual(plainBytes);
+    expect(result.result.files).toMatchObject([
+      { nodeId: "I1:2;3:4", format: "png" },
+      { nodeId: "1:2", format: "png" },
+    ]);
+  });
   it("stages exact Gmail attachment bytes and keeps no local copy", async () => {
     const f = await fixture("gmail", (slug, args) => {
       expect(slug).toBe("GMAIL_CREATE_EMAIL_DRAFT");

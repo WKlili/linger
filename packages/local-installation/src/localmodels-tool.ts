@@ -926,7 +926,7 @@ async function prepareArchivedPackage<
   spec: ArchivePublishSpec<TVerified, TResult>,
   options: Options,
   dependencies: ToolPrepareDependencies,
-): Promise<TResult> {
+): Promise<{ value: TResult; changed: boolean }> {
   const { directory, source } = spec;
   const base = path.dirname(directory);
   await privateDirectory(base);
@@ -937,7 +937,7 @@ async function prepareArchivedPackage<
       ? undefined
       : spec.checkInstalled("ready").catch(() => undefined);
   const existing = await ready();
-  if (existing) return existing;
+  if (existing) return { value: existing, changed: false };
   const signal = options.signal ?? new AbortController().signal;
   const lock = path.join(base, "lock");
   await privateDirectory(lock);
@@ -948,7 +948,7 @@ async function prepareArchivedPackage<
   for (;;) {
     signal.throwIfAborted();
     const published = await ready();
-    if (published) return published;
+    if (published) return { value: published, changed: waited };
     let acquired = false;
     try {
       return await withInstanceLock({ root: lock } as Instance, async () => {
@@ -957,7 +957,7 @@ async function prepareArchivedPackage<
         let damaged = false;
         try {
           const verified = await spec.checkInstalled("repair");
-          if (verified) return verified;
+          if (verified) return { value: verified, changed: true };
         } catch (error) {
           if (/owned directory/.test((error as Error).message)) throw error;
           damaged = true;
@@ -1085,7 +1085,7 @@ async function prepareArchivedPackage<
               ? `${spec.preparedBundledPrefix} (s): verify-archive ${seconds(unpackStartedAt - downloadStartedAt)}, unpack ${seconds(verifyStartedAt - unpackStartedAt)}, verify ${seconds(verifiedAt - verifyStartedAt)}.\n`
               : `${spec.preparedDownloadPrefix} (s): download ${seconds(unpackStartedAt - downloadStartedAt)}, unpack ${seconds(verifyStartedAt - unpackStartedAt)}, verify ${seconds(verifiedAt - verifyStartedAt)}.\n`,
           });
-          return result;
+          return { value: result, changed: true };
         } finally {
           await rm(stage, { recursive: true, force: true });
           if (!usedBundledArchive) {
@@ -1129,7 +1129,7 @@ async function prepareSharedPythonRuntime(
   effectiveOrigin: "active" | "bundled",
   options: Options,
   dependencies: ToolPrepareDependencies,
-): Promise<{ python: string }> {
+): Promise<{ value: { python: string }; changed: boolean }> {
   const directory = runtimeDirectory(home, runtime);
   return prepareArchivedPackage(
     home,
@@ -1190,8 +1190,9 @@ async function prepareLocalmodelsTool(
         dependencies,
       )
     : undefined;
+  const sharedRuntimePython = sharedRuntime?.value.python;
   const directory = kitDirectory(home, source);
-  return prepareArchivedPackage(
+  const kit = await prepareArchivedPackage(
     home,
     {
       directory,
@@ -1219,9 +1220,9 @@ async function prepareLocalmodelsTool(
       preparedBundledPrefix: "localmodels kit prepared from bundled archive",
       preparedDownloadPrefix: "localmodels kit prepared",
       checkInstalled: (access) =>
-        installedKit(directory, source, access, sharedRuntime?.python),
+        installedKit(directory, source, access, sharedRuntimePython),
       verifyStaged: (stagedDir, hashes) =>
-        verify(stagedDir, source, undefined, hashes, sharedRuntime?.python),
+        verify(stagedDir, source, undefined, hashes, sharedRuntimePython),
       finalizePublished: async (tool) => {
         let publishedPython: string;
         if (tool.pythonRel) {
@@ -1229,7 +1230,7 @@ async function prepareLocalmodelsTool(
           publishedPython = file;
         } else {
           await regular(directory, "tool.json");
-          publishedPython = sharedRuntime!.python;
+          publishedPython = sharedRuntimePython!;
         }
         return {
           python: publishedPython,
@@ -1241,11 +1242,17 @@ async function prepareLocalmodelsTool(
     options,
     dependencies,
   );
+  return {
+    ...kit.value,
+    changed: kit.changed || Boolean(sharedRuntime?.changed),
+  };
 }
 export interface LocalmodelsToolLocation {
   python: string;
   moduleDir: string;
   sourceCommit: string;
+  /** True when staging wrote, unpacked, or repaired files on disk. */
+  changed?: boolean;
 }
 type ToolLocation = LocalmodelsToolLocation;
 const preparing = new Map<string, Promise<ToolLocation>>();
@@ -1296,24 +1303,30 @@ export async function ensureLocalmodelsTool(
     (!dependencies.source ||
       dependencies.source.url.startsWith("https://dev.invalid/"))
   )
-    return devTool;
+    return { ...devTool, changed: false };
   const resolved = await resolveToolForPrepare(home, dependencies);
   const key = `${path.resolve(home)}:${resolved.origin}:${JSON.stringify(resolved.source)}`;
   const sessionCache = verifiedToolSession.getStore();
   const cached = sessionCache?.get(key);
   if (cached && existsSync(cached.python)) return cached;
+  const toCached = (loc: ToolLocation): ToolLocation => ({
+    python: loc.python,
+    moduleDir: loc.moduleDir,
+    sourceCommit: loc.sourceCommit,
+    changed: false,
+  });
   const running = preparing.get(key);
   if (running) {
     const result = await running;
     options.signal?.throwIfAborted();
-    sessionCache?.set(key, result);
+    sessionCache?.set(key, toCached(result));
     return result;
   }
   const task = prepareLocalmodelsTool(home, options, dependencies, resolved);
   preparing.set(key, task);
   try {
     const result = await task;
-    sessionCache?.set(key, result);
+    sessionCache?.set(key, toCached(result));
     return result;
   } finally {
     preparing.delete(key);

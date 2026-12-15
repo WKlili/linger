@@ -546,17 +546,18 @@ func (m *Manager) upgrade(ctx context.Context, delayStart bool) {
 		}
 	}
 	for {
-		request := m.currentTarget()
-		target := request.ID
-		if target == "" {
+		request, ok := m.nextTarget()
+		if !ok {
 			m.logger.Info("Computer upgrade abandoned; the target changed", "app_sha256", m.appSHA256)
-			m.setPhase(phaseIdle)
 			return
 		}
+		target := request.ID
 		m.logger.Info("Computer upgrade preparing", "target_app_sha256", target)
 		prepared, err := m.options.Stager.Prepare(ctx, request)
 		if err != nil {
-			m.fail(ctx, target, err, transientStageFailure(err))
+			if m.fail(ctx, target, err, transientStageFailure(err), true) {
+				continue
+			}
 			return
 		}
 		m.mu.Lock()
@@ -575,7 +576,7 @@ func (m *Manager) upgrade(ctx context.Context, delayStart bool) {
 				// The daemon is stopping; on Windows the installer stopped it.
 				return
 			}
-			m.fail(ctx, target, err, false)
+			m.fail(ctx, target, err, false, false)
 			return
 		}
 		m.activated(ctx, target)
@@ -587,12 +588,12 @@ func (m *Manager) upgrade(ctx context.Context, delayStart bool) {
 func (m *Manager) activated(ctx context.Context, target string) {
 	bundle, err := m.stagedBundle()
 	if err != nil {
-		m.fail(ctx, target, &StageError{Stage: "verify", Err: err}, false)
+		m.fail(ctx, target, &StageError{Stage: "verify", Err: err}, false, false)
 		return
 	}
 	handoff, err := handoffFor(m.layout, m.options, bundle)
 	if err != nil {
-		m.fail(ctx, target, &StageError{Stage: "verify", Err: err}, false)
+		m.fail(ctx, target, &StageError{Stage: "verify", Err: err}, false, false)
 		return
 	}
 	m.mu.Lock()
@@ -637,6 +638,16 @@ func (m *Manager) waitForIdle(ctx context.Context, target string) idleResult {
 			return idleCanceled
 		}
 	}
+}
+
+func (m *Manager) nextTarget() (StageRequest, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.wantTarget.ID == "" {
+		m.phase = phaseIdle
+		return StageRequest{}, false
+	}
+	return m.wantTarget, true
 }
 
 func (m *Manager) currentTarget() StageRequest {
@@ -711,9 +722,10 @@ func (m *Manager) stagedBundle() (string, error) {
 	return bundle, nil
 }
 
-// fail resumes admissions and schedules the next attempt. Every failure resumes
+// fail resumes admissions and either continues immediately when a prepared
+// build was superseded or schedules the next attempt. Every failure resumes
 // them, since a prepare failure never closed them and a failed activate may have.
-func (m *Manager) fail(ctx context.Context, target string, err error, transient bool) {
+func (m *Manager) fail(ctx context.Context, target string, err error, transient, allowAbandon bool) bool {
 	attributes := []any{"target_app_sha256", target, "stage", "verify", "exit_code", 0, "error", redact.Text(err.Error())}
 	var stageError *StageError
 	if errors.As(err, &stageError) {
@@ -727,6 +739,22 @@ func (m *Manager) fail(ctx context.Context, target string, err error, transient 
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if ctx.Err() != nil {
+		if allowAbandon && m.wantTarget.ID != target {
+			m.transientFailures = 0
+		}
+		m.phase = phaseIdle
+		return false
+	}
+	if allowAbandon && m.wantTarget.ID != target {
+		m.transientFailures = 0
+		m.logger.Info("Computer upgrade abandoned; the target changed", "app_sha256", m.appSHA256, "target_app_sha256", target)
+		if m.wantTarget.ID == "" {
+			m.phase = phaseIdle
+			return false
+		}
+		return true
+	}
 	var delay time.Duration
 	if transient {
 		m.transientFailures++
@@ -738,6 +766,7 @@ func (m *Manager) fail(ctx context.Context, target string, err error, transient 
 	m.logger.Warn("Computer upgrade failed; retrying after backoff", attributes...)
 	m.phase = phaseBackoff
 	m.retryTimer = time.AfterFunc(delay, func() { m.retry(ctx) })
+	return false
 }
 
 // stopBackoffLocked abandons a scheduled retry. The caller holds m.mu.
