@@ -172,11 +172,21 @@ func TestScrapeEngineTelemetryFailClosedAndFailOpen(t *testing.T) {
 		}
 	})
 
-	t.Run("strata_and_mlx_not_exposed", func(t *testing.T) {
-		var hits atomic.Int32
-		engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			hits.Add(1)
-			w.WriteHeader(http.StatusOK)
+	t.Run("mlx_not_exposed_and_strata_derives_metrics_only", func(t *testing.T) {
+		var slotsHits atomic.Int32
+		var metricsHits atomic.Int32
+		engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/slots":
+				slotsHits.Add(1)
+				w.WriteHeader(http.StatusOK)
+			case "/metrics":
+				metricsHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"engine":{"model":"Strata-Model","max_context":65536},"live":{"state":"idle","queued":0},"prompt":"` + telemetryPromptSecret + `"}`))
+			default:
+				http.NotFound(w, r)
+			}
 		}))
 		t.Cleanup(engine.Close)
 		fake := newFakeTool(t)
@@ -197,16 +207,30 @@ func TestScrapeEngineTelemetryFailClosedAndFailOpen(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if hits.Load() != 0 {
-			t.Fatalf("non-llama engines were scraped, hits=%d", hits.Load())
+		if slotsHits.Load() != 0 || metricsHits.Load() != 1 {
+			t.Fatalf("slotsHits=%d metricsHits=%d, want 0 and 1", slotsHits.Load(), metricsHits.Load())
 		}
 		if len(snapshot.Models) != 2 {
 			t.Fatalf("expected 2 models, got %+v", snapshot.Models)
 		}
 		for _, model := range snapshot.Models {
-			if model.SlotsReason != "not_exposed" || model.MetricsReason != "not_exposed" || model.SlotsAvailable || model.MetricsAvailable {
-				t.Fatalf("expected fail-open not_exposed, got %+v", model)
+			switch model.ID {
+			case "mlx-model:4bit":
+				if model.SlotsReason != "not_exposed" || model.MetricsReason != "not_exposed" || model.SlotsAvailable || model.MetricsAvailable {
+					t.Fatalf("expected fail-open not_exposed for mlx, got %+v", model)
+				}
+			case "strata-model:Q4":
+				if model.SlotsAvailable || model.SlotsReason != "not_exposed" || !model.MetricsAvailable || model.PolyStrata == nil || model.Basis != EngineTelemetryBasisDerivedStrata {
+					t.Fatalf("expected derived strata metrics, got %+v", model)
+				}
 			}
+		}
+		encoded, err := json.Marshal(snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(encoded), telemetryPromptSecret) {
+			t.Fatalf("polystrata snapshot leaked prompt text: %s", string(encoded))
 		}
 	})
 }

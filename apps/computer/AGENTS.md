@@ -202,6 +202,22 @@
     and refuses with `DAEMON_OWNS_STATE` when `GET /localmodels/owner` reports
     that a live Daemon owns the same state directory. Model-source writes stay
     on `model-source apply`.
+  - Zero-Python on-demand live local model telemetry
+    (`internal/localmodels/telemetry_collector.go`, `telemetry_polystrata.go`,
+    `telemetry_llama.go`, `telemetry_hardware.go`, `polystrata_metrics.go`,
+    `engine_telemetry.go`, `hw_probe.go`, `hw_linux.go`, `hw_darwin.go`,
+    `hw_windows.go`, `internal/daemon/system_telemetry.go`): runs at 0 Hz with
+    no background ticker or HTTP scrape until Agent Service grants a renewable
+    `capability.system_telemetry.subscribe` lease (TTL clamped 1–120 s,
+    interval 500 ms–10 s), scrapes PolyStrata JSON `/metrics` or llama.cpp
+    `/metrics` + `/slots` in Go with strict allowlist parsing (zero prompt text,
+    completion text, tool outputs, or raw keys), merges native OS hardware
+    probes (Linux `/proc` + `nvidia-smi`/sysfs, macOS `sysctl` + `vm_stat` +
+    `ioreg` UMA, Windows `GetSystemTimes` + `GlobalMemoryStatusEx` + `pdh.dll`
+    - lazy `nvml.dll`), computes memory bandwidth utilization, 60-tick rolling
+      sparklines, and deterministic 7-state bottleneck diagnosis, and emits
+      revisioned `runner.system_telemetry` frames (`schema_version: "2.0"`),
+      stopping immediately on unsubscribe, disconnect, or lease expiry.
   - Otherwise it never chooses a model on its own: it loads only the downloaded
     model a Run names, never downloads a model, and never unloads another one to
     make room. Fit, placement and recommendation come from `localmodels`.

@@ -177,37 +177,39 @@ func (s *gatewayStream) Receive(ctx context.Context) (protocol.Command, error) {
 // agentShapes decodes each Agent frame into its generated shape, which checks
 // the keys and fixed values the schema requires.
 var agentShapes = map[string]func() wire.Shape{
-	"RunnerWelcome":                       func() wire.Shape { return &wire.RunnerWelcome{} },
-	"RunnerReconciled":                    func() wire.Shape { return &wire.RunnerReconciled{} },
-	"RuntimeRegistrationSnapshot":         func() wire.Shape { return &wire.RuntimeRegistrationSnapshot{} },
-	"AgentRunnerEnsure":                   func() wire.Shape { return &wire.AgentRunnerEnsure{} },
-	"AgentRunnerRemove":                   func() wire.Shape { return &wire.AgentRunnerRemove{} },
-	"AgentCliCredentialPut":               func() wire.Shape { return &wire.AgentCliCredentialPut{} },
-	"DebugInspect":                        func() wire.Shape { return &wire.DebugInspect{} },
-	"CapabilitySkillsScan":                func() wire.Shape { return &wire.CapabilitySkillsScan{} },
-	"CapabilityBrowserConnect":            func() wire.Shape { return &wire.CapabilityBrowserConnect{} },
-	"CapabilityComputerPermission":        func() wire.Shape { return &wire.CapabilityComputerPermission{} },
-	"CapabilityLocalModelsExecute":        func() wire.Shape { return &wire.CapabilityLocalModelsExecute{} },
-	"CapabilityLocalModelsKitExecute":     func() wire.Shape { return &wire.CapabilityLocalModelsKitExecute{} },
-	"CapabilityLocalSpeechActionExecute":  func() wire.Shape { return &wire.CapabilityLocalSpeechActionExecute{} },
-	"CapabilityLocalAsrTranscribeExecute": func() wire.Shape { return &wire.CapabilityLocalAsrTranscribeExecute{} },
-	"CapabilityLocalTtsActionExecute":     func() wire.Shape { return &wire.CapabilityLocalTtsActionExecute{} },
-	"CapabilityLocalTtsSynthesizeExecute": func() wire.Shape { return &wire.CapabilityLocalTtsSynthesizeExecute{} },
-	"CapabilityLocalTtsStreamExecute":     func() wire.Shape { return &wire.CapabilityLocalTtsStreamExecute{} },
-	"CapabilityModelSource":               func() wire.Shape { return &wire.CapabilityModelSource{} },
-	"CapabilityDownloadSource":            func() wire.Shape { return &wire.CapabilityDownloadSource{} },
-	"CapabilityRuntimeSetup":              func() wire.Shape { return &wire.CapabilityRuntimeSetup{} },
-	"OperationPrepare":                    func() wire.Shape { return &wire.OperationPrepare{} },
-	"ProviderPrepare":                     func() wire.Shape { return &wire.ProviderPrepare{} },
-	"SessionCompact":                      func() wire.Shape { return &wire.SessionCompact{} },
-	"ModelInvoke":                         func() wire.Shape { return &wire.ModelInvoke{} },
-	"OperationStart":                      func() wire.Shape { return &wire.OperationStart{} },
-	"OperationInput":                      func() wire.Shape { return &wire.OperationInput{} },
-	"OperationCancel":                     func() wire.Shape { return &wire.OperationCancel{} },
-	"ModelInvokeCancel":                   func() wire.Shape { return &wire.ModelInvokeCancel{} },
-	"LocalTtsStreamCancel":                func() wire.Shape { return &wire.LocalTtsStreamCancel{} },
-	"OperationAck":                        func() wire.Shape { return &wire.OperationAck{} },
-	"ComputerToolCall":                    func() wire.Shape { return &wire.ComputerToolCall{} },
+	"RunnerWelcome":                        func() wire.Shape { return &wire.RunnerWelcome{} },
+	"RunnerReconciled":                     func() wire.Shape { return &wire.RunnerReconciled{} },
+	"RuntimeRegistrationSnapshot":          func() wire.Shape { return &wire.RuntimeRegistrationSnapshot{} },
+	"AgentRunnerEnsure":                    func() wire.Shape { return &wire.AgentRunnerEnsure{} },
+	"AgentRunnerRemove":                    func() wire.Shape { return &wire.AgentRunnerRemove{} },
+	"AgentCliCredentialPut":                func() wire.Shape { return &wire.AgentCliCredentialPut{} },
+	"DebugInspect":                         func() wire.Shape { return &wire.DebugInspect{} },
+	"CapabilitySkillsScan":                 func() wire.Shape { return &wire.CapabilitySkillsScan{} },
+	"CapabilityBrowserConnect":             func() wire.Shape { return &wire.CapabilityBrowserConnect{} },
+	"CapabilityComputerPermission":         func() wire.Shape { return &wire.CapabilityComputerPermission{} },
+	"CapabilityLocalModelsExecute":         func() wire.Shape { return &wire.CapabilityLocalModelsExecute{} },
+	"CapabilityLocalModelsKitExecute":      func() wire.Shape { return &wire.CapabilityLocalModelsKitExecute{} },
+	"CapabilityLocalSpeechActionExecute":   func() wire.Shape { return &wire.CapabilityLocalSpeechActionExecute{} },
+	"CapabilityLocalAsrTranscribeExecute":  func() wire.Shape { return &wire.CapabilityLocalAsrTranscribeExecute{} },
+	"CapabilityLocalTtsActionExecute":      func() wire.Shape { return &wire.CapabilityLocalTtsActionExecute{} },
+	"CapabilityLocalTtsSynthesizeExecute":  func() wire.Shape { return &wire.CapabilityLocalTtsSynthesizeExecute{} },
+	"CapabilityLocalTtsStreamExecute":      func() wire.Shape { return &wire.CapabilityLocalTtsStreamExecute{} },
+	"CapabilityModelSource":                func() wire.Shape { return &wire.CapabilityModelSource{} },
+	"CapabilityDownloadSource":             func() wire.Shape { return &wire.CapabilityDownloadSource{} },
+	"CapabilityRuntimeSetup":               func() wire.Shape { return &wire.CapabilityRuntimeSetup{} },
+	"OperationPrepare":                     func() wire.Shape { return &wire.OperationPrepare{} },
+	"ProviderPrepare":                      func() wire.Shape { return &wire.ProviderPrepare{} },
+	"SessionCompact":                       func() wire.Shape { return &wire.SessionCompact{} },
+	"ModelInvoke":                          func() wire.Shape { return &wire.ModelInvoke{} },
+	"OperationStart":                       func() wire.Shape { return &wire.OperationStart{} },
+	"OperationInput":                       func() wire.Shape { return &wire.OperationInput{} },
+	"OperationCancel":                      func() wire.Shape { return &wire.OperationCancel{} },
+	"ModelInvokeCancel":                    func() wire.Shape { return &wire.ModelInvokeCancel{} },
+	"LocalTtsStreamCancel":                 func() wire.Shape { return &wire.LocalTtsStreamCancel{} },
+	"OperationAck":                         func() wire.Shape { return &wire.OperationAck{} },
+	"ComputerToolCall":                     func() wire.Shape { return &wire.ComputerToolCall{} },
+	"CapabilitySystemTelemetrySubscribe":   func() wire.Shape { return &wire.CapabilitySystemTelemetrySubscribe{} },
+	"CapabilitySystemTelemetryUnsubscribe": func() wire.Shape { return &wire.CapabilitySystemTelemetryUnsubscribe{} },
 }
 
 func decodeGatewayCommand(encoded []byte) (protocol.Command, error) {
@@ -338,7 +340,9 @@ func decodeGatewayCommand(encoded []byte) (protocol.Command, error) {
 		protocol.CommandCapabilityLocalTtsAction, protocol.CommandCapabilityLocalTtsSynthesize,
 		protocol.CommandCapabilityLocalTtsStream,
 		protocol.CommandCapabilityModelSource,
-		protocol.CommandCapabilityDownloadSource, protocol.CommandCapabilityRuntimeSetup:
+		protocol.CommandCapabilityDownloadSource, protocol.CommandCapabilityRuntimeSetup,
+		protocol.CommandCapabilitySystemTelemetrySubscribe,
+		protocol.CommandCapabilitySystemTelemetryUnsubscribe:
 		// Their handlers decode the generated shape from the frame itself.
 		command.Payload = append(json.RawMessage(nil), encoded...)
 	}
@@ -528,6 +532,7 @@ func (s *gatewayStream) Send(ctx context.Context, event protocol.Event) error {
 		event.Type == protocol.EventCapabilityDownloadSourceSucceeded || event.Type == protocol.EventCapabilityDownloadSourceFailed ||
 		event.Type == protocol.EventCapabilityRuntimeSetupSucceeded || event.Type == protocol.EventCapabilityRuntimeSetupFailed ||
 		event.Type == protocol.EventLocalModels || event.Type == protocol.EventLocalModelsKit || event.Type == protocol.EventLocalSpeech || event.Type == protocol.EventLocalTts ||
+		event.Type == protocol.EventSystemTelemetry ||
 		event.Type == protocol.EventProviderPrepared || event.Type == protocol.EventSessionCompacted ||
 		event.Type == protocol.EventModelInvokeDelta || event.Type == protocol.EventModelInvoked || event.Type == protocol.EventComputerToolResult:
 		// Their handlers already encode the generated wire shape.

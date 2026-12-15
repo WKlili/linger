@@ -3215,3 +3215,23 @@ func sanitizeTtsRefusalCode(code string) string {
 	}
 	return "UNKNOWN_ERROR"
 }
+
+// Snapshot returns a shallow clone of the latest cached TTS snapshot without
+// spawning Python.
+func (t *TtsLibrary) Snapshot() *wire.LocalTtsSnapshot {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.current == nil {
+		return nil
+	}
+	copied := *t.current
+	copied.Models = append([]wire.LocalTtsModel(nil), t.current.Models...)
+	if t.current.Runtime != nil {
+		rt := *t.current.Runtime
+		copied.Runtime = &rt
+	}
+	return &copied
+}

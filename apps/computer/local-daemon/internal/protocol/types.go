@@ -115,37 +115,39 @@ func Route(message wire.Message) string {
 
 // Command routes, one per Agent frame shape.
 const (
-	CommandRunnerWelcome                = wire.TypeRunnerWelcome
-	CommandRunnerReconciled             = wire.TypeRunnerReconciled
-	CommandRegistrationSnapshot         = wire.TypeRuntimeRegistrationSnapshot
-	CommandAgentRunnerEnsure            = wire.TypeAgentRunnerEnsure
-	CommandAgentRunnerRemove            = wire.TypeAgentRunnerRemove
-	CommandAgentCLICredentialPut        = wire.TypeExecute + ":" + wire.KindCLICredential
-	CommandDebugInspect                 = wire.TypeExecute + ":" + wire.KindDebugHistory
-	CommandCapabilitySkillsScan         = wire.TypeExecute + ":" + wire.KindSkillsScan
-	CommandCapabilityBrowserConnect     = wire.TypeExecute + ":" + wire.KindBrowserConnect
-	CommandCapabilityComputerPermission = wire.TypeExecute + ":" + wire.KindComputerPermission
-	CommandCapabilityLocalModels        = wire.TypeExecute + ":" + wire.KindLocalModels
-	CommandCapabilityLocalModelsKit     = wire.TypeExecute + ":" + wire.KindLocalModelsKit
-	CommandCapabilityLocalSpeechAction  = wire.TypeExecute + ":" + wire.KindLocalSpeechAction
-	CommandCapabilityLocalAsrTranscribe = wire.TypeExecute + ":" + wire.KindLocalAsrTranscribe
-	CommandCapabilityLocalTtsAction     = wire.TypeExecute + ":" + wire.KindLocalTtsAction
-	CommandCapabilityLocalTtsSynthesize = wire.TypeExecute + ":" + wire.KindLocalTtsSynthesize
-	CommandCapabilityLocalTtsStream     = wire.TypeExecute + ":" + wire.KindLocalTtsStream
-	CommandCapabilityModelSource        = wire.TypeExecute + ":" + wire.KindModelSource
-	CommandCapabilityDownloadSource     = wire.TypeExecute + ":" + wire.KindDownloadSource
-	CommandCapabilityRuntimeSetup       = wire.TypeExecute + ":" + wire.KindRuntimeSetup
-	CommandSessionCompact               = wire.TypeExecute + ":" + wire.KindSessionCompact
-	CommandModelInvoke                  = wire.TypeExecute + ":" + wire.KindModelInvoke
-	CommandComputerToolCall             = wire.TypeExecute + ":" + wire.KindComputerTool
-	CommandOperationPrepare             = wire.TypePrepare + ":" + wire.TargetOperation
-	CommandProviderPrepare              = wire.TypePrepare + ":" + wire.TargetProvider
-	CommandOperationCancel              = wire.TypeCancel + ":" + wire.TargetOperation
-	CommandModelInvokeCancel            = wire.TypeCancel + ":" + wire.TargetModelInvoke
-	CommandLocalTtsStreamCancel         = wire.TypeCancel + ":" + wire.TargetLocalTtsStream
-	CommandOperationStart               = wire.TypeOperationStart
-	CommandOperationInput               = wire.TypeOperationInput
-	CommandOperationAck                 = wire.TypeOperationAck
+	CommandRunnerWelcome                        = wire.TypeRunnerWelcome
+	CommandRunnerReconciled                     = wire.TypeRunnerReconciled
+	CommandRegistrationSnapshot                 = wire.TypeRuntimeRegistrationSnapshot
+	CommandAgentRunnerEnsure                    = wire.TypeAgentRunnerEnsure
+	CommandAgentRunnerRemove                    = wire.TypeAgentRunnerRemove
+	CommandAgentCLICredentialPut                = wire.TypeExecute + ":" + wire.KindCLICredential
+	CommandDebugInspect                         = wire.TypeExecute + ":" + wire.KindDebugHistory
+	CommandCapabilitySkillsScan                 = wire.TypeExecute + ":" + wire.KindSkillsScan
+	CommandCapabilityBrowserConnect             = wire.TypeExecute + ":" + wire.KindBrowserConnect
+	CommandCapabilityComputerPermission         = wire.TypeExecute + ":" + wire.KindComputerPermission
+	CommandCapabilityLocalModels                = wire.TypeExecute + ":" + wire.KindLocalModels
+	CommandCapabilityLocalModelsKit             = wire.TypeExecute + ":" + wire.KindLocalModelsKit
+	CommandCapabilityLocalSpeechAction          = wire.TypeExecute + ":" + wire.KindLocalSpeechAction
+	CommandCapabilityLocalAsrTranscribe         = wire.TypeExecute + ":" + wire.KindLocalAsrTranscribe
+	CommandCapabilityLocalTtsAction             = wire.TypeExecute + ":" + wire.KindLocalTtsAction
+	CommandCapabilityLocalTtsSynthesize         = wire.TypeExecute + ":" + wire.KindLocalTtsSynthesize
+	CommandCapabilityLocalTtsStream             = wire.TypeExecute + ":" + wire.KindLocalTtsStream
+	CommandCapabilityModelSource                = wire.TypeExecute + ":" + wire.KindModelSource
+	CommandCapabilityDownloadSource             = wire.TypeExecute + ":" + wire.KindDownloadSource
+	CommandCapabilityRuntimeSetup               = wire.TypeExecute + ":" + wire.KindRuntimeSetup
+	CommandCapabilitySystemTelemetrySubscribe   = wire.TypeCapabilitySystemTelemetrySubscribe
+	CommandCapabilitySystemTelemetryUnsubscribe = wire.TypeCapabilitySystemTelemetryUnsubscribe
+	CommandSessionCompact                       = wire.TypeExecute + ":" + wire.KindSessionCompact
+	CommandModelInvoke                          = wire.TypeExecute + ":" + wire.KindModelInvoke
+	CommandComputerToolCall                     = wire.TypeExecute + ":" + wire.KindComputerTool
+	CommandOperationPrepare                     = wire.TypePrepare + ":" + wire.TargetOperation
+	CommandProviderPrepare                      = wire.TypePrepare + ":" + wire.TargetProvider
+	CommandOperationCancel                      = wire.TypeCancel + ":" + wire.TargetOperation
+	CommandModelInvokeCancel                    = wire.TypeCancel + ":" + wire.TargetModelInvoke
+	CommandLocalTtsStreamCancel                 = wire.TypeCancel + ":" + wire.TargetLocalTtsStream
+	CommandOperationStart                       = wire.TypeOperationStart
+	CommandOperationInput                       = wire.TypeOperationInput
+	CommandOperationAck                         = wire.TypeOperationAck
 )
 
 // Event routes, one per Daemon frame shape.
@@ -158,6 +160,7 @@ const (
 	EventLocalModelsKit                        = wire.TypeRunnerLocalModelsKit
 	EventLocalSpeech                           = wire.TypeRunnerLocalSpeech
 	EventLocalTts                              = wire.TypeRunnerLocalTts
+	EventSystemTelemetry                       = wire.TypeRunnerSystemTelemetry
 	EventAgentRunnerReady                      = wire.TypeAgentRunnerState + ":" + wire.StateReady
 	EventAgentRunnerRemoved                    = wire.TypeAgentRunnerState + ":" + wire.StateRemoved
 	EventAgentRunnerFailed                     = wire.TypeAgentRunnerState + ":" + wire.StateFailed

@@ -121,7 +121,9 @@ func TestRunnerWireContractFixtures(t *testing.T) {
 			protocol.CommandCapabilityComputerPermission, protocol.CommandCapabilityLocalModels, protocol.CommandCapabilityLocalModelsKit, protocol.CommandCapabilityLocalSpeechAction, protocol.CommandCapabilityLocalAsrTranscribe, protocol.CommandCapabilityLocalTtsAction, protocol.CommandCapabilityLocalTtsSynthesize, protocol.CommandCapabilityLocalTtsStream, protocol.CommandLocalTtsStreamCancel, protocol.CommandCapabilityModelSource, protocol.CommandCapabilityRuntimeSetup, protocol.CommandOperationPrepare, protocol.CommandOperationStart, protocol.CommandOperationInput,
 			protocol.CommandOperationCancel, protocol.CommandOperationAck, protocol.CommandProviderPrepare,
 			protocol.CommandSessionCompact, protocol.CommandModelInvoke, protocol.CommandModelInvokeCancel,
-			protocol.CommandComputerToolCall} {
+			protocol.CommandComputerToolCall,
+			protocol.CommandCapabilitySystemTelemetrySubscribe,
+			protocol.CommandCapabilitySystemTelemetryUnsubscribe} {
 			if !seen[kind] {
 				t.Errorf("Agent fixture missing %s", kind)
 			}
@@ -276,6 +278,29 @@ func runnerWireDaemonEvents(t *testing.T) []protocol.Event {
 	appendEvent(protocol.EventLocalSpeech, map[string]any{"type": "runner.local_speech", "protocol_version": "2", "runner_id": "computer-1", "sent_at": "2026-10-28T00:00:00Z", "revision": 1, "local_speech": map[string]any{"available": false, "reason": map[string]any{"code": "SPEECH_UNSUPPORTED"}, "observed_at": "2026-10-28T00:00:00Z", "models": []any{}}})
 	appendEvent(protocol.EventLocalTts, map[string]any{"type": "runner.local_tts", "protocol_version": "2", "runner_id": "computer-1", "sent_at": "2026-10-28T00:00:00Z", "revision": 1, "local_tts": map[string]any{"available": false, "reason": map[string]any{"code": "TTS_UNSUPPORTED"}, "observed_at": "2026-10-28T00:00:00Z", "models": []any{}}})
 	appendEvent(protocol.EventLocalTts, map[string]any{"type": "runner.local_tts", "protocol_version": "2", "runner_id": "computer-1", "sent_at": "2026-10-28T00:00:00Z", "revision": 2, "local_tts": map[string]any{"available": true, "observed_at": "2026-10-28T00:00:00Z", "tool_version": "0.2.1", "config": map[string]any{"model_id": "kokoro-v1.1-zh", "voice": "zf_001", "speed": 1.0, "response_format": "wav", "use_gpu": false, "keep_loaded_seconds": 600, "language": "auto"}, "runtime": map[string]any{"running": true, "state": "loaded", "active_model": "kokoro-v1.1-zh", "default_voice": "zf_001", "engine": "sherpa-onnx", "requested_device": "cpu", "effective_device": "cpu", "vram_used_bytes": 0, "ram_used_bytes": 390000000, "keep_loaded_seconds": 600, "active_sessions": 0}, "models": []any{map[string]any{"id": "kokoro-v1.1-zh", "name": "Kokoro-82M v1.1-zh", "engine": "sherpa-onnx", "languages": []string{"zh", "en"}, "language_count": 2, "license": "Apache-2.0", "license_url": "https://www.apache.org/licenses/LICENSE-2.0", "disk_size_bytes": 394264576, "vram_estimate_bytes": 0, "ram_estimate_bytes": 390000000, "gpu_supported": false, "sample_rate": 24000, "default_voice": "zf_001", "voice_count": 1, "voices": []any{map[string]any{"id": "zf_001", "name": "Xiaobei", "language": "zh", "gender": "female"}}, "state": "loaded", "active": true}}}})
+	appendEvent(protocol.EventSystemTelemetry, map[string]any{
+		"type": "runner.system_telemetry", "protocol_version": "2", "runner_id": "computer-1", "connection_epoch": 1,
+		"sent_at": "2026-10-28T00:00:00Z", "revision": 1, "status": "ok",
+		"snapshot": map[string]any{
+			"schema_version": "2.0", "observed_at": "2026-10-28T00:00:00Z",
+			"computer":     map[string]any{"id": "computer-1", "name": "Dev Mac", "os": "darwin", "arch": "arm64", "status": "online"},
+			"engine_state": "idle", "loaded_models": []any{}, "speed": map[string]any{},
+			"session_totals": map[string]any{"requests": 0, "prompt_tokens": 0, "reused_tokens": 0, "output_tokens": 0, "prompt_ms": 0, "decode_ms": 0},
+			"context_fill":   map[string]any{"total_tokens": 32768, "cached_tokens": 0, "reading_tokens": 0, "answer_tokens": 0, "free_tokens": 32768, "utilization_pct": 0, "source": "none"},
+			"hardware":       map[string]any{"unified_memory": true, "gpu": map[string]any{"count": 1}, "cpu": map[string]any{}, "memory": map[string]any{"pressure": "normal"}, "disk": map[string]any{}},
+			"bottleneck":     map[string]any{"code": "idle", "severity": "ok", "summary": "Engine idle and ready."},
+			"history": map[string]any{
+				"decode_tok_s": []any{nil, 42.5}, "prefill_tok_s": []any{}, "gpu_util_pct": []any{}, "vram_used_bytes": []any{},
+				"gpu_temp_c": []any{}, "gpu_power_w": []any{}, "pcie_rx_mb_s": []any{}, "cpu_util_pct": []any{},
+				"disk_read_mb_s": []any{}, "ram_used_bytes": []any{},
+			},
+			"recent_requests": []any{},
+			"provenance": map[string]any{
+				"engine": "live", "speed": "measured", "context_fill": "unavailable", "gpu": "measured",
+				"pcie": "unavailable", "cpu": "measured", "memory": "measured", "disk": "measured", "requests": "unavailable",
+			},
+		},
+	})
 	appendEvent(protocol.EventOperationPrepared, map[string]any{"prepare_command_id": "prepare-1", "prepared": true, "outcome": "ready", "duration_ms": 1})
 	appendEvent(protocol.EventOperationAccepted, map[string]any{"runner_pid": 123})
 	appendEvent(protocol.EventOperationEvent, map[string]any{"type": "status.changed", "status": "working"})

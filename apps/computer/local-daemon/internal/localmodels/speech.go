@@ -2789,3 +2789,23 @@ func isRetryableSidecarDialError(err error) bool {
 	var opErr *net.OpError
 	return errors.As(err, &opErr)
 }
+
+// Snapshot returns a shallow clone of the latest cached speech snapshot without
+// spawning Python.
+func (s *SpeechLibrary) Snapshot() *wire.LocalSpeechSnapshot {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current == nil {
+		return nil
+	}
+	copied := *s.current
+	copied.Models = append([]wire.LocalSpeechModel(nil), s.current.Models...)
+	if s.current.Runtime != nil {
+		rt := *s.current.Runtime
+		copied.Runtime = &rt
+	}
+	return &copied
+}

@@ -53,6 +53,7 @@ type diskModelRecord struct {
 	HealthURL        string
 	ServedModel      string
 	DisplayName      string
+	Quant            string
 	API              string
 	DeployDir        string
 	APIKeyFile       string
@@ -552,6 +553,7 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 			if quant == "" {
 				quant = strings.TrimSpace(doc.Quant)
 			}
+			rec.Quant = quant
 			if rec.DisplayName != "" && quant != "" && !strings.Contains(rec.DisplayName, quant) {
 				rec.DisplayName = rec.DisplayName + " (" + quant + ")"
 			}

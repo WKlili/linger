@@ -30,11 +30,18 @@ const (
 	// EngineTelemetryBasisDerivedLlama means /slots and /metrics were derived
 	// for llama.cpp because the on-disk plan omitted them.
 	EngineTelemetryBasisDerivedLlama = "derived-llama"
+	// EngineTelemetryBasisDerivedStrata means /metrics was derived for
+	// PolyStrata/Strata because the on-disk plan omitted it.
+	EngineTelemetryBasisDerivedStrata = "derived-strata"
 
-	engineTelemetryScrapeTimeout = 500 * time.Millisecond
-	maxEngineTelemetryBody       = 1 << 20
-	maxEngineTelemetrySlots      = 64
-	maxEngineTelemetryModels     = 32
+	engineTelemetryScrapeTimeout  = 500 * time.Millisecond
+	maxEngineTelemetryBody        = 1 << 20
+	maxEngineTelemetrySlots       = 64
+	maxEngineTelemetryModels      = 32
+	maxEngineTelemetryRequests    = 50
+	maxEngineTelemetryHistory     = 60
+	maxEngineTelemetryGpus        = 32
+	maxEngineTelemetryShortString = 200
 )
 
 // EngineTelemetrySnapshot is a privacy-safe scrape of loaded local engines.
@@ -48,20 +55,24 @@ type EngineTelemetrySnapshot struct {
 
 // EngineModelTelemetry is one loaded model's loopback scrape.
 type EngineModelTelemetry struct {
-	ID               string                 `json:"id"`
-	Engine           string                 `json:"engine,omitempty"`
-	Pool             string                 `json:"pool,omitempty"`
-	Basis            string                 `json:"basis"`
-	BaseURL          string                 `json:"base_url,omitempty"`
-	HealthURL        string                 `json:"health_url,omitempty"`
-	SlotsURL         string                 `json:"slots_url,omitempty"`
-	MetricsURL       string                 `json:"metrics_url,omitempty"`
-	SlotsAvailable   bool                   `json:"slots_available"`
-	MetricsAvailable bool                   `json:"metrics_available"`
-	SlotsReason      string                 `json:"slots_reason,omitempty"`
-	MetricsReason    string                 `json:"metrics_reason,omitempty"`
-	Slots            *EngineSlotsSnapshot   `json:"slots,omitempty"`
-	Metrics          *EngineMetricsSnapshot `json:"metrics,omitempty"`
+	ID               string                     `json:"id"`
+	DisplayName      string                     `json:"display_name,omitempty"`
+	Quant            string                     `json:"quant,omitempty"`
+	ContextTokens    uint64                     `json:"context_tokens,omitempty"`
+	Engine           string                     `json:"engine,omitempty"`
+	Pool             string                     `json:"pool,omitempty"`
+	Basis            string                     `json:"basis"`
+	BaseURL          string                     `json:"base_url,omitempty"`
+	HealthURL        string                     `json:"health_url,omitempty"`
+	SlotsURL         string                     `json:"slots_url,omitempty"`
+	MetricsURL       string                     `json:"metrics_url,omitempty"`
+	SlotsAvailable   bool                       `json:"slots_available"`
+	MetricsAvailable bool                       `json:"metrics_available"`
+	SlotsReason      string                     `json:"slots_reason,omitempty"`
+	MetricsReason    string                     `json:"metrics_reason,omitempty"`
+	Slots            *EngineSlotsSnapshot       `json:"slots,omitempty"`
+	Metrics          *EngineMetricsSnapshot     `json:"metrics,omitempty"`
+	PolyStrata       *PolyStrataMetricsSnapshot `json:"polystrata,omitempty"`
 }
 
 // EngineSlotsSnapshot is sanitized llama-server /slots state.
@@ -72,14 +83,30 @@ type EngineSlotsSnapshot struct {
 	Slots      []EngineSlotSnapshot `json:"slots"`
 }
 
+// EngineSlotTimings holds numeric timing counters from a llama-server slot.
+type EngineSlotTimings struct {
+	PromptN            *int     `json:"prompt_n,omitempty"`
+	PromptMs           *float64 `json:"prompt_ms,omitempty"`
+	PromptPerSecond    *float64 `json:"prompt_per_second,omitempty"`
+	PredictedN         *int     `json:"predicted_n,omitempty"`
+	PredictedMs        *float64 `json:"predicted_ms,omitempty"`
+	PredictedPerSecond *float64 `json:"predicted_per_second,omitempty"`
+	CacheN             *int     `json:"cache_n,omitempty"`
+}
+
 // EngineSlotSnapshot keeps occupancy counters and drops prompt text.
 type EngineSlotSnapshot struct {
-	ID               int      `json:"id"`
-	IsProcessing     bool     `json:"is_processing"`
-	NCtx             *int     `json:"n_ctx,omitempty"`
-	NPast            *int     `json:"n_past,omitempty"`
-	NDecoded         *int     `json:"n_decoded,omitempty"`
-	TTokenGeneration *float64 `json:"t_token_generation,omitempty"`
+	ID                int                `json:"id"`
+	IsProcessing      bool               `json:"is_processing"`
+	State             string             `json:"state,omitempty"`
+	NCtx              *int               `json:"n_ctx,omitempty"`
+	NPast             *int               `json:"n_past,omitempty"`
+	NDecoded          *int               `json:"n_decoded,omitempty"`
+	NPrompt           *int               `json:"n_prompt,omitempty"`
+	NCached           *int               `json:"n_cached,omitempty"`
+	TTokenGeneration  *float64           `json:"t_token_generation,omitempty"`
+	TPromptProcessing *float64           `json:"t_prompt_processing,omitempty"`
+	Timings           *EngineSlotTimings `json:"timings,omitempty"`
 }
 
 // EngineMetricsSnapshot holds named llama.cpp Prometheus series.
@@ -88,24 +115,239 @@ type EngineMetricsSnapshot struct {
 	RequestsProcessing          *float64 `json:"requests_processing,omitempty"`
 	RequestsDeferred            *float64 `json:"requests_deferred,omitempty"`
 	PromptTokensTotal           *float64 `json:"prompt_tokens_total,omitempty"`
+	PromptTokensCachedTotal     *float64 `json:"prompt_tokens_cached_total,omitempty"`
 	TokensPredictedTotal        *float64 `json:"tokens_predicted_total,omitempty"`
 	PromptSecondsTotal          *float64 `json:"prompt_seconds_total,omitempty"`
 	TokensPredictedSecondsTotal *float64 `json:"tokens_predicted_seconds_total,omitempty"`
+	PromptTokensSeconds         *float64 `json:"prompt_tokens_seconds,omitempty"`
+	PredictedTokensSeconds      *float64 `json:"predicted_tokens_seconds,omitempty"`
 	KVCacheUsageRatio           *float64 `json:"kv_cache_usage_ratio,omitempty"`
 	NBusySlotsPerDecode         *float64 `json:"n_busy_slots_per_decode,omitempty"`
 }
 
+// PolyStrataMetricsSnapshot holds strictly allowlisted PolyStrata JSON /metrics fields.
+// Prompt text, completion text, tool outputs, and credentials are never retained.
+type PolyStrataMetricsSnapshot struct {
+	Engine            *PolyStrataEngineInfo        `json:"engine,omitempty"`
+	Live              *PolyStrataLiveInfo          `json:"live,omitempty"`
+	Requests          []PolyStrataRequestInfo      `json:"requests,omitempty"`
+	Totals            *PolyStrataTotalsInfo        `json:"totals,omitempty"`
+	ConversationCache *PolyStrataConversationCache `json:"conversation_cache,omitempty"`
+	Hardware          *PolyStrataHardwareInfo      `json:"hardware,omitempty"`
+	HardwareStatic    *PolyStrataHardwareStatic    `json:"hardware_static,omitempty"`
+	History           *PolyStrataHistoryInfo       `json:"history,omitempty"`
+	Bottleneck        *PolyStrataBottleneckInfo    `json:"bottleneck,omitempty"`
+	Time              *float64                     `json:"time,omitempty"`
+}
+
+// PolyStrataEngineInfo describes the loaded PolyStrata engine.
+type PolyStrataEngineInfo struct {
+	Model          string   `json:"model,omitempty"`
+	MaxContext     *int64   `json:"max_context,omitempty"`
+	Images         *bool    `json:"images,omitempty"`
+	Gen            *int64   `json:"gen,omitempty"`
+	Version        string   `json:"version,omitempty"`
+	ExpertSlots    *int64   `json:"expert_slots,omitempty"`
+	ExpertCacheMiB *float64 `json:"expert_cache_mib,omitempty"`
+	BatchSlots     *int64   `json:"batch_slots,omitempty"`
+}
+
+// PolyStrataLiveSlot holds one active PolyStrata slot summary.
+type PolyStrataLiveSlot struct {
+	Slot         int      `json:"slot"`
+	State        string   `json:"state,omitempty"`
+	HeldTokens   *int64   `json:"held_tokens,omitempty"`
+	PromptTokens *int64   `json:"prompt_tokens,omitempty"`
+	PromptRead   *int64   `json:"prompt_read,omitempty"`
+	Generated    *int64   `json:"generated,omitempty"`
+	ElapsedS     *float64 `json:"elapsed_s,omitempty"`
+	TokS         *float64 `json:"tok_s,omitempty"`
+}
+
+// PolyStrataLiveInfo describes live PolyStrata request state.
+type PolyStrataLiveInfo struct {
+	State           string               `json:"state,omitempty"`
+	Queued          *int64               `json:"queued,omitempty"`
+	Phase           string               `json:"phase,omitempty"`
+	PromptTokens    *int64               `json:"prompt_tokens,omitempty"`
+	PromptRead      *int64               `json:"prompt_read,omitempty"`
+	PromptTotal     *int64               `json:"prompt_total,omitempty"`
+	Generated       *int64               `json:"generated,omitempty"`
+	MaxTokens       *int64               `json:"max_tokens,omitempty"`
+	ElapsedS        *float64             `json:"elapsed_s,omitempty"`
+	TokS            *float64             `json:"tok_s,omitempty"`
+	TokSMean        *float64             `json:"tok_s_mean,omitempty"`
+	PrefillTokSMean *float64             `json:"prefill_tok_s_mean,omitempty"`
+	Reused          *int64               `json:"reused,omitempty"`
+	TokSWindowS     *float64             `json:"tok_s_window_s,omitempty"`
+	Parallel        *int64               `json:"parallel,omitempty"`
+	Running         *int64               `json:"running,omitempty"`
+	Waiting         *int64               `json:"waiting,omitempty"`
+	Slots           []PolyStrataLiveSlot `json:"slots,omitempty"`
+}
+
+// PolyStrataRequestInfo describes one completed request from PolyStrata /metrics.
+type PolyStrataRequestInfo struct {
+	ID                string   `json:"id,omitempty"`
+	Time              *float64 `json:"time,omitempty"`
+	DurationS         *float64 `json:"duration_s,omitempty"`
+	Finish            string   `json:"finish,omitempty"`
+	Gen               *int64   `json:"gen,omitempty"`
+	PromptTokens      *int64   `json:"prompt_tokens,omitempty"`
+	PromptTotal       *int64   `json:"prompt_total,omitempty"`
+	PromptRead        *int64   `json:"prompt_read,omitempty"`
+	Reused            *int64   `json:"reused,omitempty"`
+	OutputTokens      *int64   `json:"output_tokens,omitempty"`
+	EngineGenerated   *int64   `json:"engine_generated,omitempty"`
+	FirstEngineTokenS *float64 `json:"first_engine_token_s,omitempty"`
+	PromptMs          *float64 `json:"prompt_ms,omitempty"`
+	DecodeMs          *float64 `json:"decode_ms,omitempty"`
+	DecodeTokS        *float64 `json:"decode_tok_s,omitempty"`
+	HitRate           *float64 `json:"hit_rate,omitempty"`
+	PcieShare         *float64 `json:"pcie_share,omitempty"`
+}
+
+// PolyStrataTotalsInfo describes PolyStrata session totals.
+type PolyStrataTotalsInfo struct {
+	Since          *float64 `json:"since,omitempty"`
+	Requests       *int64   `json:"requests,omitempty"`
+	PromptTokens   *int64   `json:"prompt_tokens,omitempty"`
+	Reused         *int64   `json:"reused,omitempty"`
+	OutputTokens   *int64   `json:"output_tokens,omitempty"`
+	PromptMs       *float64 `json:"prompt_ms,omitempty"`
+	DecodeMs       *float64 `json:"decode_ms,omitempty"`
+	DraftsOffered  *int64   `json:"drafts_offered,omitempty"`
+	DraftsAccepted *int64   `json:"drafts_accepted,omitempty"`
+}
+
+// PolyStrataConversationCache describes PolyStrata's KV conversation cache.
+type PolyStrataConversationCache struct {
+	Enabled        bool     `json:"enabled"`
+	BudgetMiB      *float64 `json:"budget_mib,omitempty"`
+	Slots          *int64   `json:"slots,omitempty"`
+	Parked         *int64   `json:"parked,omitempty"`
+	Bytes          *int64   `json:"bytes,omitempty"`
+	Evictions      *int64   `json:"evictions,omitempty"`
+	Parks          *int64   `json:"parks,omitempty"`
+	Restores       *int64   `json:"restores,omitempty"`
+	Requests       *int64   `json:"requests,omitempty"`
+	RequestsReused *int64   `json:"requests_reused,omitempty"`
+	ReusedTokens   *int64   `json:"reused_tokens,omitempty"`
+	PromptTokens   *int64   `json:"prompt_tokens,omitempty"`
+	LastReused     *int64   `json:"last_reused,omitempty"`
+	LastPrompt     *int64   `json:"last_prompt,omitempty"`
+}
+
+// PolyStrataGpuDevice describes one per-GPU telemetry row in PolyStrata /metrics.
+type PolyStrataGpuDevice struct {
+	Index        int      `json:"index"`
+	Name         string   `json:"name,omitempty"`
+	Util         *float64 `json:"util,omitempty"`
+	MemUsed      *float64 `json:"mem_used,omitempty"`
+	MemTotal     *float64 `json:"mem_total,omitempty"`
+	Temp         *float64 `json:"temp,omitempty"`
+	Power        *float64 `json:"power,omitempty"`
+	PowerLimit   *float64 `json:"power_limit,omitempty"`
+	PcieGen      *int64   `json:"pcie_gen,omitempty"`
+	PcieGenMax   *int64   `json:"pcie_gen_max,omitempty"`
+	PcieWidth    *int64   `json:"pcie_width,omitempty"`
+	PcieWidthMax *int64   `json:"pcie_width_max,omitempty"`
+	PcieRxMB     *float64 `json:"pcie_rx_mb,omitempty"`
+	PcieTxMB     *float64 `json:"pcie_tx_mb,omitempty"`
+}
+
+// PolyStrataHardwareInfo describes PolyStrata live hardware readings.
+type PolyStrataHardwareInfo struct {
+	GpuUtil           *float64              `json:"gpu_util,omitempty"`
+	GpuMemUtil        *float64              `json:"gpu_mem_util,omitempty"`
+	GpuMemUsed        *float64              `json:"gpu_mem_used,omitempty"`
+	GpuMemTotal       *float64              `json:"gpu_mem_total,omitempty"`
+	GpuTemp           *float64              `json:"gpu_temp,omitempty"`
+	GpuPower          *float64              `json:"gpu_power,omitempty"`
+	GpuPowerLimit     *float64              `json:"gpu_power_limit,omitempty"`
+	GpuPcieGen        *int64                `json:"gpu_pcie_gen,omitempty"`
+	GpuPcieGenMax     *int64                `json:"gpu_pcie_gen_max,omitempty"`
+	GpuPcieWidth      *int64                `json:"gpu_pcie_width,omitempty"`
+	GpuPcieWidthMax   *int64                `json:"gpu_pcie_width_max,omitempty"`
+	GpuPcieRxMB       *float64              `json:"gpu_pcie_rx_mb,omitempty"`
+	GpuPcieTxMB       *float64              `json:"gpu_pcie_tx_mb,omitempty"`
+	GpuPcieBottleneck string                `json:"gpu_pcie_bottleneck,omitempty"`
+	Gpus              []PolyStrataGpuDevice `json:"gpus,omitempty"`
+	Cpu               *float64              `json:"cpu,omitempty"`
+	RamUsed           *float64              `json:"ram_used,omitempty"`
+	RamTotal          *float64              `json:"ram_total,omitempty"`
+	SwapUsed          *float64              `json:"swap_used,omitempty"`
+	SwapTotal         *float64              `json:"swap_total,omitempty"`
+	MemoryPressure    string                `json:"memory_pressure,omitempty"`
+	DiskReadMB        *float64              `json:"disk_read_mb,omitempty"`
+	DiskWriteMB       *float64              `json:"disk_write_mb,omitempty"`
+	TokS              *float64              `json:"tok_s,omitempty"`
+	TokSMean          *float64              `json:"tok_s_mean,omitempty"`
+	PrefillTokSMean   *float64              `json:"prefill_tok_s_mean,omitempty"`
+}
+
+// PolyStrataHardwareStatic holds static host hardware labels from PolyStrata.
+type PolyStrataHardwareStatic struct {
+	GpuName        string   `json:"gpu_name,omitempty"`
+	GpuVramTotalMB *float64 `json:"gpu_vram_total_mib,omitempty"`
+	GpuCount       *int64   `json:"gpu_count,omitempty"`
+	GpuNote        string   `json:"gpu_note,omitempty"`
+	CpuName        string   `json:"cpu_name,omitempty"`
+	Cores          *int64   `json:"cores,omitempty"`
+	Threads        *int64   `json:"threads,omitempty"`
+}
+
+// PolyStrataHistoryInfo holds up to 60 rolling 1 Hz samples per metric.
+type PolyStrataHistoryInfo struct {
+	GpuUtil         []*float64 `json:"gpu_util,omitempty"`
+	GpuMemUsed      []*float64 `json:"gpu_mem_used,omitempty"`
+	GpuTemp         []*float64 `json:"gpu_temp,omitempty"`
+	GpuPower        []*float64 `json:"gpu_power,omitempty"`
+	GpuPcieRxMB     []*float64 `json:"gpu_pcie_rx_mb,omitempty"`
+	Cpu             []*float64 `json:"cpu,omitempty"`
+	RamUsed         []*float64 `json:"ram_used,omitempty"`
+	DiskReadMB      []*float64 `json:"disk_read_mb,omitempty"`
+	TokS            []*float64 `json:"tok_s,omitempty"`
+	PrefillTokSMean []*float64 `json:"prefill_tok_s_mean,omitempty"`
+}
+
+// PolyStrataBottleneckDetails holds numeric detail values for a bottleneck diagnosis.
+type PolyStrataBottleneckDetails struct {
+	SwapGiB        *float64 `json:"swap_gib,omitempty"`
+	RamPct         *float64 `json:"ram_pct,omitempty"`
+	MemoryPressure string   `json:"memory_pressure,omitempty"`
+	DiskReadMB     *float64 `json:"disk_read_mb,omitempty"`
+	GpuUtil        *float64 `json:"gpu_util,omitempty"`
+	TokS           *float64 `json:"tok_s,omitempty"`
+	PrefillTokS    *float64 `json:"prefill_tok_s,omitempty"`
+	PromptRead     *int64   `json:"prompt_read,omitempty"`
+	PromptTotal    *int64   `json:"prompt_total,omitempty"`
+	Reused         *int64   `json:"reused,omitempty"`
+	Queued         *int64   `json:"queued,omitempty"`
+}
+
+// PolyStrataBottleneckInfo holds PolyStrata's deterministic bottleneck diagnosis.
+type PolyStrataBottleneckInfo struct {
+	Code     string                       `json:"code,omitempty"`
+	Severity string                       `json:"severity,omitempty"`
+	Summary  string                       `json:"summary,omitempty"`
+	Details  *PolyStrataBottleneckDetails `json:"details,omitempty"`
+}
+
 type engineTelemetryTarget struct {
-	id         string
-	engine     string
-	pool       string
-	basis      string
-	baseURL    string
-	healthURL  string
-	slotsURL   string
-	metricsURL string
-	apiKey     string
-	skipReason string
+	id            string
+	displayName   string
+	quant         string
+	contextTokens uint64
+	engine        string
+	pool          string
+	basis         string
+	baseURL       string
+	healthURL     string
+	slotsURL      string
+	metricsURL    string
+	apiKey        string
+	skipReason    string
 }
 
 // ScrapeEngineTelemetry reads loaded engine endpoints from runtime-index.json,
@@ -195,7 +437,7 @@ func resolveEngineTelemetryTargets(stateDir string) []engineTelemetryTarget {
 		if scan.fromRuntimeIndex {
 			basis = EngineTelemetryBasisRuntimeIndex
 		}
-		raw = append(raw, buildEngineTelemetryTarget(
+		target := buildEngineTelemetryTarget(
 			rec.ID,
 			rec.Engine,
 			rec.Pool,
@@ -205,7 +447,11 @@ func resolveEngineTelemetryTargets(stateDir string) []engineTelemetryTarget {
 			rec.SlotsURL,
 			rec.MetricsURL,
 			rec.APIKeyFile,
-		))
+		)
+		target.displayName = rec.DisplayName
+		target.quant = rec.Quant
+		target.contextTokens = rec.ContextTokens
+		raw = append(raw, target)
 	}
 	if len(raw) > maxEngineTelemetryModels {
 		raw = raw[:maxEngineTelemetryModels]
@@ -238,13 +484,14 @@ func buildEngineTelemetryTarget(id, engine, pool, basis, baseURL, healthURL, slo
 		}
 		target.healthURL = validatedLoopbackURL(health)
 	}
-	derive := engine == "llama.cpp" || engine == ""
+	deriveLlama := engine == "llama.cpp" || engine == ""
 	if engine == "" {
 		target.engine = "llama.cpp"
-		derive = true
+		deriveLlama = true
 	}
-	slotsURL, slotsReject := resolveTelemetryEndpoint(base, baseHost, slots, "/slots", derive && slots == "")
-	metricsURL, metricsReject := resolveTelemetryEndpoint(base, baseHost, metrics, "/metrics", derive && metrics == "")
+	deriveStrata := target.engine == "polystrata" || target.engine == "strata"
+	slotsURL, slotsReject := resolveTelemetryEndpoint(base, baseHost, slots, "/slots", deriveLlama && slots == "")
+	metricsURL, metricsReject := resolveTelemetryEndpoint(base, baseHost, metrics, "/metrics", (deriveLlama || deriveStrata) && metrics == "")
 	if slotsReject != "" || metricsReject != "" {
 		target.skipReason = slotsReject
 		if target.skipReason == "" {
@@ -258,7 +505,11 @@ func buildEngineTelemetryTarget(id, engine, pool, basis, baseURL, healthURL, slo
 		target.skipReason = "not_exposed"
 	}
 	if (slots == "" && slotsURL != "") || (metrics == "" && metricsURL != "") {
-		target.basis = EngineTelemetryBasisDerivedLlama
+		if deriveStrata {
+			target.basis = EngineTelemetryBasisDerivedStrata
+		} else {
+			target.basis = EngineTelemetryBasisDerivedLlama
+		}
 	}
 	if strings.TrimSpace(keyFile) != "" {
 		target.apiKey = readTelemetryAPIKey(keyFile)
@@ -370,21 +621,23 @@ func scrapeEngineTarget(ctx context.Context, client *http.Client, target engineT
 	model.MetricsAvailable = metricsPiece.available
 	model.MetricsReason = metricsPiece.reason
 	model.Metrics = metricsPiece.metrics
+	model.PolyStrata = metricsPiece.polyStrata
 	return model
 }
 
 type telemetryPiece struct {
-	available bool
-	reason    string
-	slots     *EngineSlotsSnapshot
-	metrics   *EngineMetricsSnapshot
+	available  bool
+	reason     string
+	slots      *EngineSlotsSnapshot
+	metrics    *EngineMetricsSnapshot
+	polyStrata *PolyStrataMetricsSnapshot
 }
 
 func scrapeSlots(ctx context.Context, client *http.Client, target engineTelemetryTarget) telemetryPiece {
 	if target.slotsURL == "" {
 		return telemetryPiece{reason: "not_exposed"}
 	}
-	body, reason := scrapeLoopback(ctx, client, target.slotsURL, target)
+	body, _, reason := scrapeLoopback(ctx, client, target.slotsURL, target)
 	if reason != "" {
 		return telemetryPiece{reason: reason}
 	}
@@ -399,9 +652,19 @@ func scrapeMetrics(ctx context.Context, client *http.Client, target engineTeleme
 	if target.metricsURL == "" {
 		return telemetryPiece{reason: "not_exposed"}
 	}
-	body, reason := scrapeLoopback(ctx, client, target.metricsURL, target)
+	body, contentType, reason := scrapeLoopback(ctx, client, target.metricsURL, target)
 	if reason != "" {
 		return telemetryPiece{reason: reason}
+	}
+	trimmed := bytes.TrimSpace(body)
+	isJSON := strings.Contains(strings.ToLower(contentType), "application/json") ||
+		(len(trimmed) > 0 && trimmed[0] == '{')
+	if isJSON {
+		poly, ok := parsePolyStrataMetrics(trimmed)
+		if !ok {
+			return telemetryPiece{reason: "parse_error"}
+		}
+		return telemetryPiece{available: true, polyStrata: &poly}
 	}
 	metrics, ok := parseLlamaMetrics(body)
 	if !ok {
@@ -410,15 +673,15 @@ func scrapeMetrics(ctx context.Context, client *http.Client, target engineTeleme
 	return telemetryPiece{available: true, metrics: &metrics}
 }
 
-func scrapeLoopback(ctx context.Context, client *http.Client, rawURL string, target engineTelemetryTarget) ([]byte, string) {
+func scrapeLoopback(ctx context.Context, client *http.Client, rawURL string, target engineTelemetryTarget) ([]byte, string, string) {
 	if _, ok := parseLoopbackHTTPURL(rawURL, true); !ok {
-		return nil, "non_loopback"
+		return nil, "", "non_loopback"
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, engineTelemetryScrapeTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, "unreachable"
+		return nil, "", "unreachable"
 	}
 	request.Header.Set("Accept", "application/json, text/plain")
 	request.Header.Set("User-Agent", "linger-computer-daemon")
@@ -427,29 +690,30 @@ func scrapeLoopback(ctx context.Context, client *http.Client, rawURL string, tar
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, "unreachable"
+		return nil, "", "unreachable"
 	}
 	defer response.Body.Close()
+	contentType := response.Header.Get("Content-Type")
 	switch response.StatusCode {
 	case http.StatusNotFound, http.StatusNotImplemented:
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxEngineTelemetryBody))
-		return nil, "not_supported"
+		return nil, contentType, "not_supported"
 	case http.StatusUnauthorized, http.StatusForbidden:
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxEngineTelemetryBody))
-		return nil, "unauthorized"
+		return nil, contentType, "unauthorized"
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxEngineTelemetryBody))
-		return nil, "http_error"
+		return nil, contentType, "http_error"
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxEngineTelemetryBody+1))
 	if err != nil {
-		return nil, "unreachable"
+		return nil, contentType, "unreachable"
 	}
 	if len(body) > maxEngineTelemetryBody {
-		return nil, "response_too_large"
+		return nil, contentType, "response_too_large"
 	}
-	return body, ""
+	return body, contentType, ""
 }
 
 func parseSlotsBody(body []byte) (EngineSlotsSnapshot, bool) {
@@ -482,13 +746,31 @@ func parseSlotsBody(body []byte) (EngineSlotsSnapshot, bool) {
 	return slotsSnapshot(doc.Slots, doc.TotalSlots, doc.BusySlots, doc.IdleSlots), true
 }
 
+type rawEngineSlotTimings struct {
+	PromptN            *float64 `json:"prompt_n"`
+	PromptMs           *float64 `json:"prompt_ms"`
+	PromptPerSecond    *float64 `json:"prompt_per_second"`
+	PredictedN         *float64 `json:"predicted_n"`
+	PredictedMs        *float64 `json:"predicted_ms"`
+	PredictedPerSecond *float64 `json:"predicted_per_second"`
+	CacheN             *float64 `json:"cache_n"`
+}
+
 type rawEngineSlot struct {
-	ID               any      `json:"id"`
-	IsProcessing     bool     `json:"is_processing"`
-	NCtx             *float64 `json:"n_ctx"`
-	NPast            *float64 `json:"n_past"`
-	NDecoded         *float64 `json:"n_decoded"`
-	TTokenGeneration *float64 `json:"t_token_generation"`
+	ID                any                   `json:"id"`
+	IsProcessing      bool                  `json:"is_processing"`
+	State             any                   `json:"state"`
+	NCtx              *float64              `json:"n_ctx"`
+	NPast             *float64              `json:"n_past"`
+	NDecoded          *float64              `json:"n_decoded"`
+	NPrompt           *float64              `json:"n_prompt"`
+	NPromptTokens     *float64              `json:"n_prompt_tokens"`
+	CacheTokens       *float64              `json:"cache_tokens"`
+	NCache            *float64              `json:"n_cache"`
+	NCached           *float64              `json:"n_cached"`
+	TTokenGeneration  *float64              `json:"t_token_generation"`
+	TPromptProcessing *float64              `json:"t_prompt_processing"`
+	Timings           *rawEngineSlotTimings `json:"timings"`
 }
 
 func slotsSnapshot(raw []rawEngineSlot, total, busy, idle *int) EngineSlotsSnapshot {
@@ -499,15 +781,41 @@ func slotsSnapshot(raw []rawEngineSlot, total, busy, idle *int) EngineSlotsSnaps
 	computedBusy := 0
 	for i, slot := range raw {
 		item := EngineSlotSnapshot{
-			ID:           slotID(slot.ID, i),
-			IsProcessing: slot.IsProcessing,
-			NCtx:         floatToIntPtr(slot.NCtx),
-			NPast:        floatToIntPtr(slot.NPast),
-			NDecoded:     floatToIntPtr(slot.NDecoded),
+			ID:                slotID(slot.ID, i),
+			IsProcessing:      slot.IsProcessing,
+			State:             normalizeSlotState(slot.State),
+			NCtx:              floatToIntPtr(slot.NCtx),
+			NPast:             floatToIntPtr(slot.NPast),
+			NDecoded:          floatToIntPtr(slot.NDecoded),
+			NPrompt:           firstIntPtr(slot.NPrompt, slot.NPromptTokens),
+			NCached:           firstIntPtr(slot.CacheTokens, slot.NCache, slot.NCached),
+			TTokenGeneration:  finiteFloatPtr(slot.TTokenGeneration),
+			TPromptProcessing: finiteFloatPtr(slot.TPromptProcessing),
 		}
-		if slot.TTokenGeneration != nil && !math.IsNaN(*slot.TTokenGeneration) && !math.IsInf(*slot.TTokenGeneration, 0) {
-			copied := *slot.TTokenGeneration
-			item.TTokenGeneration = &copied
+		if slot.Timings != nil {
+			timings := EngineSlotTimings{
+				PromptN:            floatToIntPtr(slot.Timings.PromptN),
+				PromptMs:           nonNegFiniteFloatPtr(slot.Timings.PromptMs),
+				PromptPerSecond:    nonNegFiniteFloatPtr(slot.Timings.PromptPerSecond),
+				PredictedN:         floatToIntPtr(slot.Timings.PredictedN),
+				PredictedMs:        nonNegFiniteFloatPtr(slot.Timings.PredictedMs),
+				PredictedPerSecond: nonNegFiniteFloatPtr(slot.Timings.PredictedPerSecond),
+				CacheN:             floatToIntPtr(slot.Timings.CacheN),
+			}
+			if timings.PromptN != nil || timings.PromptMs != nil || timings.PromptPerSecond != nil ||
+				timings.PredictedN != nil || timings.PredictedMs != nil || timings.PredictedPerSecond != nil ||
+				timings.CacheN != nil {
+				item.Timings = &timings
+			}
+			if item.NPrompt == nil {
+				item.NPrompt = timings.PromptN
+			}
+			if item.NCached == nil {
+				item.NCached = timings.CacheN
+			}
+			if item.TPromptProcessing == nil {
+				item.TPromptProcessing = timings.PromptMs
+			}
 		}
 		if item.IsProcessing {
 			computedBusy++
@@ -599,12 +907,18 @@ func assignLlamaMetric(metrics *EngineMetricsSnapshot, name string, value float6
 		setFloat(&metrics.RequestsDeferred, value)
 	case "llamacpp:prompt_tokens_total":
 		setFloat(&metrics.PromptTokensTotal, value)
+	case "llamacpp:prompt_tokens_cached_total":
+		setFloat(&metrics.PromptTokensCachedTotal, value)
 	case "llamacpp:tokens_predicted_total":
 		setFloat(&metrics.TokensPredictedTotal, value)
 	case "llamacpp:prompt_seconds_total":
 		setFloat(&metrics.PromptSecondsTotal, value)
 	case "llamacpp:tokens_predicted_seconds_total":
 		setFloat(&metrics.TokensPredictedSecondsTotal, value)
+	case "llamacpp:prompt_tokens_seconds":
+		setFloat(&metrics.PromptTokensSeconds, value)
+	case "llamacpp:predicted_tokens_seconds":
+		setFloat(&metrics.PredictedTokensSeconds, value)
 	case "llamacpp:kv_cache_usage_ratio":
 		setFloat(&metrics.KVCacheUsageRatio, value)
 	case "llamacpp:n_busy_slots_per_decode":
@@ -625,14 +939,17 @@ func setFloat(dst **float64, value float64) {
 
 func targetToModelTelemetry(target engineTelemetryTarget) EngineModelTelemetry {
 	return EngineModelTelemetry{
-		ID:         target.id,
-		Engine:     target.engine,
-		Pool:       target.pool,
-		Basis:      target.basis,
-		BaseURL:    target.baseURL,
-		HealthURL:  target.healthURL,
-		SlotsURL:   target.slotsURL,
-		MetricsURL: target.metricsURL,
+		ID:            target.id,
+		DisplayName:   target.displayName,
+		Quant:         target.quant,
+		ContextTokens: target.contextTokens,
+		Engine:        target.engine,
+		Pool:          target.pool,
+		Basis:         target.basis,
+		BaseURL:       target.baseURL,
+		HealthURL:     target.healthURL,
+		SlotsURL:      target.slotsURL,
+		MetricsURL:    target.metricsURL,
 	}
 }
 

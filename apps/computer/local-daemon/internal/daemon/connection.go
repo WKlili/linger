@@ -386,6 +386,20 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 				slog.Warn("runtime_setup.outcome_not_sent", "error", err)
 			}
 		}()
+	case protocol.CommandCapabilitySystemTelemetrySubscribe:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("System telemetry subscribe command uses a stale connection epoch")
+		}
+		if err := d.handleSystemTelemetrySubscribe(stream, command); err != nil {
+			return err
+		}
+	case protocol.CommandCapabilitySystemTelemetryUnsubscribe:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("System telemetry unsubscribe command uses a stale connection epoch")
+		}
+		if err := d.handleSystemTelemetryUnsubscribe(stream, command); err != nil {
+			return err
+		}
 	case protocol.CommandOperationCancel:
 		if !dispatch.followOperation(command, func() error { return d.handleOperationCancel(command) }) {
 			if err := d.handleOperationCancel(command); err != nil {
@@ -461,6 +475,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.localModelsKitCurrentEngines.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitCurrentEngines))
 	localVoiceAsr := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceAsr)
 	localVoiceTts := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceTts)
+	systemTelemetry := slices.Contains(command.ServiceFeatures, serviceFeatureSystemTelemetry)
 	if err := d.activateStreamAndReplay(ctx, stream, command.ReconcileOperationIDs, localModels, helloRev); err != nil {
 		return err
 	}
@@ -472,6 +487,18 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.setLocalModelsKitStream(stream, localModelsKit)
 	d.setLocalSpeechStream(stream, localVoiceAsr)
 	d.setLocalTtsStream(stream, localVoiceTts)
+	d.systemTelemetryMu.Lock()
+	d.connectionMu.Lock()
+	if systemTelemetry {
+		d.systemTelemetryStream = stream
+		d.systemTelemetryEpoch = command.ConnectionEpoch
+	} else {
+		d.systemTelemetryStream = nil
+		d.systemTelemetryEpoch = 0
+	}
+	d.connectionMu.Unlock()
+	d.systemTelemetryRevision = 0
+	d.systemTelemetryMu.Unlock()
 	go d.heartbeatLoop(connectionCtx, stream, command.HeartbeatIntervalMs)
 	d.publishCurrentLocalModelsKit()
 	d.bootstrapLocalCapabilities(connectionCtx, localModels, localVoiceAsr, localVoiceTts)
@@ -686,7 +713,16 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 	if d.localTtsStream == stream {
 		d.localTtsStream = nil
 	}
+	stopTelemetry := false
+	if d.systemTelemetryStream == stream {
+		d.systemTelemetryStream = nil
+		d.systemTelemetryEpoch = 0
+		stopTelemetry = true
+	}
 	d.connectionMu.Unlock()
+	if stopTelemetry && d.systemTelemetry != nil {
+		d.systemTelemetry.Unsubscribe()
+	}
 }
 
 // capabilities lists the host features this Computer has; everything else is
