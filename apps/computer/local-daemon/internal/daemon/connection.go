@@ -38,6 +38,7 @@ func (d *Daemon) runConnection(ctx context.Context, deviceIdentity transport.Ide
 	defer d.clearDiagnosticsStream(stream)
 	connectionCtx, cancelConnection := context.WithCancel(ctx)
 	defer d.cancelPreparedOperations("")
+	defer d.cancelRoomPrefixWarmup()
 	defer d.cancelProviderPrepares(providerPrepareAll, "connection_lost")
 	defer d.cancelSessionCompacts(sessionCompactAll, "connection_lost")
 	defer d.cancelModelInvokes("connection_lost")

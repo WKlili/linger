@@ -104,6 +104,10 @@ type Options struct {
 	// WithPiSettingsSync coordinates managed Pi settings.json writes with an
 	// active localmodels source apply when provided.
 	WithPiSettingsSync func(func())
+	// BeforeModelTeardown is invoked outside Library locks before model unload,
+	// remove, reload, engine-upgrade restart, or Library shutdown tears down a
+	// loaded model server so external speculative warm-ups can cancel first.
+	BeforeModelTeardown func()
 	// Now overrides the clock; nil uses time.Now.
 	Now func() time.Time
 }
@@ -181,6 +185,7 @@ type Library struct {
 	polySlotGenerations map[string]uint64
 	prober              *concurrencyProber
 	warmupPrefix        func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
+	beforeModelTeardown func()
 	prefixWarmups       map[string]*activePrefixWarmup
 	prefixWarmed        map[string]prefixWarmupFingerprint
 	// causes holds, by model, the cause the last job's error line gave. The
@@ -322,9 +327,10 @@ func New(options Options) *Library {
 		toolHandle: handle, environment: options.Environment, jobDirectory: options.JobDirectory,
 		publish: options.Publish, runtimeChanged: options.RuntimeChanged, catalogChanged: options.CatalogChanged,
 		progressInterval: options.ProgressInterval, statusTimeout: options.StatusTimeout, actionTimeout: options.ActionTimeout,
-		ensureLoadTimeout: options.EnsureLoadTimeout,
-		warmupPrefix:      options.WarmupPrefix,
-		idleUnloadTTL:     idleUnloadTTL, idleSweepInterval: idleSweepInterval,
+		ensureLoadTimeout:   options.EnsureLoadTimeout,
+		warmupPrefix:        options.WarmupPrefix,
+		beforeModelTeardown: options.BeforeModelTeardown,
+		idleUnloadTTL:       idleUnloadTTL, idleSweepInterval: idleSweepInterval,
 		managedPiRoots:     options.ManagedPiRoots,
 		withPiSettingsSync: options.WithPiSettingsSync,
 		now:                nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), downloadTracker: newDownloadProgressTracker(defaultDownloadStallGrace), probes: make(map[string]*activeProbe), probeUnknown: make(map[string]probeFingerprint),
@@ -465,6 +471,7 @@ func (l *Library) Close() {
 		l.launchCancel = nil
 	}
 	l.mu.Unlock()
+	l.notifyBeforeModelTeardown()
 	l.wg.Wait()
 }
 
@@ -1699,6 +1706,7 @@ func (l *Library) UnloadAllLoaded(ctx context.Context) {
 		l.cancelPrefixWarmupLocked(modelID)
 		l.unloading[modelID] = struct{}{}
 		l.mu.Unlock()
+		l.notifyBeforeModelTeardown()
 
 		unloadCtx, cancel := context.WithTimeout(ctx, l.actionTimeout)
 		_, exitCode, err := l.runOnce(unloadCtx, Action{Name: ActionUnload, Model: modelID})
@@ -2344,6 +2352,7 @@ func (l *Library) startLoad(ctx context.Context, action Action, deadline time.Ti
 		}
 		refreshOnRefusal := false
 		if l.needsUnloadBeforeLoad(launchCtx, action.Model) {
+			l.cancelPrefixWarmup(action.Model)
 			unloadCtx, cancel := context.WithTimeout(launchCtx, l.actionTimeout)
 			stdout, exitCode, err := l.runOnce(unloadCtx, Action{Name: ActionUnload, Model: action.Model})
 			cancel()
@@ -2613,6 +2622,9 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 				l.jobs[action.Model] = &job{action: action}
 				delete(l.causes, action.Model)
 				l.mu.Unlock()
+				if action.Name == ActionLoad {
+					l.notifyBeforeModelTeardown()
+				}
 			}
 			answer.give(refusal)
 		}
@@ -3734,6 +3746,7 @@ func (l *Library) AcquireUse(piModel string) func() {
 			l.mu.Unlock()
 			for _, item := range deferred {
 				if item.overlayID != 0 {
+					l.notifyBeforeModelTeardown()
 					l.publishEngineUpgradeSnapshot(true)
 				}
 				l.launchDeferredEngineUpgrade(item.action, item.overlayID)
@@ -4133,6 +4146,7 @@ func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
 	l.cancelPrefixWarmupLocked(id)
 	l.unloading[id] = struct{}{}
 	l.mu.Unlock()
+	l.notifyBeforeModelTeardown()
 	defer func() {
 		l.mu.Lock()
 		delete(l.unloading, id)

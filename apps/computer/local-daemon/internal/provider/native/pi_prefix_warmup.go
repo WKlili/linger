@@ -171,7 +171,7 @@ func WarmupPiPrefixWithResult(
 	}
 	var catalog piCatalogState
 	unmarshalErr := json.Unmarshal(state.Data, &catalog)
-	if thinking != "" {
+	if thinking != "" && pin.Resident != "cache" {
 		if unmarshalErr != nil {
 			cancelProbe()
 			return 0, fmt.Errorf("Pi prefix warm-up state could not be parsed for effort %q: %w", effort, unmarshalErr)
@@ -181,7 +181,7 @@ func WarmupPiPrefixWithResult(
 			return 0, err
 		}
 	} else if unmarshalErr == nil {
-		if clamped, ok := piStateThinkingLevel(catalog, ""); ok {
+		if clamped, ok := piStateThinkingLevel(catalog, thinking); ok {
 			if _, err := proc.call(probeCtx, "set_thinking_level", map[string]any{"level": clamped}, nil); err != nil {
 				cancelProbe()
 				return 0, fmt.Errorf("Pi prefix warm-up thinking level could not be applied: %w", err)

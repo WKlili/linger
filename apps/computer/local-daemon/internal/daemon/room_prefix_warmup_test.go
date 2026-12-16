@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	lingercontext "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/context"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
@@ -25,10 +27,12 @@ import (
 
 type fakePolyStrataLibrary struct {
 	engine        string
+	standby       bool
 	piSpec        localmodels.DirectPiModelSpec
 	hasPiSpec     bool
 	contextWindow int
 	managedPiDir  string
+	onAcquireUse  func(model string) func()
 }
 
 func (f fakePolyStrataLibrary) Act(context.Context, localmodels.Action, time.Time) (*wire.LocalModelActionRefusal, bool) {
@@ -39,9 +43,14 @@ func (f fakePolyStrataLibrary) Refresh(context.Context) wire.LocalModelsSnapshot
 }
 func (f fakePolyStrataLibrary) EnsureLoaded(context.Context, string) error   { return nil }
 func (f fakePolyStrataLibrary) WillLoad(string) bool                         { return false }
-func (f fakePolyStrataLibrary) IsStandbyModel(string) bool                   { return false }
-func (f fakePolyStrataLibrary) IsLoadedHealthy(context.Context, string) bool { return true }
-func (f fakePolyStrataLibrary) AcquireUse(string) func()                     { return func() {} }
+func (f fakePolyStrataLibrary) IsStandbyModel(string) bool                   { return f.standby }
+func (f fakePolyStrataLibrary) IsLoadedHealthy(context.Context, string) bool { return !f.standby }
+func (f fakePolyStrataLibrary) AcquireUse(model string) func() {
+	if f.onAcquireUse != nil {
+		return f.onAcquireUse(model)
+	}
+	return func() {}
+}
 func (f fakePolyStrataLibrary) PiModelContextWindow(string) int {
 	if f.contextWindow > 0 {
 		return f.contextWindow
@@ -272,7 +281,8 @@ func TestRoomPrefixWarmupRequiresWarmPrefixFlag(t *testing.T) {
 	if receipt["outcome"] != "ready" && receipt["outcome"] != "already_ready" {
 		t.Fatalf("outcome = %v", receipt)
 	}
-	time.Sleep(60 * time.Millisecond)
+	f.daemon.preparationWG.Wait()
+	f.daemon.roomWarmupWG.Wait()
 	if calls.Load() != 0 {
 		t.Fatalf("browse prepare scheduled %d Layer-2 warmups, want 0", calls.Load())
 	}
@@ -407,7 +417,8 @@ func TestRoomPrefixWarmupSkipsExistingPiSessionHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForProviderPrepared(t, f.stream, "prep-warm-room")
-	time.Sleep(60 * time.Millisecond)
+	f.daemon.preparationWG.Wait()
+	f.daemon.roomWarmupWG.Wait()
 	if calls.Load() != 0 {
 		t.Fatalf("warm room with session history triggered %d warmups, want 0", calls.Load())
 	}
@@ -491,7 +502,8 @@ func TestRoomPrefixWarmupHardwareGateAndCacheInvalidation(t *testing.T) {
 					t.Fatal("expected Layer-2 warmup to run")
 				}
 			} else {
-				time.Sleep(60 * time.Millisecond)
+				f.daemon.preparationWG.Wait()
+				f.daemon.roomWarmupWG.Wait()
 				if calls.Load() != 0 {
 					t.Fatalf("calls = %d, want 0", calls.Load())
 				}
@@ -562,7 +574,8 @@ func TestRoomPrefixWarmupLegacyAntiEvictionGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitForProviderPrepared(t, f.stream, "prep-other")
-		time.Sleep(60 * time.Millisecond)
+		f.daemon.preparationWG.Wait()
+		f.daemon.roomWarmupWG.Wait()
 		if calls.Load() != 0 {
 			t.Fatalf("legacy engine ran %d warmups despite recent other room, want 0", calls.Load())
 		}
@@ -725,6 +738,31 @@ func TestRoomPrefixWarmupImmediateCancellationAndDedup(t *testing.T) {
 						t.Fatal(err)
 					}
 					close(invoker.release)
+				},
+			},
+			{
+				name: "session_compact",
+				trigger: func(t *testing.T, f *piRoomWarmupFixture) {
+					compactStarted := make(chan struct{})
+					compactRelease := make(chan struct{})
+					f.daemon.takeParkedSession = func(string, string) parkedSession {
+						return blockingCompactSession{started: compactStarted, release: compactRelease}
+					}
+					cmd := protocol.Command{
+						Type:                protocol.CommandSessionCompact,
+						ProtocolVersion:     protocol.Version,
+						CommandID:           "cmd-compact-1",
+						RunnerID:            "computer-1",
+						TenantID:            "tenant-1",
+						AgentID:             "agent-1",
+						RuntimeType:         "pi",
+						ExecutionContextKey: string(mustJSON([]string{"meta", "agent-1", "room", "room-other-compact"})),
+						Payload:             mustJSON(map[string]any{"compact_id": "compact-1"}),
+					}
+					if err := f.daemon.handleSessionCompact(t.Context(), f.stream, cmd); err != nil {
+						t.Fatal(err)
+					}
+					close(compactRelease)
 				},
 			},
 			{
@@ -1193,6 +1231,213 @@ func TestPrefixWarmupRunnerWarmupRoomPrefixCanceledContextBailsEarly(t *testing.
 		}
 		if runCalled.Load() != 0 {
 			t.Fatalf("runCalled = %d, want 0", runCalled.Load())
+		}
+	})
+}
+
+type blockingCompactSession struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b blockingCompactSession) CompactWithPrepare(ctx context.Context, _ string, _ func(context.Context, string) error) native.CompactResult {
+	if b.started != nil {
+		select {
+		case <-b.started:
+		default:
+			close(b.started)
+		}
+	}
+	select {
+	case <-b.release:
+		return native.CompactResult{Outcome: "compacted"}
+	case <-ctx.Done():
+		return native.CompactResult{Outcome: "canceled"}
+	}
+}
+
+func TestRoomPrefixWarmupSessionCompactBlocksWarmup(t *testing.T) {
+	var calls atomic.Int32
+	f := newPiRoomWarmupFixture(t, func(opts *Options) {
+		opts.WarmupRoomPrefix = func(context.Context, RoomPrefixWarmupRequest) (int, error) {
+			calls.Add(1)
+			return 400, nil
+		}
+	})
+	compactStarted := make(chan struct{})
+	compactRelease := make(chan struct{})
+	f.daemon.takeParkedSession = func(string, string) parkedSession {
+		return blockingCompactSession{started: compactStarted, release: compactRelease}
+	}
+	var closeOnce sync.Once
+	releaseCompact := func() { closeOnce.Do(func() { close(compactRelease) }) }
+	t.Cleanup(releaseCompact)
+
+	compactCmd := protocol.Command{
+		Type:                protocol.CommandSessionCompact,
+		ProtocolVersion:     protocol.Version,
+		CommandID:           "cmd-compact-block",
+		RunnerID:            "computer-1",
+		TenantID:            "tenant-1",
+		AgentID:             "agent-1",
+		RuntimeType:         "pi",
+		ExecutionContextKey: string(mustJSON([]string{"meta", "agent-1", "room", "room-compacting"})),
+		Payload:             mustJSON(map[string]any{"compact_id": "compact-block"}),
+	}
+	if err := f.daemon.handleSessionCompact(t.Context(), f.stream, compactCmd); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-compactStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("session compaction did not start")
+	}
+
+	if !f.daemon.hasActiveRoomWarmupBlocker("agent-1") {
+		t.Fatal("active session compaction did not block Layer-2 warm-up")
+	}
+	cmd := piProviderPrepareCmd("prep-during-compact", "agent-1", "room-cold-compact", true)
+	f.daemon.maybeScheduleRoomPrefixWarmup(cmd, f.spec)
+	releaseCompact()
+	f.daemon.preparationWG.Wait()
+	f.daemon.roomWarmupWG.Wait()
+	if calls.Load() != 0 {
+		t.Fatalf("Layer-2 warmup ran %d times while session_compact was active, want 0", calls.Load())
+	}
+}
+
+func TestRoomPrefixWarmupConnectionLostCancelsWarmup(t *testing.T) {
+	device, err := transport.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamRelease := make(chan struct{})
+	stream := &fakeStream{wait: streamRelease}
+	started := make(chan struct{}, 1)
+	canceled := make(chan struct{}, 1)
+	f := newPiRoomWarmupFixture(t, func(opts *Options) {
+		opts.ControlPlane = fakeControlPlane{stream: stream}
+		opts.IdentityStore = fakeStore{value: device}
+		opts.WarmupRoomPrefix = func(ctx context.Context, _ RoomPrefixWarmupRequest) (int, error) {
+			started <- struct{}{}
+			<-ctx.Done()
+			canceled <- struct{}{}
+			return 0, ctx.Err()
+		}
+	})
+	f.daemon.daemonID = device.DaemonID
+
+	connErr := make(chan error, 1)
+	go func() {
+		connErr <- f.daemon.runConnection(t.Context(), device)
+	}()
+	waitForEvents(t, stream, 1)
+
+	cmd := piProviderPrepareCmd("prep-conn-loss", "agent-1", "room-conn-loss", true)
+	if err := f.daemon.handleProviderPrepare(t.Context(), stream, cmd); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("warmup did not start before connection loss")
+	}
+
+	close(streamRelease)
+	select {
+	case err := <-connErr:
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("runConnection err = %v, want io.EOF", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runConnection did not return on stream EOF")
+	}
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight Layer-2 warmup was not canceled on connection loss")
+	}
+}
+
+func TestRoomPrefixWarmupStandbyDefaultModelAndUseLease(t *testing.T) {
+	t.Run("skips when DefaultModel fallback resolves to standby local model", func(t *testing.T) {
+		var calls atomic.Int32
+		f := newPiRoomWarmupFixture(t, func(opts *Options) {
+			opts.LocalModels = fakePolyStrataLibrary{engine: "polystrata", standby: true}
+			opts.WarmupRoomPrefix = func(context.Context, RoomPrefixWarmupRequest) (int, error) {
+				calls.Add(1)
+				return 400, nil
+			}
+		})
+		defaultSpec := f.spec
+		defaultSpec.Model = "pi-default"
+		defaultSpec.DefaultModel = "localmodels/qwen3-32b"
+		defaultSpec.LocalEngine = ""
+		f.daemon.operationResolver = piRoomWarmupResolver{spec: defaultSpec}
+
+		cmd := piProviderPrepareCmd("prep-standby-default", "agent-1", "room-standby-default", true)
+		if err := f.daemon.handleProviderPrepare(t.Context(), f.stream, cmd); err != nil {
+			t.Fatal(err)
+		}
+		waitForProviderPrepared(t, f.stream, "prep-standby-default")
+		f.daemon.preparationWG.Wait()
+		f.daemon.roomWarmupWG.Wait()
+		if calls.Load() != 0 {
+			t.Fatalf("standby DefaultModel scheduled %d warmups, want 0", calls.Load())
+		}
+	})
+
+	t.Run("holds local model use lease around warmupFn and releases after", func(t *testing.T) {
+		var (
+			activeLeases   atomic.Int32
+			acquireCalls   atomic.Int32
+			releaseCalls   atomic.Int32
+			heldDuringRun  atomic.Bool
+			acquiredModels sync.Map
+		)
+		done := make(chan struct{}, 1)
+		f := newPiRoomWarmupFixture(t, func(opts *Options) {
+			opts.LocalModels = fakePolyStrataLibrary{
+				engine: "polystrata",
+				onAcquireUse: func(model string) func() {
+					acquireCalls.Add(1)
+					activeLeases.Add(1)
+					acquiredModels.Store(model, true)
+					return func() {
+						activeLeases.Add(-1)
+						releaseCalls.Add(1)
+					}
+				},
+			}
+			opts.WarmupRoomPrefix = func(_ context.Context, req RoomPrefixWarmupRequest) (int, error) {
+				if activeLeases.Load() == 1 {
+					heldDuringRun.Store(true)
+				}
+				done <- struct{}{}
+				return 512, nil
+			}
+		})
+
+		cmd := piProviderPrepareCmd("prep-lease", "agent-1", "room-lease", true)
+		if err := f.daemon.handleProviderPrepare(t.Context(), f.stream, cmd); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("warmup did not run")
+		}
+		f.daemon.preparationWG.Wait()
+		f.daemon.roomWarmupWG.Wait()
+		if !heldDuringRun.Load() {
+			t.Fatal("local model use lease was not held during warmupFn")
+		}
+		if acquireCalls.Load() != 1 || releaseCalls.Load() != 1 || activeLeases.Load() != 0 {
+			t.Fatalf("leases acquire=%d release=%d active=%d, want 1/1/0",
+				acquireCalls.Load(), releaseCalls.Load(), activeLeases.Load())
+		}
+		if _, ok := acquiredModels.Load("localmodels/qwen3-32b"); !ok {
+			t.Fatal("AcquireUse was not called with resolved model localmodels/qwen3-32b")
 		}
 	})
 }

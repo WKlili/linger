@@ -42,6 +42,59 @@ type roomWarmupCapEntry struct {
 	probedAt time.Time
 }
 
+type roomPrefixWarmupTarget struct {
+	agentID     string
+	roomID      string
+	fingerprint string
+	spec        provider.OperationSpec
+	req         RoomPrefixWarmupRequest
+}
+
+func timeIdentity(t time.Time) time.Time                    { return t }
+func roomPrepareTimestamp(r roomPrepareRecord) time.Time    { return r.lastSeen }
+func roomWarmupCapTimestamp(e roomWarmupCapEntry) time.Time { return e.probedAt }
+
+func evictOldestMapKey[V any](entries map[string]V, timestamp func(V) time.Time) {
+	var oldestKey string
+	var oldestTime time.Time
+	first := true
+	for key, entry := range entries {
+		ts := timestamp(entry)
+		if first || ts.Before(oldestTime) || (ts.Equal(oldestTime) && key < oldestKey) {
+			oldestKey = key
+			oldestTime = ts
+			first = false
+		}
+	}
+	if !first {
+		delete(entries, oldestKey)
+	}
+}
+
+func pruneBoundedTTLMap[V any](entries map[string]V, now time.Time, ttl time.Duration, maxEntries int, timestamp func(V) time.Time) {
+	for key, entry := range entries {
+		if now.Sub(timestamp(entry)) > ttl {
+			delete(entries, key)
+		}
+	}
+	for len(entries) > maxEntries {
+		evictOldestMapKey(entries, timestamp)
+	}
+}
+
+func putBoundedTTLMap[V any](entries *map[string]V, key string, value V, now time.Time, ttl time.Duration, maxEntries int, timestamp func(V) time.Time) {
+	if *entries == nil {
+		*entries = make(map[string]V)
+	}
+	pruneBoundedTTLMap(*entries, now, ttl, maxEntries, timestamp)
+	if _, exists := (*entries)[key]; !exists {
+		for len(*entries) >= maxEntries {
+			evictOldestMapKey(*entries, timestamp)
+		}
+	}
+	(*entries)[key] = value
+}
+
 func parseMetaRoomContextKey(key string) (agentID, roomID string, ok bool) {
 	var parts []string
 	if json.Unmarshal([]byte(key), &parts) != nil {
@@ -101,10 +154,6 @@ func (d *Daemon) effectiveRoomWarmupTimeout() time.Duration {
 	return defaultRoomWarmupTimeout
 }
 
-func (d *Daemon) roomWarmupBaseCtx() context.Context {
-	return context.Background()
-}
-
 func (d *Daemon) hostRAMBytes() uint64 {
 	if d == nil || d.hostRAMBytesFn == nil {
 		return 0
@@ -112,7 +161,11 @@ func (d *Daemon) hostRAMBytes() uint64 {
 	return d.hostRAMBytesFn()
 }
 
-func (d *Daemon) hasActiveRoomWarmupOperationBlocker(agentID string) bool {
+// hasActiveRoomWarmupBlocker checks whether draining, active Operations, a
+// locally stopped Agent, active session compactions, or active model
+// invocations should block Layer-2 Room warm-up. Callers must not hold
+// d.roomWarmupMu so d.roomWarmupMu stays strictly a leaf lock.
+func (d *Daemon) hasActiveRoomWarmupBlocker(agentID string) bool {
 	d.admissionMu.Lock()
 	draining := d.draining
 	d.admissionMu.Unlock()
@@ -123,158 +176,19 @@ func (d *Daemon) hasActiveRoomWarmupOperationBlocker(agentID string) bool {
 	activeOps := len(d.activeOperations)
 	stopped := agentID != "" && d.locallyStopped[agentID]
 	d.activeMu.Unlock()
-	return activeOps > 0 || stopped
-}
-
-// hasActiveRoomWarmupBlocker checks whether draining, active Operations, a
-// locally stopped Agent, or active model invocations should block Layer-2 Room
-// warm-up. Callers must not hold d.roomWarmupMu so d.roomWarmupMu stays
-// strictly a leaf lock.
-func (d *Daemon) hasActiveRoomWarmupBlocker(agentID string) bool {
-	if d.hasActiveRoomWarmupOperationBlocker(agentID) {
+	if activeOps > 0 || stopped {
+		return true
+	}
+	d.sessionCompactMu.Lock()
+	activeCompacts := len(d.sessionCompacts)
+	d.sessionCompactMu.Unlock()
+	if activeCompacts > 0 {
 		return true
 	}
 	d.modelInvokeMu.Lock()
 	activeInvokes := len(d.modelInvokes)
 	d.modelInvokeMu.Unlock()
 	return activeInvokes > 0
-}
-
-// hasNonYieldingRoomWarmupBlocker behaves like hasActiveRoomWarmupBlocker
-// except it allows already-canceled model invocations that are unwinding to
-// stay present while scheduling Layer-2 warm-up. Callers must not hold
-// d.roomWarmupMu.
-func (d *Daemon) hasNonYieldingRoomWarmupBlocker(agentID string) bool {
-	if d.hasActiveRoomWarmupOperationBlocker(agentID) {
-		return true
-	}
-	d.modelInvokeMu.Lock()
-	defer d.modelInvokeMu.Unlock()
-	for _, entry := range d.modelInvokes {
-		if entry == nil || !entry.canceled || entry.done == nil {
-			return true
-		}
-	}
-	return false
-}
-
-// cancelingModelInvokeDone returns one completion channel when every active
-// model invocation is already canceled and unwinding. Callers must not hold
-// d.roomWarmupMu.
-func (d *Daemon) cancelingModelInvokeDone() <-chan struct{} {
-	d.modelInvokeMu.Lock()
-	defer d.modelInvokeMu.Unlock()
-	var waitCh <-chan struct{}
-	for _, entry := range d.modelInvokes {
-		if entry == nil || !entry.canceled || entry.done == nil {
-			return nil
-		}
-		if waitCh == nil {
-			waitCh = entry.done
-		}
-	}
-	return waitCh
-}
-
-func (d *Daemon) pruneRoomPrepareAgentsLocked(now time.Time) {
-	for roomID, rec := range d.roomPrepareAgents {
-		if now.Sub(rec.lastSeen) > roomPreparePresenceTTL {
-			delete(d.roomPrepareAgents, roomID)
-		}
-	}
-	for len(d.roomPrepareAgents) > maxRoomPrepareAgents {
-		evictOldestRoomPrepareAgent(d.roomPrepareAgents)
-	}
-}
-
-func evictOldestRoomPrepareAgent(records map[string]roomPrepareRecord) {
-	var oldestKey string
-	var oldestTime time.Time
-	first := true
-	for key, rec := range records {
-		if first || rec.lastSeen.Before(oldestTime) || (rec.lastSeen.Equal(oldestTime) && key < oldestKey) {
-			oldestKey = key
-			oldestTime = rec.lastSeen
-			first = false
-		}
-	}
-	if !first {
-		delete(records, oldestKey)
-	}
-}
-
-func (d *Daemon) pruneRoomWarmupWarmedLocked(now time.Time) {
-	for fp, warmedAt := range d.roomWarmupWarmed {
-		if now.Sub(warmedAt) > roomWarmupWarmedTTL {
-			delete(d.roomWarmupWarmed, fp)
-		}
-	}
-	for len(d.roomWarmupWarmed) > maxRoomWarmupWarmed {
-		evictOldestTimeEntry(d.roomWarmupWarmed)
-	}
-}
-
-func (d *Daemon) pruneRoomCustomMCPRelaysLocked(now time.Time) {
-	for key, observedAt := range d.roomCustomMCPRelays {
-		if now.Sub(observedAt) > roomCustomMCPRelaysTTL {
-			delete(d.roomCustomMCPRelays, key)
-		}
-	}
-	for len(d.roomCustomMCPRelays) > maxRoomCustomMCPRelays {
-		evictOldestTimeEntry(d.roomCustomMCPRelays)
-	}
-}
-
-func (d *Daemon) pruneRoomWarmupCapCacheLocked(now time.Time) {
-	for model, entry := range d.roomWarmupCapCache {
-		if now.Sub(entry.probedAt) >= roomWarmupCapCacheTTL {
-			delete(d.roomWarmupCapCache, model)
-		}
-	}
-	for len(d.roomWarmupCapCache) > maxRoomWarmupCapCache {
-		var oldestKey string
-		var oldestTime time.Time
-		first := true
-		for key, entry := range d.roomWarmupCapCache {
-			if first || entry.probedAt.Before(oldestTime) || (entry.probedAt.Equal(oldestTime) && key < oldestKey) {
-				oldestKey = key
-				oldestTime = entry.probedAt
-				first = false
-			}
-		}
-		if !first {
-			delete(d.roomWarmupCapCache, oldestKey)
-		}
-	}
-}
-
-func evictOldestTimeEntry(entries map[string]time.Time) {
-	var oldestKey string
-	var oldestTime time.Time
-	first := true
-	for key, observedAt := range entries {
-		if first || observedAt.Before(oldestTime) || (observedAt.Equal(oldestTime) && key < oldestKey) {
-			oldestKey = key
-			oldestTime = observedAt
-			first = false
-		}
-	}
-	if !first {
-		delete(entries, oldestKey)
-	}
-}
-
-func (d *Daemon) recordRoomWarmupWarmedLocked(fp string, now time.Time) {
-	if d.roomWarmupWarmed == nil {
-		d.roomWarmupWarmed = make(map[string]time.Time)
-	}
-	d.pruneRoomWarmupWarmedLocked(now)
-	if _, exists := d.roomWarmupWarmed[fp]; !exists {
-		for len(d.roomWarmupWarmed) >= maxRoomWarmupWarmed {
-			evictOldestTimeEntry(d.roomWarmupWarmed)
-		}
-	}
-	d.roomWarmupWarmed[fp] = now
 }
 
 // recordRoomOperationActivity remembers the latest Meta Room activity (on
@@ -325,16 +239,7 @@ func (d *Daemon) recordRoomCustomMCPRelays(executionContextKey string, hasCustom
 		d.roomWarmupMu.Unlock()
 		return
 	}
-	if d.roomCustomMCPRelays == nil {
-		d.roomCustomMCPRelays = make(map[string]time.Time)
-	}
-	d.pruneRoomCustomMCPRelaysLocked(now)
-	if _, exists := d.roomCustomMCPRelays[executionContextKey]; !exists {
-		for len(d.roomCustomMCPRelays) >= maxRoomCustomMCPRelays {
-			evictOldestTimeEntry(d.roomCustomMCPRelays)
-		}
-	}
-	d.roomCustomMCPRelays[executionContextKey] = now
+	putBoundedTTLMap(&d.roomCustomMCPRelays, executionContextKey, now, now, roomCustomMCPRelaysTTL, maxRoomCustomMCPRelays, timeIdentity)
 	d.roomWarmupMu.Unlock()
 }
 
@@ -348,7 +253,7 @@ func (d *Daemon) roomHasObservedCustomMCPRelays(executionContextKey string) bool
 	if len(d.roomCustomMCPRelays) == 0 {
 		return false
 	}
-	d.pruneRoomCustomMCPRelaysLocked(now)
+	pruneBoundedTTLMap(d.roomCustomMCPRelays, now, roomCustomMCPRelaysTTL, maxRoomCustomMCPRelays, timeIdentity)
 	observedAt, exists := d.roomCustomMCPRelays[executionContextKey]
 	return exists && now.Sub(observedAt) <= roomCustomMCPRelaysTTL
 }
@@ -370,11 +275,11 @@ func (d *Daemon) recordRoomPresencePrepare(contextKey string) {
 	if d.roomPrepareAgents == nil {
 		d.roomPrepareAgents = make(map[string]roomPrepareRecord)
 	}
-	d.pruneRoomPrepareAgentsLocked(now)
+	pruneBoundedTTLMap(d.roomPrepareAgents, now, roomPreparePresenceTTL, maxRoomPrepareAgents, roomPrepareTimestamp)
 	rec, exists := d.roomPrepareAgents[roomID]
 	if !exists {
 		for len(d.roomPrepareAgents) >= maxRoomPrepareAgents {
-			evictOldestRoomPrepareAgent(d.roomPrepareAgents)
+			evictOldestMapKey(d.roomPrepareAgents, roomPrepareTimestamp)
 		}
 		rec = roomPrepareRecord{agentIDs: make(map[string]struct{}, 2)}
 	}
@@ -400,7 +305,7 @@ func (d *Daemon) probeRoomWarmupCapabilities(ctx context.Context, model string) 
 	}
 	now := d.roomWarmupNow()
 	d.roomWarmupMu.Lock()
-	d.pruneRoomWarmupCapCacheLocked(now)
+	pruneBoundedTTLMap(d.roomWarmupCapCache, now, roomWarmupCapCacheTTL, maxRoomWarmupCapCache, roomWarmupCapTimestamp)
 	if entry, ok := d.roomWarmupCapCache[model]; ok && now.Sub(entry.probedAt) < roomWarmupCapCacheTTL {
 		d.roomWarmupMu.Unlock()
 		return entry.caps
@@ -417,30 +322,7 @@ func (d *Daemon) probeRoomWarmupCapabilities(ctx context.Context, model string) 
 	cacheAt := d.roomWarmupNow()
 	d.roomWarmupMu.Lock()
 	if !d.roomWarmupClosed && d.roomWarmupCapGen == capGen {
-		if d.roomWarmupCapCache == nil {
-			d.roomWarmupCapCache = make(map[string]roomWarmupCapEntry)
-		}
-		d.pruneRoomWarmupCapCacheLocked(cacheAt)
-		if _, exists := d.roomWarmupCapCache[model]; !exists && len(d.roomWarmupCapCache) >= maxRoomWarmupCapCache {
-			d.pruneRoomWarmupCapCacheLocked(cacheAt)
-			for len(d.roomWarmupCapCache) >= maxRoomWarmupCapCache {
-				var oldestKey string
-				var oldestTime time.Time
-				first := true
-				for key, entry := range d.roomWarmupCapCache {
-					if first || entry.probedAt.Before(oldestTime) || (entry.probedAt.Equal(oldestTime) && key < oldestKey) {
-						oldestKey = key
-						oldestTime = entry.probedAt
-						first = false
-					}
-				}
-				if first {
-					break
-				}
-				delete(d.roomWarmupCapCache, oldestKey)
-			}
-		}
-		d.roomWarmupCapCache[model] = roomWarmupCapEntry{caps: caps, probedAt: cacheAt}
+		putBoundedTTLMap(&d.roomWarmupCapCache, model, roomWarmupCapEntry{caps: caps, probedAt: cacheAt}, cacheAt, roomWarmupCapCacheTTL, maxRoomWarmupCapCache, roomWarmupCapTimestamp)
 	}
 	d.roomWarmupMu.Unlock()
 	return caps
@@ -453,7 +335,7 @@ func (d *Daemon) roomWarmupStillEligible(roomID string, gen uint64) bool {
 	if d.roomWarmupClosed || d.roomWarmupGen != gen {
 		return false
 	}
-	d.pruneRoomPrepareAgentsLocked(now)
+	pruneBoundedTTLMap(d.roomPrepareAgents, now, roomPreparePresenceTTL, maxRoomPrepareAgents, roomPrepareTimestamp)
 	if rec, exists := d.roomPrepareAgents[roomID]; exists && len(rec.agentIDs) > 1 {
 		return false
 	}
@@ -470,25 +352,22 @@ func (d *Daemon) clearRoomWarmupSlot(gen uint64) {
 	d.roomWarmupMu.Unlock()
 }
 
-// maybeScheduleRoomPrefixWarmup schedules one detached, single-flight,
-// best-effort Layer-2 ephemeral warm-up for a cold single-Agent PolyStrata
-// Meta Room after compose-intent provider.prepare.
-func (d *Daemon) maybeScheduleRoomPrefixWarmup(command protocol.Command, spec provider.OperationSpec) {
-	if d == nil || d.warmupRoomPrefix == nil {
-		return
-	}
+func (d *Daemon) prepareRoomPrefixWarmupTarget(command protocol.Command, spec provider.OperationSpec) (roomPrefixWarmupTarget, bool) {
 	if command.RuntimeType != "pi" || spec.OperationKind != "run.start" {
-		return
+		return roomPrefixWarmupTarget{}, false
 	}
 	model := strings.TrimSpace(spec.Model)
 	if model == "" || model == "pi-default" {
 		model = strings.TrimSpace(spec.DefaultModel)
 	}
 	if model == "" || model == "pi-default" {
-		return
+		return roomPrefixWarmupTarget{}, false
 	}
 	if _, normalized := d.managedPiDirForModel("pi", model); normalized != "" {
 		model = normalized
+	}
+	if d.isLocalModelStandby("pi", model) {
+		return roomPrefixWarmupTarget{}, false
 	}
 	if spec.LocalEngine == "" {
 		spec.LocalEngine = d.resolveLocalPiEngine("pi", model)
@@ -496,21 +375,21 @@ func (d *Daemon) maybeScheduleRoomPrefixWarmup(command protocol.Command, spec pr
 		spec.ContextWindow = d.resolveLocalModelContextWindow("pi", model, spec.ContextWindow)
 	}
 	if !native.IsPolyStrataLocalEngine(spec.LocalEngine) {
-		return
+		return roomPrefixWarmupTarget{}, false
 	}
 	agentID, roomID, ok := parseMetaRoomContextKey(command.ExecutionContextKey)
 	if !ok {
-		return
+		return roomPrefixWarmupTarget{}, false
 	}
 	if hasCustomMCPRelays(spec.MCPRelays) || d.roomHasObservedCustomMCPRelays(command.ExecutionContextKey) {
-		return
+		return roomPrefixWarmupTarget{}, false
 	}
 	workingDir := strings.TrimSpace(spec.WorkingDirectory)
 	if workingDir == "" {
-		return
+		return roomPrefixWarmupTarget{}, false
 	}
 	if info, err := os.Stat(workingDir); err != nil || !info.IsDir() {
-		return
+		return roomPrefixWarmupTarget{}, false
 	}
 	if d.executor.PiSessionHasHistory(spec) {
 		slog.Info("local_models.room_prefix_warmup_skipped",
@@ -520,7 +399,7 @@ func (d *Daemon) maybeScheduleRoomPrefixWarmup(command protocol.Command, spec pr
 			"engine", spec.LocalEngine,
 			"reason", "session_has_history",
 		)
-		return
+		return roomPrefixWarmupTarget{}, false
 	}
 
 	runSpec := native.RunSpec{
@@ -540,178 +419,202 @@ func (d *Daemon) maybeScheduleRoomPrefixWarmup(command protocol.Command, spec pr
 	}
 	effectivePrompt := native.EffectivePiSystemPrompt(runSpec)
 	if strings.TrimSpace(effectivePrompt) == "" {
-		return
+		return roomPrefixWarmupTarget{}, false
 	}
-	if d.hasNonYieldingRoomWarmupBlocker(agentID) {
-		return
+	if d.hasActiveRoomWarmupBlocker(agentID) {
+		return roomPrefixWarmupTarget{}, false
 	}
 
-	effort := spec.ThinkingLevel
-	engine := spec.LocalEngine
-	fp := roomPrefixWarmupFingerprint(model, effort, workingDir, skillsDir, spec.ContextSkillDigest, effectivePrompt)
+	return roomPrefixWarmupTarget{
+		agentID:     agentID,
+		roomID:      roomID,
+		fingerprint: roomPrefixWarmupFingerprint(model, spec.ThinkingLevel, workingDir, skillsDir, spec.ContextSkillDigest, effectivePrompt),
+		spec:        spec,
+		req: RoomPrefixWarmupRequest{
+			Model:        model,
+			Effort:       spec.ThinkingLevel,
+			Engine:       spec.LocalEngine,
+			WorkingDir:   workingDir,
+			SkillsDir:    skillsDir,
+			SystemPrompt: effectivePrompt,
+		},
+	}, true
+}
+
+func (d *Daemon) scheduleRoomPrefixWarmupSlot(target roomPrefixWarmupTarget) (context.Context, context.CancelFunc, uint64, bool) {
 	now := d.roomWarmupNow()
-	debounce := d.effectiveRoomWarmupDebounce()
 	timeout := d.effectiveRoomWarmupTimeout()
-	warmupFn := d.warmupRoomPrefix
-	req := RoomPrefixWarmupRequest{
-		Model:        model,
-		Effort:       effort,
-		Engine:       engine,
-		WorkingDir:   workingDir,
-		SkillsDir:    skillsDir,
-		SystemPrompt: effectivePrompt,
-	}
 
-	var prevCancel context.CancelFunc
-	var warmCtx context.Context
-	var cancel context.CancelFunc
-	var myGen uint64
-
+	var (
+		prevCancel context.CancelFunc
+		warmCtx    context.Context
+		cancel     context.CancelFunc
+		myGen      uint64
+	)
 	d.roomWarmupMu.Lock()
 	if d.roomWarmupClosed {
 		d.roomWarmupMu.Unlock()
-		return
+		return nil, nil, 0, false
 	}
-	d.pruneRoomPrepareAgentsLocked(now)
-	d.pruneRoomWarmupWarmedLocked(now)
-	if rec, exists := d.roomPrepareAgents[roomID]; exists && len(rec.agentIDs) > 1 {
+	pruneBoundedTTLMap(d.roomPrepareAgents, now, roomPreparePresenceTTL, maxRoomPrepareAgents, roomPrepareTimestamp)
+	pruneBoundedTTLMap(d.roomWarmupWarmed, now, roomWarmupWarmedTTL, maxRoomWarmupWarmed, timeIdentity)
+	if rec, exists := d.roomPrepareAgents[target.roomID]; exists && len(rec.agentIDs) > 1 {
 		d.roomWarmupMu.Unlock()
-		return
+		return nil, nil, 0, false
 	}
-	if warmedAt, warmed := d.roomWarmupWarmed[fp]; warmed && now.Sub(warmedAt) <= roomWarmupWarmedTTL {
+	if warmedAt, warmed := d.roomWarmupWarmed[target.fingerprint]; warmed && now.Sub(warmedAt) <= roomWarmupWarmedTTL {
 		d.roomWarmupMu.Unlock()
-		return
+		return nil, nil, 0, false
 	}
 	prevCancel = d.roomWarmupCancel
 	d.roomWarmupGen++
 	myGen = d.roomWarmupGen
-	warmCtx, cancel = context.WithTimeout(d.roomWarmupBaseCtx(), timeout)
+	warmCtx, cancel = context.WithTimeout(context.Background(), timeout)
 	d.roomWarmupCancel = cancel
-	d.roomWarmupRoomID = roomID
-	d.roomWarmupAgentID = agentID
+	d.roomWarmupRoomID = target.roomID
+	d.roomWarmupAgentID = target.agentID
 	d.roomWarmupWG.Add(1)
 	d.roomWarmupMu.Unlock()
 
 	if prevCancel != nil {
 		prevCancel()
 	}
+	return warmCtx, cancel, myGen, true
+}
 
-	go func() {
-		defer d.roomWarmupWG.Done()
-		defer cancel()
-		defer d.clearRoomWarmupSlot(myGen)
+func (d *Daemon) runRoomPrefixWarmup(
+	warmCtx context.Context,
+	cancel context.CancelFunc,
+	gen uint64,
+	target roomPrefixWarmupTarget,
+	warmupFn func(context.Context, RoomPrefixWarmupRequest) (int, error),
+) {
+	defer d.roomWarmupWG.Done()
+	defer cancel()
+	defer d.clearRoomWarmupSlot(gen)
 
-		timer := time.NewTimer(debounce)
-		select {
-		case <-warmCtx.Done():
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			return
-		case <-timer.C:
-		}
-
-		for {
-			waitCh := d.cancelingModelInvokeDone()
-			if waitCh == nil {
-				break
-			}
+	timer := time.NewTimer(d.effectiveRoomWarmupDebounce())
+	select {
+	case <-warmCtx.Done():
+		if !timer.Stop() {
 			select {
-			case <-warmCtx.Done():
-				return
-			case <-waitCh:
+			case <-timer.C:
+			default:
 			}
 		}
+		return
+	case <-timer.C:
+	}
 
-		if d.hasActiveRoomWarmupBlocker(agentID) {
-			return
-		}
-		if !d.roomWarmupStillEligible(roomID, myGen) {
-			return
-		}
+	if d.hasActiveRoomWarmupBlocker(target.agentID) || !d.roomWarmupStillEligible(target.roomID, gen) {
+		return
+	}
 
-		caps := d.probeRoomWarmupCapabilities(warmCtx, model)
+	caps := d.probeRoomWarmupCapabilities(warmCtx, target.req.Model)
+	if warmCtx.Err() != nil {
+		return
+	}
+	if allow, reason := localmodels.ShouldRunRoomPrefixWarmup(caps, d.hostRAMBytes()); !allow {
+		slog.Info("local_models.room_prefix_warmup_skipped",
+			"agent_id", target.agentID,
+			"room_id", target.roomID,
+			"model", target.req.Model,
+			"engine", target.req.Engine,
+			"reason", reason,
+		)
+		return
+	}
+	if !caps.EphemeralNonEvicting && d.shouldProtectRecentRoom(target.roomID, d.roomWarmupNow()) {
+		slog.Info("local_models.room_prefix_warmup_skipped",
+			"agent_id", target.agentID,
+			"room_id", target.roomID,
+			"model", target.req.Model,
+			"engine", target.req.Engine,
+			"reason", "legacy_engine_protect_recent_room",
+		)
+		return
+	}
+	if d.executor.PiSessionHasHistory(target.spec) {
+		slog.Info("local_models.room_prefix_warmup_skipped",
+			"agent_id", target.agentID,
+			"room_id", target.roomID,
+			"model", target.req.Model,
+			"engine", target.req.Engine,
+			"reason", "session_has_history",
+		)
+		return
+	}
+	if d.hasActiveRoomWarmupBlocker(target.agentID) || !d.roomWarmupStillEligible(target.roomID, gen) {
+		return
+	}
+
+	warmedTokens, err := func() (int, error) {
+		releaseUse := d.acquireLocalModelUse("pi", target.req.Model)
+		defer releaseUse()
 		if warmCtx.Err() != nil {
-			return
+			return 0, warmCtx.Err()
 		}
-		if allow, reason := localmodels.ShouldRunRoomPrefixWarmup(caps, d.hostRAMBytes()); !allow {
-			slog.Info("local_models.room_prefix_warmup_skipped",
-				"agent_id", agentID,
-				"room_id", roomID,
-				"model", model,
-				"engine", engine,
-				"reason", reason,
-			)
-			return
-		}
-		if !caps.EphemeralNonEvicting && d.shouldProtectRecentRoom(roomID, d.roomWarmupNow()) {
-			slog.Info("local_models.room_prefix_warmup_skipped",
-				"agent_id", agentID,
-				"room_id", roomID,
-				"model", model,
-				"engine", engine,
-				"reason", "legacy_engine_protect_recent_room",
-			)
-			return
-		}
-		if d.executor.PiSessionHasHistory(spec) {
-			slog.Info("local_models.room_prefix_warmup_skipped",
-				"agent_id", agentID,
-				"room_id", roomID,
-				"model", model,
-				"engine", engine,
-				"reason", "session_has_history",
-			)
-			return
-		}
-		if d.hasActiveRoomWarmupBlocker(agentID) || !d.roomWarmupStillEligible(roomID, myGen) {
-			return
-		}
-
-		warmedTokens, err := warmupFn(warmCtx, req)
-		recorded := false
-		d.roomWarmupMu.Lock()
-		if d.roomWarmupGen == myGen {
-			d.roomWarmupCancel = nil
-			d.roomWarmupRoomID = ""
-			d.roomWarmupAgentID = ""
-			if err == nil && warmCtx.Err() == nil && warmedTokens > 0 && !d.roomWarmupClosed {
-				d.recordRoomWarmupWarmedLocked(fp, d.roomWarmupNow())
-				recorded = true
-			}
-		}
-		d.roomWarmupMu.Unlock()
-
-		if recorded {
-			slog.Info("local_models.room_prefix_warmed",
-				"agent_id", agentID,
-				"room_id", roomID,
-				"model", model,
-				"engine", engine,
-				"prompt_tokens", warmedTokens,
-			)
-		} else if err == nil && warmCtx.Err() == nil && warmedTokens == 0 {
-			slog.Info("local_models.room_prefix_warmup_skipped",
-				"agent_id", agentID,
-				"room_id", roomID,
-				"model", model,
-				"engine", engine,
-				"reason", "zero_tokens",
-			)
-		} else {
-			slog.Debug("local_models.room_prefix_warmup_aborted",
-				"agent_id", agentID,
-				"room_id", roomID,
-				"model", model,
-				"engine", engine,
-				"error", err,
-				"ctx_error", warmCtx.Err(),
-			)
-		}
+		return warmupFn(warmCtx, target.req)
 	}()
+
+	recorded := false
+	d.roomWarmupMu.Lock()
+	if d.roomWarmupGen == gen {
+		d.roomWarmupCancel = nil
+		d.roomWarmupRoomID = ""
+		d.roomWarmupAgentID = ""
+		if err == nil && warmCtx.Err() == nil && warmedTokens > 0 && !d.roomWarmupClosed {
+			now := d.roomWarmupNow()
+			putBoundedTTLMap(&d.roomWarmupWarmed, target.fingerprint, now, now, roomWarmupWarmedTTL, maxRoomWarmupWarmed, timeIdentity)
+			recorded = true
+		}
+	}
+	d.roomWarmupMu.Unlock()
+
+	if recorded {
+		slog.Info("local_models.room_prefix_warmed",
+			"agent_id", target.agentID,
+			"room_id", target.roomID,
+			"model", target.req.Model,
+			"engine", target.req.Engine,
+			"prompt_tokens", warmedTokens,
+		)
+	} else if err == nil && warmCtx.Err() == nil && warmedTokens == 0 {
+		slog.Info("local_models.room_prefix_warmup_skipped",
+			"agent_id", target.agentID,
+			"room_id", target.roomID,
+			"model", target.req.Model,
+			"engine", target.req.Engine,
+			"reason", "zero_tokens",
+		)
+	} else {
+		slog.Debug("local_models.room_prefix_warmup_aborted",
+			"agent_id", target.agentID,
+			"room_id", target.roomID,
+			"model", target.req.Model,
+			"engine", target.req.Engine,
+			"error", err,
+			"ctx_error", warmCtx.Err(),
+		)
+	}
+}
+
+// maybeScheduleRoomPrefixWarmup schedules one detached, single-flight,
+// best-effort Layer-2 ephemeral warm-up for a cold single-Agent PolyStrata
+// Meta Room after compose-intent provider.prepare.
+func (d *Daemon) maybeScheduleRoomPrefixWarmup(command protocol.Command, spec provider.OperationSpec) {
+	if d == nil || d.warmupRoomPrefix == nil {
+		return
+	}
+	target, ok := d.prepareRoomPrefixWarmupTarget(command, spec)
+	if !ok {
+		return
+	}
+	warmCtx, cancel, gen, ok := d.scheduleRoomPrefixWarmupSlot(target)
+	if !ok {
+		return
+	}
+	go d.runRoomPrefixWarmup(warmCtx, cancel, gen, target, d.warmupRoomPrefix)
 }
 
 // cancelRoomPrefixWarmup cancels any pending or in-flight Layer-2 Room warm-up

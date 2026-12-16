@@ -914,3 +914,60 @@ func TestLibraryPolyStrataWarmupEndpointAndHostRAM(t *testing.T) {
 		t.Fatalf("HostRAMBytes = %d, want 16 GiB", got)
 	}
 }
+
+func TestLibraryBeforeModelTeardownCalledBeforeUnloadAndClose(t *testing.T) {
+	fake := newFakeTool(t)
+	mPoly := model("poly-teardown", "loaded")
+	mPoly["engine"] = "polystrata"
+	mPoly["endpoint"] = map[string]any{"base_url": "http://127.0.0.1:18901/v1", "gateway_model": "localmodels-library/poly-teardown"}
+	fake.write("status.json", status(mPoly))
+
+	var (
+		library           *Library
+		teardownCalls     atomic.Int32
+		sawLoadedEndpoint atomic.Bool
+	)
+	record := &recorder{}
+	library = New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PYTHONHOME": "/elsewhere", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		Publish:          record.publish,
+		RuntimeChanged:   record.runtimeChanged,
+		ProgressInterval: time.Second,
+		BeforeModelTeardown: func() {
+			// Verify the callback runs outside Library.mu and before the unload
+			// refreshes the model away from loaded state.
+			if library != nil {
+				if baseURL, _, ok := library.PolyStrataWarmupEndpoint("poly-teardown"); ok && baseURL == "http://127.0.0.1:18901/v1" {
+					sawLoadedEndpoint.Store(true)
+				}
+			}
+			teardownCalls.Add(1)
+		},
+	})
+	t.Cleanup(library.Close)
+
+	library.Refresh(context.Background())
+	if teardownCalls.Load() != 0 {
+		t.Fatalf("teardownCalls after healthy refresh = %d, want 0", teardownCalls.Load())
+	}
+
+	idle, _ := json.Marshal(status(model("poly-teardown", "idle")))
+	fake.script("unload", fakeScript{Lines: []fakeLine{{Line: resultLine("poly-teardown")}}, StatusAfter: idle})
+	if refusal, answered := library.Act(context.Background(), Action{Name: ActionUnload, Model: "poly-teardown"}, soon()); refusal != nil || !answered {
+		t.Fatalf("unload refused=%+v answered=%t", refusal, answered)
+	}
+	if teardownCalls.Load() < 1 {
+		t.Fatalf("BeforeModelTeardown calls on unload = %d, want >= 1", teardownCalls.Load())
+	}
+	if !sawLoadedEndpoint.Load() {
+		t.Fatal("BeforeModelTeardown did not observe loaded endpoint before unload completed (or failed lock re-entry)")
+	}
+
+	beforeClose := teardownCalls.Load()
+	library.Close()
+	if teardownCalls.Load() <= beforeClose {
+		t.Fatalf("BeforeModelTeardown was not invoked on Close (before=%d after=%d)", beforeClose, teardownCalls.Load())
+	}
+}

@@ -588,6 +588,13 @@ func (l *Library) runPrefixWarmup(
 	}
 }
 
+func (l *Library) notifyBeforeModelTeardown() {
+	if l == nil || l.beforeModelTeardown == nil {
+		return
+	}
+	l.beforeModelTeardown()
+}
+
 func (l *Library) cancelPrefixWarmup(modelID string) {
 	if modelID == "" {
 		return
@@ -595,6 +602,7 @@ func (l *Library) cancelPrefixWarmup(modelID string) {
 	l.mu.Lock()
 	l.cancelPrefixWarmupLocked(modelID)
 	l.mu.Unlock()
+	l.notifyBeforeModelTeardown()
 }
 
 func (l *Library) cancelPrefixWarmupLocked(modelID string) {
@@ -615,6 +623,7 @@ func (l *Library) cancelAllPrefixWarmups() {
 	l.mu.Lock()
 	l.cancelAllPrefixWarmupsLocked()
 	l.mu.Unlock()
+	l.notifyBeforeModelTeardown()
 }
 
 func (l *Library) cancelAllPrefixWarmupsLocked() {

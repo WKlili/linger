@@ -517,6 +517,59 @@ func TestWarmupPiPrefixWithResult(t *testing.T) {
 		t.Fatalf("strata_pin = %+v", pin)
 	}
 
+	t.Run("resident cache clamps unsupported or non-reasoning effort instead of failing closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name               string
+			mode               string
+			effort             string
+			wantSetThinkingLvl string
+		}{
+			{name: "clamped_reasoning", mode: "prefix-warmup-clamped", effort: "xhigh", wantSetThinkingLvl: "high"},
+			{name: "non_reasoning", mode: "prefix-warmup-non-reasoning", effort: "xhigh", wantSetThinkingLvl: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				recPath := filepath.Join(temp, "cache-"+tc.name+"-record.json")
+				clampProfile := Profile{
+					Program:             program,
+					ManagedMCPExtension: extPath,
+					Env: map[string]string{
+						piFakeEnv:       tc.mode,
+						piFakeRecordEnv: recPath,
+					},
+				}
+				gotTokens, gotErr := WarmupPiPrefixWithResult(
+					t.Context(),
+					clampProfile,
+					PiPrefixWarmupOptions{ScratchDir: scratchDir, WorkDir: workDir},
+					instructionsPath,
+					"localmodels/test-qwen",
+					tc.effort,
+					StrataPinSpec{Name: "linger-room-ephemeral", PrefillOnly: true, Resident: "cache"},
+					nil,
+				)
+				if gotErr != nil {
+					t.Fatalf("WarmupPiPrefixWithResult(%s) err = %v, want nil", tc.name, gotErr)
+				}
+				if gotTokens != 200 {
+					t.Fatalf("WarmupPiPrefixWithResult(%s) tokens = %d, want 200", tc.name, gotTokens)
+				}
+				rawClampRec, readErr := os.ReadFile(recPath)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				var clampRec struct {
+					SetThinkingLevel string `json:"set_thinking_level"`
+				}
+				if err := json.Unmarshal(rawClampRec, &clampRec); err != nil {
+					t.Fatal(err)
+				}
+				if clampRec.SetThinkingLevel != tc.wantSetThinkingLvl {
+					t.Fatalf("set_thinking_level = %q, want %q", clampRec.SetThinkingLevel, tc.wantSetThinkingLvl)
+				}
+			})
+		}
+	})
+
 	t.Run("already canceled context returns context.Canceled without writing MCP config or spawning Pi", func(t *testing.T) {
 		canceledCtx, cancel := context.WithCancel(t.Context())
 		cancel()
@@ -660,6 +713,59 @@ func TestPiSessionHasHistory(t *testing.T) {
 		}
 	})
 
+	t.Run("corrupt or mismatched candidate jsonl fails closed", func(t *testing.T) {
+		writeRawCandidate := func(id, content string) {
+			t.Helper()
+			dir := filepath.Join(root, id)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "2026-01-01T00-00-00Z_"+id+".jsonl")
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		writeRawCandidate("sess-corrupt-header", "{not valid json\n")
+		if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: "sess-corrupt-header"}) {
+			t.Fatal("corrupt header jsonl did not fail closed")
+		}
+
+		otherDir := t.TempDir()
+		wrongCwdHeader, err := json.Marshal(map[string]string{
+			"type": "session",
+			"id":   "sess-wrong-cwd",
+			"cwd":  otherDir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeRawCandidate("sess-wrong-cwd", string(wrongCwdHeader)+"\n")
+		if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: "sess-wrong-cwd"}) {
+			t.Fatal("mismatched cwd candidate jsonl did not fail closed")
+		}
+
+		writeTranscript(
+			"sess-malformed-body",
+			`{"type":"model_change","id":"e1","modelId":"qwen"}`,
+			`{truncated json line`,
+		)
+		if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: "sess-malformed-body"}) {
+			t.Fatal("malformed body line did not fail closed")
+		}
+	})
+
+	t.Run("early-exit streaming stops on first history entry", func(t *testing.T) {
+		writeTranscript(
+			"sess-early-exit",
+			`{"type":"message","id":"m1","message":{"role":"user","content":"first turn"}}`,
+			`{"type":"model_change","id":"e2","modelId":"qwen"}`,
+		)
+		if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: "sess-early-exit"}) {
+			t.Fatal("early-exit session with message reported no history")
+		}
+	})
+
 	if runtime.GOOS != "windows" {
 		t.Run("unreadable session dir fails closed", func(t *testing.T) {
 			id := "sess-unreadable"
@@ -673,6 +779,33 @@ func TestPiSessionHasHistory(t *testing.T) {
 			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 			if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, AssignSessionID: id}) {
 				t.Fatal("unreadable session dir did not fail closed")
+			}
+		})
+
+		t.Run("unreadable or symlink candidate jsonl fails closed", func(t *testing.T) {
+			path := writeTranscript("sess-unreadable-file", `{"type":"model_change","id":"e1"}`)
+			if err := os.Chmod(path, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+			if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: "sess-unreadable-file"}) {
+				t.Fatal("unreadable candidate jsonl did not fail closed")
+			}
+
+			symID := "sess-symlink-file"
+			symDir := filepath.Join(root, symID)
+			if err := os.MkdirAll(symDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(root, "outside.jsonl")
+			if err := os.WriteFile(target, []byte("{}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(symDir, "2026-01-01T00-00-00Z_"+symID+".jsonl")); err != nil {
+				t.Fatal(err)
+			}
+			if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: symID}) {
+				t.Fatal("symlink candidate jsonl did not fail closed")
 			}
 		})
 	}

@@ -263,6 +263,9 @@ func run(args []string) (resultErr error) {
 		// The library publishes only from Act and Refresh, which the Daemon
 		// calls once it runs.
 		Publish: func(snapshot wire.LocalModelsSnapshot) { localDaemon.PublishLocalModels(snapshot) },
+		BeforeModelTeardown: func() {
+			activeDaemon.Load().InvalidateRoomPrefixWarmups()
+		},
 		RuntimeChanged: func() {
 			activeDaemon.Load().InvalidateRoomPrefixWarmups()
 			requestRuntimeRefresh()

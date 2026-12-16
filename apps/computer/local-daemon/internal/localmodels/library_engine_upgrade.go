@@ -771,6 +771,7 @@ func (l *Library) superviseEngineUpgrade(action Action, events <-chan upgradeEve
 			l.cancelProbeLocked(action.Model)
 			l.cancelPrefixWarmupLocked(action.Model)
 			l.mu.Unlock()
+			l.notifyBeforeModelTeardown()
 			if changedPhase {
 				l.publishEngineUpgradeSnapshot(true)
 			}
@@ -1031,6 +1032,7 @@ func (l *Library) completeEngineUpgradeStage(action Action, overlayID uint64) {
 		l.publish(*published)
 	}
 	l.publishMu.Unlock()
+	l.notifyBeforeModelTeardown()
 	slog.Info("local_models.engine_upgrade_stage_complete_swapping", "model", action.Model)
 	l.launchDeferredEngineUpgrade(swapAction, overlayID)
 }
@@ -1064,6 +1066,7 @@ func (l *Library) invalidateEngineUpgradeCaches(modelID string) {
 	l.evictThinkingControlsForModelLocked(modelID)
 	prober := l.prober
 	l.mu.Unlock()
+	l.notifyBeforeModelTeardown()
 	if prober != nil && prober.cache != nil {
 		prober.cache.delete(modelID)
 	}
