@@ -38,39 +38,106 @@ func connectorOperationHash(roomID string, input agentconnectedapps.ExecuteInput
 	return sum[:]
 }
 
-// replayConnectorOperation checks whether an operation ID already created a
-// confirmation card before Execute decides between direct execution and a new
-// card, preventing double execution when write_policy flipped to always_allow.
-func (a *App) replayConnectorOperation(c *gin.Context, token, operationID string, input agentconnectedapps.ExecuteInput) bool {
+// connectorOperationReservation holds an active idempotency reservation for an
+// X-TeamHub-Operation-Id across policy evaluation, external dispatch, and
+// confirmation-card creation.
+type connectorOperationReservation struct {
+	app          *App
+	roomID       string
+	agentActorID string
+	operationID  string
+	reserved     bool
+}
+
+func (r *connectorOperationReservation) release(ctx context.Context) {
+	if r == nil || !r.reserved {
+		return
+	}
+	r.reserved = false
+	_ = r.app.typedCards.ReleaseConnectorOperation(ctx, r.roomID, r.agentActorID, r.operationID)
+}
+
+func (r *connectorOperationReservation) completeData(ctx context.Context, body []byte) {
+	if r == nil || !r.reserved {
+		return
+	}
+	r.reserved = false
+	_ = r.app.typedCards.CompleteConnectorOperation(ctx, r.roomID, r.agentActorID, r.operationID, http.StatusOK, body)
+}
+
+func (r *connectorOperationReservation) completeUncertain(ctx context.Context) {
+	if r == nil || !r.reserved {
+		return
+	}
+	r.reserved = false
+	_ = r.app.typedCards.CompleteConnectorOperation(ctx, r.roomID, r.agentActorID, r.operationID, http.StatusConflict, nil)
+}
+
+// reserveConnectorOperation atomically claims an X-TeamHub-Operation-Id before
+// policy checks and external execution. Concurrent duplicates receive 409,
+// replays return their recorded confirmation card or direct-execution body, and
+// pre-upgrade legacy confirmation cards match by stored call parameters.
+func (a *App) reserveConnectorOperation(c *gin.Context, token string, input agentconnectedapps.ExecuteInput) (*connectorOperationReservation, bool) {
+	operationID := strings.TrimSpace(c.GetHeader("X-TeamHub-Operation-Id"))
+	if operationID == "" {
+		return nil, false
+	}
 	ctx := c.Request.Context()
 	auth, err := a.agentAuth.Authorize(ctx, token, "execute_app_tool")
 	if err != nil || auth.Principal == nil || auth.SponsorActorID == "" {
-		return false
+		return nil, false
 	}
 	roomID, err := a.sponsorConfirmationRoom(ctx, auth)
 	if err != nil || roomID == "" {
-		return false
+		return nil, false
 	}
 	hash := connectorOperationHash(roomID, input)
-	replay, found, err := a.typedCards.LookupConnectorOperation(ctx, roomID, auth.AgentActorID, operationID, hash)
+	spec := typedcard.ConnectorOperationSpec{
+		ConnectionID: input.ConnectionID,
+		ToolSlug:     input.ToolSlug,
+		ToolVersion:  input.ToolVersion,
+		Arguments:    input.Arguments,
+	}
+	replay, found, err := a.typedCards.ReserveConnectorOperation(ctx, roomID, auth.AgentActorID, operationID, hash, spec)
 	if err != nil {
-		return a.writeDecisionRequestError(c, err)
+		return nil, a.writeDecisionRequestError(c, err)
 	}
-	if !found {
-		return false
+	if found {
+		c.Header("Cache-Control", "no-store")
+		if replay.Decision != nil {
+			c.JSON(http.StatusOK, gin.H{"status": "confirmation_pending", "room_id": roomID, "message_id": replay.Decision.MessageID, "interaction_id": replay.Decision.DecisionID})
+			return nil, true
+		}
+		if replay.ResponseStatus == http.StatusOK && len(replay.ResponseBody) > 0 {
+			c.Data(http.StatusOK, "application/json; charset=utf-8", replay.ResponseBody)
+			return nil, true
+		}
+		a.writeAgentAPIError(c, http.StatusConflict, api.AgentApiErrorCodeToolExecutionFailed, "The connected app tool result is uncertain and must not be retried automatically")
+		return nil, true
 	}
-	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, gin.H{"status": "confirmation_pending", "room_id": roomID, "message_id": replay.MessageID, "interaction_id": replay.DecisionID})
-	return true
+	return &connectorOperationReservation{
+		app:          a,
+		roomID:       roomID,
+		agentActorID: auth.AgentActorID,
+		operationID:  operationID,
+		reserved:     true,
+	}, false
 }
 
 // writeConnectedAppResult answers a connected app call: the tool's data, or,
 // for a write that needs the sponsor's confirmation, the receipt of the card
 // TeamHub posts instead of running it. The sponsor's approval runs the stored
 // call later in the decision.run job.
-func (a *App) writeConnectedAppResult(c *gin.Context, token string, input agentconnectedapps.ExecuteInput, result agentconnectedapps.Result) {
+func (a *App) writeConnectedAppResult(c *gin.Context, token string, input agentconnectedapps.ExecuteInput, result agentconnectedapps.Result, reservation *connectorOperationReservation) {
 	c.Header("Cache-Control", "no-store")
 	if result.Confirmation == nil {
+		payload, err := json.Marshal(gin.H{"data": result.Data})
+		if err == nil {
+			reservation.completeData(c.Request.Context(), payload)
+			c.Data(http.StatusOK, "application/json; charset=utf-8", payload)
+			return
+		}
+		reservation.release(c.Request.Context())
 		c.JSON(http.StatusOK, gin.H{"data": result.Data})
 		return
 	}
@@ -78,21 +145,26 @@ func (a *App) writeConnectedAppResult(c *gin.Context, token string, input agentc
 	ctx := c.Request.Context()
 	auth, err := a.agentAuth.Authorize(ctx, token, "execute_app_tool")
 	if a.writeAgentAuthError(c, "request connector confirmation", err) {
+		reservation.release(ctx)
 		return
 	}
 	if auth.Principal == nil || auth.SponsorActorID == "" {
+		reservation.release(ctx)
 		a.writeAgentAPIError(c, http.StatusForbidden, api.AgentApiErrorCodeForbidden, "Confirmation requires a Human decision owner")
 		return
 	}
 	roomID, err := a.sponsorConfirmationRoom(ctx, auth)
 	if err != nil || roomID == "" {
+		reservation.release(ctx)
 		a.writeAgentAPIError(c, http.StatusForbidden, api.AgentApiErrorCodeForbidden, "Run this command from a chat its sponsor can see to request confirmation")
 		return
 	}
 	// Check provenance against the command's source Room before posting a card
 	// in the sponsor's direct chat. The redirect does not change its writing Run.
+	claimedRunID := messagecreation.RunClaim(ctx)
 	runID, err := a.typedCards.RunClaim(ctx, auth.TenantID, auth.AgentActorID, auth.RoomID)
 	if err != nil {
+		reservation.release(ctx)
 		a.writeAgentAPIError(c, http.StatusServiceUnavailable, api.AgentApiErrorCodeDependencyUnavailable, "Confirmation is temporarily unavailable")
 		return
 	}
@@ -106,9 +178,12 @@ func (a *App) writeConnectedAppResult(c *gin.Context, token string, input agentc
 	// An ineligible source claim must not be checked again against the card's
 	// redirected Room and accidentally acquire another Run there.
 	cardCtx := messagecreation.WithRunClaim(ctx, "")
+	operationReserved := reservation != nil && reservation.reserved && reservation.roomID == roomID && reservation.operationID == key
 	card, err := a.typedCards.CreateDecision(cardCtx, roomID, auth.AgentID, key, hash, typedcard.DecisionCommand{
 		Principal: auth.Principal, DeciderActorID: auth.SponsorActorID, RunID: runID.String,
-		AlterEgoTaskID: auth.ParticipantTaskID,
+		ClaimedRunID:      claimedRunID,
+		OperationReserved: operationReserved,
+		AlterEgoTaskID:    auth.ParticipantTaskID,
 		ConnectorWrite: &typedcard.ConnectorWriteDecision{
 			Request: typedcard.ConnectorWriteRequest{
 				ConnectionID: prepared.Connection.ID, ActionDigest: prepared.Digest, Action: prepared.Action,
@@ -118,7 +193,11 @@ func (a *App) writeConnectedAppResult(c *gin.Context, token string, input agentc
 		},
 	})
 	if a.writeDecisionRequestError(c, err) {
+		reservation.release(ctx)
 		return
+	}
+	if operationReserved {
+		reservation.reserved = false
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "confirmation_pending", "room_id": roomID, "message_id": card.MessageID, "interaction_id": card.DecisionID})
 }
@@ -183,6 +262,8 @@ func (a *App) writeDecisionRequestError(c *gin.Context, err error) bool {
 		return false
 	case errors.Is(err, typedcard.ErrIdempotencyConflict):
 		a.writeAgentAPIError(c, http.StatusConflict, api.AgentApiErrorCodeIdempotencyConflict, "This operation already requested a different confirmation")
+	case errors.Is(err, typedcard.ErrOperationInFlight):
+		a.writeAgentAPIError(c, http.StatusConflict, api.AgentApiErrorCodeConflict, "This operation is already in progress")
 	case errors.Is(err, typedcard.ErrRunStopped):
 		a.writeAgentAPIError(c, http.StatusConflict, api.AgentApiErrorCodeConflict, "This Run was stopped before the confirmation card was created")
 	case errors.Is(err, typedcard.ErrForbidden), errors.Is(err, typedcard.ErrNotFound), errors.Is(err, typedcard.ErrInvalid):

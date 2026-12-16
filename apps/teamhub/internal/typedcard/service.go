@@ -30,6 +30,7 @@ type CreateResult struct {
 	Status     int
 	Body       []byte
 	Replay     bool
+	Reserved   bool
 	MessageID  string
 	DecisionID string
 }
@@ -88,31 +89,7 @@ func lookupReplay(
 	if err != nil || !found {
 		return CreateResult{}, found, err
 	}
-	return CreateResult{Status: stored.Status, Body: stored.Body, MessageID: stored.ResourceID, Replay: true}, true, nil
-}
-
-// LookupConnectorOperation checks whether an earlier connected-app call with
-// the same operation ID already created or reused a confirmation card in
-// roomID. Calling this before direct execution prevents a retry from executing
-// directly after write_policy flips from auto to always_allow.
-func (s *Service) LookupConnectorOperation(
-	ctx context.Context,
-	roomID, agentActorID, operationID string,
-	requestHash []byte,
-) (CreateResult, bool, error) {
-	if s == nil || s.pool == nil || roomID == "" || agentActorID == "" || operationID == "" {
-		return CreateResult{}, false, nil
-	}
-	replay, found, err := lookupReplay(ctx, s.pool, agentActorID, "createAgentMessage:"+roomID, operationID, requestHash)
-	if err != nil || !found {
-		return CreateResult{}, found, err
-	}
-	decisionID, err := decisionOfMessage(ctx, s.pool, replay.MessageID)
-	if err != nil {
-		return CreateResult{}, false, err
-	}
-	replay.DecisionID = decisionID
-	return replay, true, nil
+	return CreateResult{Status: stored.Status, Body: stored.Body, MessageID: stored.ResourceID, Replay: true, Reserved: stored.Reserved}, true, nil
 }
 
 type actor struct {

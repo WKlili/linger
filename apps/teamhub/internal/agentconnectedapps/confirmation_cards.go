@@ -158,6 +158,10 @@ func describeConfirmation(connection externalsource.AgentToolConnection, action 
 			"SHA", str(args, "sha"),
 		)
 	case "GITHUB_CREATE_OR_UPDATE_FILE_CONTENTS":
+		if !argsOnlyHaveKeys(args, "owner", "repo", "path", "branch", "message", "content", "sha", "committer", "author") {
+			structured = false
+			break
+		}
 		repository := githubRepo(args)
 		path := str(args, "path")
 		if path != "" && repository != "" {
@@ -171,6 +175,7 @@ func describeConfirmation(connection externalsource.AgentToolConnection, action 
 			"Repository", repository,
 			"Path", path,
 			"Branch", str(args, "branch"),
+			"SHA", str(args, "sha"),
 			"Commit message", str(args, "message"),
 			"Content", githubFileContentPreview(str(args, "content")),
 		)
@@ -179,19 +184,25 @@ func describeConfirmation(connection externalsource.AgentToolConnection, action 
 		card.Title = githubRepoTitle("Commit files", repository)
 		card.RequiresReview = true
 		omitRawInput = true
-		upsertsText, deletesText, ok := githubCommitSummary(args)
+		summary, ok := githubCommitSummary(args)
 		if !ok {
 			structured = false
 		} else {
 			card.Fields = fields(
 				"Repository", repository,
 				"Branch", firstString(args, "branch", "base_branch"),
+				"Force", summary.forceText,
+				"Create branch", summary.createBranchText,
 				"Commit message", firstString(args, "message", "commit_message"),
-				"Deletes", deletesText,
-				"Upserts", upsertsText,
+				"Deletes", summary.deletesText,
+				"Upserts", summary.upsertsText,
 			)
 		}
 	case "GITHUB_CREATE_A_TREE":
+		if !argsOnlyHaveKeys(args, "owner", "repo", "base_tree", "tree") {
+			structured = false
+			break
+		}
 		repository := githubRepo(args)
 		card.Title = githubRepoTitle("Create a Git tree", repository)
 		card.RequiresReview = true
@@ -590,27 +601,73 @@ func githubFileContentPreview(raw string) string {
 	return header + truncate(text, maxCardValue-utf8.RuneCountInString(header)-1)
 }
 
-// githubCommitSummary enumerates every upsert and delete path in full. It
-// returns ok=false if the argument shape is unrecognized or if any path list
-// would be truncated, forcing the caller to refuse confirmation.
-func githubCommitSummary(args map[string]any) (upsertsText, deletesText string, ok bool) {
+func argsOnlyHaveKeys(args map[string]any, allowed ...string) bool {
+	for key := range args {
+		matched := false
+		for _, candidate := range allowed {
+			if key == candidate {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+type githubCommitDisplay struct {
+	upsertsText      string
+	deletesText      string
+	forceText        string
+	createBranchText string
+}
+
+// githubCommitSummary enumerates every upsert, delete, and semantic flag in
+// full. It returns ok=false if any argument key is unrecognized or if any path
+// list would be truncated, forcing the caller to fall back to full JSON or
+// refuse confirmation.
+func githubCommitSummary(args map[string]any) (githubCommitDisplay, bool) {
+	if !argsOnlyHaveKeys(args, "owner", "repo", "branch", "base_branch", "message", "commit_message", "upserts", "deletes", "files", "force", "create_branch") {
+		return githubCommitDisplay{}, false
+	}
+	var out githubCommitDisplay
+	if rawForce, exists := args["force"]; exists && rawForce != nil {
+		flag, isBool := rawForce.(bool)
+		if !isBool {
+			return githubCommitDisplay{}, false
+		}
+		if flag {
+			out.forceText = "true (force-update branch)"
+		}
+	}
+	if rawCreate, exists := args["create_branch"]; exists && rawCreate != nil {
+		flag, isBool := rawCreate.(bool)
+		if !isBool {
+			return githubCommitDisplay{}, false
+		}
+		if flag {
+			out.createBranchText = "true"
+		}
+	}
 	var upsertLines, deleteLines []string
 	var sawRecognized bool
 
 	if rawUpserts, exists := args["upserts"]; exists && rawUpserts != nil {
 		items, isList := rawUpserts.([]any)
 		if !isList {
-			return "", "", false
+			return githubCommitDisplay{}, false
 		}
 		sawRecognized = true
 		for _, entry := range items {
 			item, isMap := entry.(map[string]any)
-			if !isMap {
-				return "", "", false
+			if !isMap || !argsOnlyHaveKeys(item, "path", "content", "encoding", "mode") {
+				return githubCommitDisplay{}, false
 			}
 			path := strings.TrimSpace(str(item, "path"))
 			if path == "" {
-				return "", "", false
+				return githubCommitDisplay{}, false
 			}
 			if content, hasContent := item["content"].(string); hasContent {
 				upsertLines = append(upsertLines, fmt.Sprintf("%s (%d bytes)", path, len(content)))
@@ -623,24 +680,27 @@ func githubCommitSummary(args map[string]any) (upsertsText, deletesText string, 
 	if rawDeletes, exists := args["deletes"]; exists && rawDeletes != nil {
 		items, isList := rawDeletes.([]any)
 		if !isList {
-			return "", "", false
+			return githubCommitDisplay{}, false
 		}
 		sawRecognized = true
 		for _, entry := range items {
 			switch typed := entry.(type) {
 			case string:
 				if strings.TrimSpace(typed) == "" {
-					return "", "", false
+					return githubCommitDisplay{}, false
 				}
 				deleteLines = append(deleteLines, strings.TrimSpace(typed))
 			case map[string]any:
+				if !argsOnlyHaveKeys(typed, "path") {
+					return githubCommitDisplay{}, false
+				}
 				path := strings.TrimSpace(str(typed, "path"))
 				if path == "" {
-					return "", "", false
+					return githubCommitDisplay{}, false
 				}
 				deleteLines = append(deleteLines, path)
 			default:
-				return "", "", false
+				return githubCommitDisplay{}, false
 			}
 		}
 	}
@@ -648,17 +708,17 @@ func githubCommitSummary(args map[string]any) (upsertsText, deletesText string, 
 	if rawFiles, exists := args["files"]; exists && rawFiles != nil {
 		items, isList := rawFiles.([]any)
 		if !isList {
-			return "", "", false
+			return githubCommitDisplay{}, false
 		}
 		sawRecognized = true
 		for _, entry := range items {
 			item, isMap := entry.(map[string]any)
-			if !isMap {
-				return "", "", false
+			if !isMap || !argsOnlyHaveKeys(item, "path", "content", "encoding", "mode", "action", "delete", "deleted") {
+				return githubCommitDisplay{}, false
 			}
 			path := strings.TrimSpace(str(item, "path"))
 			if path == "" {
-				return "", "", false
+				return githubCommitDisplay{}, false
 			}
 			action := strings.ToLower(strings.TrimSpace(str(item, "action")))
 			if action == "delete" || item["delete"] == true || item["deleted"] == true {
@@ -674,25 +734,26 @@ func githubCommitSummary(args map[string]any) (upsertsText, deletesText string, 
 	}
 
 	if !sawRecognized || (len(upsertLines) == 0 && len(deleteLines) == 0) {
-		return "", "", false
+		return githubCommitDisplay{}, false
 	}
 	if len(upsertLines) > 0 {
-		upsertsText = fmt.Sprintf("%d file(s):\n%s", len(upsertLines), strings.Join(upsertLines, "\n"))
-		if utf8.RuneCountInString(upsertsText) > maxCardValue {
-			return "", "", false
+		out.upsertsText = fmt.Sprintf("%d file(s):\n%s", len(upsertLines), strings.Join(upsertLines, "\n"))
+		if utf8.RuneCountInString(out.upsertsText) > maxCardValue {
+			return githubCommitDisplay{}, false
 		}
 	}
 	if len(deleteLines) > 0 {
-		deletesText = fmt.Sprintf("%d file(s) deleted:\n%s", len(deleteLines), strings.Join(deleteLines, "\n"))
-		if utf8.RuneCountInString(deletesText) > maxCardValue {
-			return "", "", false
+		out.deletesText = fmt.Sprintf("%d file(s) deleted:\n%s", len(deleteLines), strings.Join(deleteLines, "\n"))
+		if utf8.RuneCountInString(out.deletesText) > maxCardValue {
+			return githubCommitDisplay{}, false
 		}
 	}
-	return upsertsText, deletesText, true
+	return out, true
 }
 
 // githubTreeSummary enumerates every Git tree entry in full, flagging explicit
-// sha:null deletions. It returns ok=false when the list would be truncated.
+// sha:null deletions. It returns ok=false when any entry key is unrecognized or
+// when the list would be truncated.
 func githubTreeSummary(args map[string]any) (string, bool) {
 	rawTree, exists := args["tree"]
 	if !exists || rawTree == nil {
@@ -705,7 +766,7 @@ func githubTreeSummary(args map[string]any) (string, bool) {
 	lines := make([]string, 0, len(items))
 	for _, entry := range items {
 		item, isMap := entry.(map[string]any)
-		if !isMap {
+		if !isMap || !argsOnlyHaveKeys(item, "path", "mode", "type", "sha", "content") {
 			return "", false
 		}
 		path := strings.TrimSpace(str(item, "path"))

@@ -128,6 +128,7 @@ withdrawConfirmation:
         { description: Card belongs to another Agent, Room, or Task context }
       "404": { description: Interaction not found }
       "409": { description: Interaction is no longer pending }
+      "503": { description: Confirmation withdrawal temporarily unavailable }
 account:
   post:
     operationId: resolveConnectorAccount

@@ -128,6 +128,40 @@ func TestDescribeConfirmationGitHubStructuredLayoutsAndCompleteness(t *testing.T
 	if !sawBaseWarning || !sawDeleteMarker {
 		t.Fatalf("expected base_tree warning and [DELETE] marker in %+v", treeCard.Fields)
 	}
+
+	// force: true must be explicitly visible and distinct from force: false.
+	forceTrueCard, okForce := describeConfirmation(github, confirmationAction{ToolSlug: "GITHUB_COMMIT_MULTIPLE_FILES", Arguments: map[string]any{
+		"owner": "acme", "repo": "api", "branch": "main", "message": "Update config", "force": true,
+		"upserts": []any{map[string]any{"path": "config.json", "content": "{}"}},
+	}})
+	if !okForce {
+		t.Fatalf("force=true commit card should be complete: %+v", forceTrueCard)
+	}
+	var sawForce bool
+	for _, field := range forceTrueCard.Fields {
+		if field.Label == "Force" && strings.Contains(field.Value, "true") {
+			sawForce = true
+		}
+	}
+	if !sawForce {
+		t.Fatalf("expected Force field on force=true commit card: %+v", forceTrueCard.Fields)
+	}
+
+	// Unrecognized semantic arguments fall back to full JSON (and refuse if oversized).
+	unknownKeyCard, okUnknownSmall := describeConfirmation(github, confirmationAction{ToolSlug: "GITHUB_COMMIT_MULTIPLE_FILES", Arguments: map[string]any{
+		"owner": "acme", "repo": "api", "branch": "main", "unexpected_flag": true,
+		"upserts": []any{map[string]any{"path": "a.txt", "content": "hi"}},
+	}})
+	if !okUnknownSmall || unknownKeyCard.Title != "Run GITHUB_COMMIT_MULTIPLE_FILES" || !strings.Contains(unknownKeyCard.Input, "unexpected_flag") {
+		t.Fatalf("expected full JSON fallback for unrecognized argument key: card=%+v ok=%v", unknownKeyCard, okUnknownSmall)
+	}
+	_, okUnknownLarge := describeConfirmation(github, confirmationAction{ToolSlug: "GITHUB_COMMIT_MULTIPLE_FILES", Arguments: map[string]any{
+		"owner": "acme", "repo": "api", "branch": "main", "unexpected_flag": true,
+		"upserts": []any{map[string]any{"path": "a.txt", "content": strings.Repeat("x", maxCardInput+100)}},
+	}})
+	if okUnknownLarge {
+		t.Fatal("expected oversized commit with unrecognized argument key to fail completeness check")
+	}
 }
 
 func TestGmailDraftMessagePrefersHTMLAndListsAttachments(t *testing.T) {

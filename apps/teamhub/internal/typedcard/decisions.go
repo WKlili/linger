@@ -80,6 +80,14 @@ type DecisionCommand struct {
 	// RunID is the Local Run that asked, recorded on the card Message so the
 	// Run's reply obligations wait for the decision.
 	RunID string
+	// ClaimedRunID carries the raw Run claim from the incoming request header so
+	// an explicitly stopped Run that already reached terminal "canceled" still
+	// blocks late confirmation-card creation.
+	ClaimedRunID string
+	// OperationReserved indicates that the caller already reserved the
+	// idempotency key for this requestHash via ReserveConnectorOperation;
+	// CreateDecision completes that reservation instead of inserting a new one.
+	OperationReserved bool
 	// AlterEgoTaskID is set when a delegated Task's AlterEgo asked: the result
 	// then wakes that Task instead of @mentioning the Agent in the Room. A
 	// permission card of an AlterEgo Context sets it from the Context.
@@ -261,14 +269,21 @@ func (s *Service) CreateDecision(
 	}
 	defer tx.Rollback(ctx)
 	// Enforce Run-before-Room lock order: verify the originating Run has not
-	// received an explicit user Stop before taking the Room membership lock.
-	if command.ConnectorWrite != nil && command.RunID != "" {
-		stopped, err := isRunExplicitlyStopped(ctx, tx, command.RunID)
-		if err != nil {
-			return CreateResult{}, err
+	// received an explicit user Stop before taking the Room membership lock,
+	// including when a late request arrives after the Run became terminal.
+	if command.ConnectorWrite != nil {
+		checkRunID := strings.TrimSpace(command.RunID)
+		if checkRunID == "" {
+			checkRunID = strings.TrimSpace(command.ClaimedRunID)
 		}
-		if stopped {
-			return CreateResult{}, ErrRunStopped
+		if checkRunID != "" {
+			stopped, err := isOwnedRunExplicitlyStopped(ctx, tx, checkRunID, agentManagementID, command.Principal)
+			if err != nil {
+				return CreateResult{}, err
+			}
+			if stopped {
+				return CreateResult{}, ErrRunStopped
+			}
 		}
 	}
 	// A pending connection card is reused, so its lookup and insert run under
@@ -308,10 +323,20 @@ func (s *Service) CreateDecision(
 		}
 	}
 	if found {
-		if replay.DecisionID, err = decisionOfMessage(ctx, tx, replay.MessageID); err != nil {
-			return CreateResult{}, err
+		if replay.Reserved {
+			if !command.OperationReserved {
+				return CreateResult{}, ErrOperationInFlight
+			}
+			// The caller pre-reserved this operation key before policy/provider
+			// checks; proceed to create or reuse the confirmation card and
+			// complete the reservation below.
+			found = false
+		} else {
+			if replay.DecisionID, err = decisionOfMessage(ctx, tx, replay.MessageID); err != nil {
+				return CreateResult{}, err
+			}
+			return replay, tx.Commit(ctx)
 		}
-		return replay, tx.Commit(ctx)
 	}
 	queries := store.New(tx)
 	author := actorFromRoomAgent(authority)
@@ -331,7 +356,8 @@ func (s *Service) CreateDecision(
 	case command.ConnectorWrite != nil:
 		pending, found, err = reusePendingConnectorWrite(
 			ctx, tx, queries, authority.TenantID, authority.RoomID, author.ID, decider.ID,
-			command.ConnectorWrite.Request.ConnectionID, command.ConnectorWrite.Request.ActionDigest, command.AlterEgoTaskID,
+			command.ConnectorWrite.Request.ConnectionID, command.ConnectorWrite.Request.ActionDigest,
+			command.ConnectorWrite.Request.SourceRoomID, command.AlterEgoTaskID,
 		)
 	case command.ConnectionAuth != nil:
 		pending, found, err = s.reusePendingConnectionAuth(ctx, tx, authority.TenantID, authority.RoomID, author.ID, decider.ID, *command.ConnectionAuth, command.AlterEgoTaskID)
@@ -360,8 +386,13 @@ func (s *Service) CreateDecision(
 			// Record this operation ID against the reused card so a later retry
 			// after write_policy flips to always_allow still replays the card
 			// instead of direct-executing a duplicate call.
-			if err := idempotency.Save(ctx, tx, idempotency.AgentKey(author.ID, operation, idempotencyKey), requestHash,
-				idempotency.Record{ResourceID: pending.MessageID, Status: http.StatusOK}); err != nil {
+			record := idempotency.Record{ResourceID: pending.MessageID, Status: http.StatusOK}
+			if command.OperationReserved {
+				err = idempotency.Complete(ctx, tx, idempotency.AgentKey(author.ID, operation, idempotencyKey), record)
+			} else {
+				err = idempotency.Save(ctx, tx, idempotency.AgentKey(author.ID, operation, idempotencyKey), requestHash, record)
+			}
+			if err != nil {
 				return CreateResult{}, err
 			}
 		}
@@ -407,8 +438,13 @@ func (s *Service) CreateDecision(
 	if err != nil {
 		return CreateResult{}, err
 	}
-	if err := idempotency.Save(ctx, tx, idempotency.AgentKey(author.ID, operation, idempotencyKey), requestHash,
-		idempotency.Record{ResourceID: published.Message.ID, Status: http.StatusCreated, Body: published.Payload}); err != nil {
+	record := idempotency.Record{ResourceID: published.Message.ID, Status: http.StatusCreated, Body: published.Payload}
+	if command.OperationReserved {
+		err = idempotency.Complete(ctx, tx, idempotency.AgentKey(author.ID, operation, idempotencyKey), record)
+	} else {
+		err = idempotency.Save(ctx, tx, idempotency.AgentKey(author.ID, operation, idempotencyKey), requestHash, record)
+	}
+	if err != nil {
 		return CreateResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

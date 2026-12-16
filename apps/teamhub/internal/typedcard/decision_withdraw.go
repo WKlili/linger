@@ -211,6 +211,35 @@ func isRunExplicitlyStopped(ctx context.Context, tx pgx.Tx, runID string) (bool,
 	return cancellationRequested, nil
 }
 
+// isOwnedRunExplicitlyStopped checks explicit user Stop for a claimed Run
+// (even if the Run already reached terminal "canceled" status) while verifying
+// that the Run belongs to the requesting Agent.
+func isOwnedRunExplicitlyStopped(ctx context.Context, tx pgx.Tx, runID, agentManagementID string, principal *agentcredential.Principal) (bool, error) {
+	var cancellationRequested bool
+	var err error
+	if principal != nil {
+		err = tx.QueryRow(ctx, `SELECT run.cancellation_requested
+ FROM agent_local_runs run
+ JOIN agent_execution_contexts context ON context.context_key=run.context_key
+ WHERE run.run_id=$1 AND context.tenant_id=$2 AND context.agent_actor_id=$3
+ FOR SHARE OF run`, runID, principal.TenantID, principal.AgentActorID).Scan(&cancellationRequested)
+	} else {
+		err = tx.QueryRow(ctx, `SELECT run.cancellation_requested
+ FROM agent_local_runs run
+ JOIN agent_execution_contexts context ON context.context_key=run.context_key
+ JOIN agent_registrations reg ON reg.actor_id=context.agent_actor_id AND reg.tenant_id=context.tenant_id
+ WHERE run.run_id=$1 AND reg.agent_management_id=$2
+ FOR SHARE OF run`, runID, agentManagementID).Scan(&cancellationRequested)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return cancellationRequested, nil
+}
+
 func expireDecisionWithOutcomeCode(
 	ctx context.Context,
 	tx pgx.Tx,

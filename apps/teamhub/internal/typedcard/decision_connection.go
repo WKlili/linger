@@ -248,7 +248,13 @@ func (s *Service) reusePendingConnectionAuth(
  AND kind='connection_auth' AND view->>'app_key'=$5 AND lower(coalesce(view->>'account',''))=lower($7)
  AND status IN ('pending','authorizing')
  AND expires_at>clock_timestamp() AND alter_ego_task_id IS NOT DISTINCT FROM $6
- ORDER BY created_at DESC LIMIT 1`, tenantID, roomID, agentID, humanID, appKey, optionalText(alterEgoTaskID), strings.TrimSpace(command.Account))
+ AND (
+   $6 IS NOT NULL
+   OR ($8<>'' AND coalesce(request->>'source_room_id','')=$8)
+   OR ($8<>'' AND coalesce(request->>'source_room_id','')='' AND room_id=$8)
+   OR ($8='' AND coalesce(request->>'source_room_id','')='')
+ )
+ ORDER BY created_at DESC LIMIT 1`, tenantID, roomID, agentID, humanID, appKey, optionalText(alterEgoTaskID), strings.TrimSpace(command.Account), strings.TrimSpace(command.SourceRoomID))
 }
 
 // reusePendingProviderKey admits a Composio key card and returns the one

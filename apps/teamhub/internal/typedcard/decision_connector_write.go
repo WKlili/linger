@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -73,12 +74,12 @@ type ConnectorWriteDecision struct {
 }
 
 // reusePendingConnectorWrite returns the card of an identical call still
-// waiting in this Room, so a repeated command does not post a second card.
-// The advisory lock serializes concurrent identical submissions, and FOR UPDATE
-// prevents racing with expiry while checking open status.
+// waiting in this Room from the same trusted source context, so a repeated
+// command does not post a second card while keeping distinct source Rooms
+// isolated even when redirected to the same sponsor direct chat.
 func reusePendingConnectorWrite(
 	ctx context.Context, tx pgx.Tx, queries *store.Queries,
-	tenantID, roomID, agentActorID, deciderActorID, connectionID, actionDigest, alterEgoTaskID string,
+	tenantID, roomID, agentActorID, deciderActorID, connectionID, actionDigest, sourceRoomID, alterEgoTaskID string,
 ) (CreateResult, bool, error) {
 	if err := queries.AcquireAdvisoryTransactionLock(ctx, "connector-confirmation|"+agentActorID+"|"+actionDigest); err != nil {
 		return CreateResult{}, false, err
@@ -89,7 +90,13 @@ func reusePendingConnectorWrite(
  AND kind='connector_write' AND request->>'connection_id'=$4 AND request->>'action_digest'=$5
  AND room_id=$6 AND status='pending' AND expires_at>clock_timestamp()
  AND alter_ego_task_id IS NOT DISTINCT FROM $7
- ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, tenantID, agentActorID, deciderActorID, connectionID, actionDigest, roomID, optionalText(alterEgoTaskID)).Scan(&pending.MessageID, &pending.DecisionID)
+ AND (
+   $7 IS NOT NULL
+   OR ($8<>'' AND coalesce(request->>'source_room_id','')=$8)
+   OR ($8<>'' AND coalesce(request->>'source_room_id','')='' AND room_id=$8)
+   OR ($8='' AND coalesce(request->>'source_room_id','')='')
+ )
+ ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, tenantID, agentActorID, deciderActorID, connectionID, actionDigest, roomID, optionalText(alterEgoTaskID), strings.TrimSpace(sourceRoomID)).Scan(&pending.MessageID, &pending.DecisionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CreateResult{}, false, nil
 	}

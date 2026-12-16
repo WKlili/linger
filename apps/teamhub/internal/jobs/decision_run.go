@@ -32,7 +32,7 @@ type StoppedRunApprovalsArgs struct {
 // Kind names the job.
 func (StoppedRunApprovalsArgs) Kind() string { return "room_run.expire_stopped_approvals" }
 
-// InsertOpts keeps one queued cleanup per stopped Run.
+// InsertOpts keeps one unfinished cleanup per stopped Run.
 func (StoppedRunApprovalsArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: QueueDefault, MaxAttempts: 5, UniqueOpts: UniqueQueued}
+	return river.InsertOpts{Queue: QueueDefault, MaxAttempts: 5, UniqueOpts: UniqueUnfinished}
 }

@@ -5392,6 +5392,13 @@ export interface operations {
         };
         content?: never;
       };
+      /** @description Confirmation withdrawal temporarily unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
     };
   };
   listConnectorAutoReminders: {

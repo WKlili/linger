@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -97,16 +96,24 @@ func (a *App) executeAgentConnectedAppTool(c *gin.Context) {
 		ConnectionID: request.ConnectionId, ToolSlug: request.ToolSlug,
 		ToolVersion: request.ToolVersion, Arguments: request.Arguments,
 	}
-	if operationID := strings.TrimSpace(c.GetHeader("X-TeamHub-Operation-Id")); operationID != "" {
-		if a.replayConnectorOperation(c, token, operationID, input) {
-			return
-		}
-	}
-	result, err := a.agentConnectedApps.Execute(connectorCallContext(c), token, input)
-	if a.askForProviderKey(c, token, "", err) || a.writeAgentConnectedAppsError(c, "execute_app_tool", err) {
+	reservation, handled := a.reserveConnectorOperation(c, token, input)
+	if handled {
 		return
 	}
-	a.writeConnectedAppResult(c, token, input, result)
+	result, err := a.agentConnectedApps.Execute(connectorCallContext(c), token, input)
+	if err != nil {
+		var domainErr *agentconnectedapps.Error
+		if errors.As(err, &domainErr) && domainErr.Code == "tool_execution_failed" {
+			reservation.completeUncertain(c.Request.Context())
+		} else {
+			reservation.release(c.Request.Context())
+		}
+		if a.askForProviderKey(c, token, "", err) || a.writeAgentConnectedAppsError(c, "execute_app_tool", err) {
+			return
+		}
+		return
+	}
+	a.writeConnectedAppResult(c, token, input, result, reservation)
 }
 
 func (a *App) decodeConnectedAppsRequest(c *gin.Context, target any) bool {

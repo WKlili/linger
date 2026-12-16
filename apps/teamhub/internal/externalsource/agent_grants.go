@@ -229,8 +229,10 @@ type ConnectionAuthorizationSettleArgs struct {
 
 func (ConnectionAuthorizationSettleArgs) Kind() string { return "typedcard.connection_auth_settle" }
 
+// InsertOpts allows a new grant committed mid-scan to queue another settlement
+// pass; each settlement row is guarded by FOR UPDATE SKIP LOCKED.
 func (ConnectionAuthorizationSettleArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: jobs.QueueDefault, MaxAttempts: 5, UniqueOpts: jobs.UniqueQueued}
+	return river.InsertOpts{Queue: jobs.QueueDefault, MaxAttempts: 5}
 }
 
 // connectionActivatedTx runs in the transaction that makes a Connection active.
