@@ -144,15 +144,72 @@ func snapshotDarwinWindowIDs(ctx context.Context, pid int, env []string) (string
 	return strings.Join(decoded.WindowIDs, ","), nil
 }
 
+func launchDarwinEverydayBrowser(ctx context.Context, executable, bundle string, args, env []string) error {
+	if bundle != "" {
+		openArgs := append([]string{"-g", "-n", "-a", bundle, "--args"}, args...)
+		openCmd := exec.CommandContext(ctx, "/usr/bin/open", openArgs...)
+		openCmd.Env = env
+		if out, err := openCmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("launch macOS zero-CDP browser: %s: %w", strings.TrimSpace(string(out)), err)
+		}
+		return nil
+	}
+	directCmd := exec.Command(executable, args...)
+	directCmd.Env = env
+	if err := directCmd.Start(); err != nil {
+		return fmt.Errorf("launch macOS zero-CDP browser: %w", err)
+	}
+	go func() { _ = directCmd.Wait() }()
+	return nil
+}
+
+// waitDarwinEverydayBrowserSettle starts the everyday browser without a target
+// URL and waits until its restored windows settle so every user window is
+// captured in the exclusion set before CH4 opens its own --new-window.
+func waitDarwinEverydayBrowserSettle(ctx context.Context, executable, bundle string, baseArgs, env []string) (int, string, error) {
+	if err := launchDarwinEverydayBrowser(ctx, executable, bundle, baseArgs, env); err != nil {
+		return 0, "", err
+	}
+	deadline := time.Now().Add(everydayBrowserColdStartWait)
+	lastIDs := ""
+	stableSince := time.Time{}
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return 0, "", ctx.Err()
+		}
+		pid, err := findBrowserPID(ctx, executable, "")
+		if err != nil {
+			return 0, "", err
+		}
+		if pid > 0 {
+			ids, snapErr := snapshotDarwinWindowIDs(ctx, pid, env)
+			if snapErr == nil {
+				if stableSince.IsZero() || ids != lastIDs {
+					lastIDs = ids
+					stableSince = time.Now()
+				} else if (ids != "" && time.Since(stableSince) >= everydayBrowserSettle) ||
+					(ids == "" && time.Since(stableSince) >= everydayBrowserEmptySettle) {
+					return pid, ids, nil
+				}
+			}
+		}
+		if err := sleepWithContext(ctx, 200*time.Millisecond); err != nil {
+			return 0, "", err
+		}
+	}
+	return 0, "", errors.New("macOS everyday browser did not finish restoring windows before timeout")
+}
+
 func openAndReadAnonymousWindow(ctx context.Context, executable, profileDir, targetURL, proxyURL string, env []string, isSERP bool) (windowSnapshot, error) {
-	return openAndReadZeroCDPWindow(ctx, executable, profileDir, anonymousWindowBrowserArgs(profileDir, targetURL, proxyURL), env, isSERP, false)
+	return openAndReadZeroCDPWindow(ctx, executable, profileDir, anonymousWindowBrowserArgs(profileDir, targetURL, proxyURL), nil, env, isSERP, false)
 }
 
 func openAndReadLoggedInWindow(ctx context.Context, executable, targetURL string, env []string) (windowSnapshot, error) {
-	return openAndReadZeroCDPWindow(ctx, executable, "", loggedInWindowBrowserArgs(targetURL), env, false, true)
+	profileDirName := everydayBrowserProfileDir(executable, env)
+	return openAndReadZeroCDPWindow(ctx, executable, "", loggedInWindowBrowserArgs(targetURL, profileDirName), loggedInWindowBaseArgs(profileDirName), env, false, true)
 }
 
-func openAndReadZeroCDPWindow(ctx context.Context, executable, profileDir string, browserArgs, env []string, isSERP, keepExisting bool) (windowSnapshot, error) {
+func openAndReadZeroCDPWindow(ctx context.Context, executable, profileDir string, browserArgs, coldStartArgs, env []string, isSERP, keepExisting bool) (windowSnapshot, error) {
 	cleanEnv := stripProxyEnv(env)
 	bundle := macAppBundlePath(executable)
 
@@ -170,32 +227,36 @@ func openAndReadZeroCDPWindow(ctx context.Context, executable, profileDir string
 			if snapErr != nil {
 				return windowSnapshot{}, snapErr
 			}
+		} else {
+			var settleErr error
+			existingPID, excludeWindowIDs, settleErr = waitDarwinEverydayBrowserSettle(ctx, executable, bundle, coldStartArgs, cleanEnv)
+			if settleErr != nil {
+				return windowSnapshot{}, settleErr
+			}
 		}
 	}
 
 	pid := existingPID
-	if bundle != "" {
-		if !keepExisting {
-			// Register cleanup BEFORE launching `open` so cancelling during cold
-			// start still discovers and terminates the throwaway Chrome process.
-			defer func() {
-				if pid == 0 {
-					deadline := time.Now().Add(2 * time.Second)
-					for pid == 0 && time.Now().Before(deadline) {
-						pid, _ = findBrowserPID(context.Background(), executable, profileDir)
-						if pid == 0 {
-							time.Sleep(100 * time.Millisecond)
-						}
+	if keepExisting {
+		if err := launchDarwinEverydayBrowser(ctx, executable, bundle, browserArgs, cleanEnv); err != nil {
+			return windowSnapshot{}, err
+		}
+	} else if bundle != "" {
+		// Register cleanup BEFORE launching `open` so cancelling during cold
+		// start still discovers and terminates the throwaway Chrome process.
+		defer func() {
+			if pid == 0 {
+				deadline := time.Now().Add(2 * time.Second)
+				for pid == 0 && time.Now().Before(deadline) {
+					pid, _ = findBrowserPID(context.Background(), executable, profileDir)
+					if pid == 0 {
+						time.Sleep(100 * time.Millisecond)
 					}
 				}
-				terminateDarwinPID(pid)
-			}()
-		}
+			}
+			terminateDarwinPID(pid)
+		}()
 
-		// Always pass -n so LaunchServices spawns a new Chromium launcher
-		// with --args even when the app bundle is already running; when
-		// existingPID > 0, Chromium forwards --new-window <targetURL> over
-		// the profile singleton socket and the launcher exits cleanly.
 		openArgs := append([]string{"-g", "-n", "-a", bundle, "--args"}, browserArgs...)
 		openCmd := exec.CommandContext(ctx, "/usr/bin/open", openArgs...)
 		openCmd.Env = cleanEnv
@@ -205,34 +266,27 @@ func openAndReadZeroCDPWindow(ctx context.Context, executable, profileDir string
 	} else {
 		directCmd := exec.Command(executable, browserArgs...)
 		directCmd.Env = cleanEnv
-		if keepExisting {
-			if err := directCmd.Start(); err != nil {
-				return windowSnapshot{}, fmt.Errorf("launch macOS zero-CDP browser: %w", err)
-			}
-			go func() { _ = directCmd.Wait() }()
-		} else {
-			procCtx, stopBrowser := context.WithCancel(context.Background())
-			var browserErr error
-			browserDone := make(chan struct{})
-			go func() {
-				browserErr = process.RunWindowed(procCtx, directCmd, time.Second)
-				close(browserDone)
-			}()
-			defer func() {
-				stopBrowser()
-				select {
-				case <-browserDone:
-				case <-time.After(5 * time.Second):
-				}
-			}()
-
+		procCtx, stopBrowser := context.WithCancel(context.Background())
+		var browserErr error
+		browserDone := make(chan struct{})
+		go func() {
+			browserErr = process.RunWindowed(procCtx, directCmd, time.Second)
+			close(browserDone)
+		}()
+		defer func() {
+			stopBrowser()
 			select {
 			case <-browserDone:
-				return windowSnapshot{}, formatEarlyBrowserExitError("macOS", browserErr)
-			case <-time.After(250 * time.Millisecond):
-			case <-ctx.Done():
-				return windowSnapshot{}, ctx.Err()
+			case <-time.After(5 * time.Second):
 			}
+		}()
+
+		select {
+		case <-browserDone:
+			return windowSnapshot{}, formatEarlyBrowserExitError("macOS", browserErr)
+		case <-time.After(250 * time.Millisecond):
+		case <-ctx.Done():
+			return windowSnapshot{}, ctx.Err()
 		}
 	}
 

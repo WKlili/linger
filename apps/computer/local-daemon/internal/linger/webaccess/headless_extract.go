@@ -24,8 +24,9 @@ const openPageExtractJS = `(() => {
   const root = document.querySelector('main, article, [role="main"]') || document.body;
   let text = '';
   if (root) {
-    root.querySelectorAll('script, style, noscript, svg, template').forEach((n) => n.remove());
-    text = (root.innerText || '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+    const clone = root.cloneNode(true);
+    clone.querySelectorAll('script, style, noscript, svg, template').forEach((n) => n.remove());
+    text = (clone.innerText || clone.textContent || '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
   }
   return {
     url: location.href,
@@ -57,6 +58,71 @@ const serpExtractJS = `(() => {
       const snippetEl = item.querySelector('.b_caption p, .b_algoSlug, p');
       links.push({
         title: (a.innerText || a.textContent || '').trim(),
+        url: a.href || '',
+        snippet: snippetEl ? (snippetEl.innerText || snippetEl.textContent || '').trim() : ''
+      });
+    });
+  } else if (host.includes('baidu.com')) {
+    document.querySelectorAll('#content_left .result, #content_left .c-container').forEach((item) => {
+      const a = item.querySelector('h3 a[href], .t a[href]');
+      if (!a) return;
+      const mu = (item.getAttribute('mu') || '').trim();
+      const rawUrl = mu && /^https?:\/\//i.test(mu) ? mu : (a.href || '');
+      const unresolved = !(mu && /^https?:\/\//i.test(mu)) && /baidu\.com\/link/i.test(rawUrl);
+      const snippetEl = item.querySelector('.content-right_8Zs40, .c-abstract, .c-span-last, [class*="content-right"]');
+      links.push({
+        title: (a.innerText || a.textContent || '').trim(),
+        url: rawUrl,
+        snippet: snippetEl ? (snippetEl.innerText || snippetEl.textContent || '').trim() : '',
+        unresolved
+      });
+    });
+  } else if (host.includes('search.brave.com')) {
+    document.querySelectorAll('#results .snippet[data-type="web"], #results [data-type="web"], .result-wrapper').forEach((item) => {
+      const a = item.querySelector('a[href]');
+      if (!a) return;
+      const titleEl = item.querySelector('.title, .heading-serpresult, h2, h3') || a;
+      const snippetEl = item.querySelector('.snippet-description, .snippet-content, p');
+      links.push({
+        title: (titleEl.innerText || titleEl.textContent || '').trim(),
+        url: a.href || '',
+        snippet: snippetEl ? (snippetEl.innerText || snippetEl.textContent || '').trim() : ''
+      });
+    });
+  } else if (host.includes('sogou.com')) {
+    document.querySelectorAll('.results .vrwrap, .results .rb').forEach((item) => {
+      const a = item.querySelector('h3 a[href], .vr-title a[href], .pt a[href]');
+      if (!a) return;
+      const dataUrl = (a.getAttribute('data-url') || item.getAttribute('data-url') || '').trim();
+      const rawUrl = dataUrl && /^https?:\/\//i.test(dataUrl) ? dataUrl : (a.href || '');
+      const unresolved = !(dataUrl && /^https?:\/\//i.test(dataUrl)) && /sogou\.com\/link/i.test(rawUrl);
+      const snippetEl = item.querySelector('.star-wiki, .space-txt, .ft, p');
+      links.push({
+        title: (a.innerText || a.textContent || '').trim(),
+        url: rawUrl,
+        snippet: snippetEl ? (snippetEl.innerText || snippetEl.textContent || '').trim() : '',
+        unresolved
+      });
+    });
+  } else if (host.includes('search.yahoo.com')) {
+    document.querySelectorAll('#web ol li div.dd.algo, #web ol li div.algo, div.dd.algo').forEach((item) => {
+      const a = item.querySelector('h3.title a[href], h3 a[href], a.ac-algo[href]');
+      if (!a) return;
+      const snippetEl = item.querySelector('.compText, .compText p, p');
+      links.push({
+        title: (a.innerText || a.textContent || '').trim(),
+        url: a.href || '',
+        snippet: snippetEl ? (snippetEl.innerText || snippetEl.textContent || '').trim() : ''
+      });
+    });
+  } else if (host.includes('yandex.')) {
+    document.querySelectorAll('li.serp-item').forEach((item) => {
+      const a = item.querySelector('h2 a[href], a.OrganicTitle-Link[href], a.Link[href]');
+      if (!a) return;
+      const titleEl = item.querySelector('h2, .OrganicTitleContentSpan') || a;
+      const snippetEl = item.querySelector('.OrganicTextContentSpan, .TextContainer, .organic__text');
+      links.push({
+        title: (titleEl.innerText || titleEl.textContent || '').trim(),
         url: a.href || '',
         snippet: snippetEl ? (snippetEl.innerText || snippetEl.textContent || '').trim() : ''
       });

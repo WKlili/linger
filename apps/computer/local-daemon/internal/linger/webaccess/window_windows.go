@@ -63,15 +63,63 @@ func snapshotWindowsHandles(ctx context.Context, profileB64 string, env []string
 	return decoded.Running, preferredPID, decoded.Handles, nil
 }
 
+func handlesKey(handles []int) string {
+	if len(handles) == 0 {
+		return ""
+	}
+	parts := make([]string, len(handles))
+	for i, h := range handles {
+		parts[i] = strconv.Itoa(h)
+	}
+	return strings.Join(parts, ",")
+}
+
+// waitWindowsEverydayBrowserSettle starts the everyday browser without a target
+// URL and waits until its restored window handles settle so every user window
+// is excluded before CH4 opens its own --new-window.
+func waitWindowsEverydayBrowserSettle(ctx context.Context, executable, profileB64 string, baseArgs, env []string) (int, []int, error) {
+	coldCmd := exec.Command(executable, baseArgs...)
+	coldCmd.Env = env
+	if err := coldCmd.Start(); err != nil {
+		return 0, nil, fmt.Errorf("launch Windows zero-CDP browser: %w", err)
+	}
+	go func() { _ = coldCmd.Wait() }()
+
+	deadline := time.Now().Add(everydayBrowserColdStartWait)
+	lastKey := ""
+	stableSince := time.Time{}
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return 0, nil, ctx.Err()
+		}
+		running, preferredPID, handles, snapErr := snapshotWindowsHandles(ctx, profileB64, env)
+		if snapErr == nil && running {
+			key := handlesKey(handles)
+			if stableSince.IsZero() || key != lastKey {
+				lastKey = key
+				stableSince = time.Now()
+			} else if (len(handles) > 0 && time.Since(stableSince) >= everydayBrowserSettle) ||
+				(len(handles) == 0 && time.Since(stableSince) >= everydayBrowserEmptySettle) {
+				return preferredPID, handles, nil
+			}
+		}
+		if err := sleepWithContext(ctx, 250*time.Millisecond); err != nil {
+			return 0, nil, err
+		}
+	}
+	return 0, nil, fmt.Errorf("Windows everyday browser did not finish restoring windows before timeout")
+}
+
 func openAndReadAnonymousWindow(ctx context.Context, executable, profileDir, targetURL, proxyURL string, env []string, isSERP bool) (windowSnapshot, error) {
-	return openAndReadZeroCDPWindow(ctx, executable, profileDir, anonymousWindowBrowserArgs(profileDir, targetURL, proxyURL), env, isSERP, false)
+	return openAndReadZeroCDPWindow(ctx, executable, profileDir, anonymousWindowBrowserArgs(profileDir, targetURL, proxyURL), nil, env, isSERP, false)
 }
 
 func openAndReadLoggedInWindow(ctx context.Context, executable, targetURL string, env []string) (windowSnapshot, error) {
-	return openAndReadZeroCDPWindow(ctx, executable, "everyday:"+strings.ToLower(filepath.Base(executable)), loggedInWindowBrowserArgs(targetURL), env, false, true)
+	profileDirName := everydayBrowserProfileDir(executable, env)
+	return openAndReadZeroCDPWindow(ctx, executable, "everyday:"+strings.ToLower(filepath.Base(executable)), loggedInWindowBrowserArgs(targetURL, profileDirName), loggedInWindowBaseArgs(profileDirName), env, false, true)
 }
 
-func openAndReadZeroCDPWindow(ctx context.Context, executable, profileDir string, args, env []string, isSERP, keepExisting bool) (windowSnapshot, error) {
+func openAndReadZeroCDPWindow(ctx context.Context, executable, profileDir string, args, coldStartArgs, env []string, isSERP, keepExisting bool) (windowSnapshot, error) {
 	cleanEnv := stripProxyEnv(env)
 	// Encode profileDir as ASCII base64 so PowerShell 5.1 stdin decoding
 	// (which uses the active OEM code page) never corrupts non-ASCII %TEMP%
@@ -81,10 +129,19 @@ func openAndReadZeroCDPWindow(ctx context.Context, executable, profileDir string
 	preferredPID := 0
 	var excludeHandles []int
 	if keepExisting {
-		var snapErr error
-		_, preferredPID, excludeHandles, snapErr = snapshotWindowsHandles(ctx, profileB64, cleanEnv)
+		existingRunning, pid, handles, snapErr := snapshotWindowsHandles(ctx, profileB64, cleanEnv)
 		if snapErr != nil {
 			return windowSnapshot{}, snapErr
+		}
+		if existingRunning {
+			preferredPID = pid
+			excludeHandles = handles
+		} else {
+			var settleErr error
+			preferredPID, excludeHandles, settleErr = waitWindowsEverydayBrowserSettle(ctx, executable, profileB64, coldStartArgs, cleanEnv)
+			if settleErr != nil {
+				return windowSnapshot{}, settleErr
+			}
 		}
 	}
 

@@ -22,7 +22,7 @@ import (
 )
 
 func TestLoggedInWindowBrowserArgsZeroCDPAndEverydayProfile(t *testing.T) {
-	args := loggedInWindowBrowserArgs("https://github.com/org/private")
+	args := loggedInWindowBrowserArgs("https://github.com/org/private", "Profile 2")
 	for _, arg := range args {
 		lower := strings.ToLower(arg)
 		if strings.Contains(lower, "remote-debugging") {
@@ -35,11 +35,29 @@ func TestLoggedInWindowBrowserArgsZeroCDPAndEverydayProfile(t *testing.T) {
 			t.Fatalf("CH4 logged-in browser args must NEVER contain --incognito: %v", args)
 		}
 	}
+	if !slices.Contains(args, "--profile-directory=Profile 2") {
+		t.Fatalf("expected --profile-directory=Profile 2, got %v", args)
+	}
 	if !slices.Contains(args, "--new-window") {
 		t.Fatalf("expected --new-window, got %v", args)
 	}
 	if !slices.Contains(args, "--force-renderer-accessibility") {
 		t.Fatalf("expected --force-renderer-accessibility, got %v", args)
+	}
+
+	// Local State profile parsing returns valid last_used profiles and rejects invalid names.
+	dataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dataDir, "Local State"), []byte(`{"profile":{"last_used":"Profile 3"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLastUsedChromiumProfile(dataDir); got != "Profile 3" {
+		t.Fatalf("readLastUsedChromiumProfile = %q, want Profile 3", got)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "Local State"), []byte(`{"profile":{"last_used":"../evil"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLastUsedChromiumProfile(dataDir); got != "Default" {
+		t.Fatalf("readLastUsedChromiumProfile invalid = %q, want Default", got)
 	}
 }
 

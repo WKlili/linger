@@ -138,7 +138,9 @@ func newGetModelLink(ctx context.Context, kind string, environment map[string]st
 }
 
 // codexGatewayEndpoint reads the API link from the Codex home the catalog was
-// discovered with: the active custom provider. The built-in OpenAI provider
+// discovered with: the active custom provider unless it signs in through
+// OpenAI's own auth flow (requires_openai_auth = true with no gateway key,
+// such as a Codex subscription reverse proxy). The built-in OpenAI provider
 // has no model_providers entry and is the subscription link.
 func codexGatewayEndpoint(environment map[string]string) (gatewayEndpoint, bool) {
 	home := strings.TrimSpace(environment["CODEX_HOME"])
@@ -157,6 +159,9 @@ func codexGatewayEndpoint(environment map[string]string) (gatewayEndpoint, bool)
 	if token == "" && provider.EnvKey != "" {
 		token = environment[provider.EnvKey]
 	}
+	if provider.RequiresOpenAIAuth && token == "" && provider.EnvKey == "" {
+		return gatewayEndpoint{}, false
+	}
 	return gatewayEndpoint{baseURL: provider.BaseURL, token: token}, true
 }
 
@@ -174,9 +179,10 @@ type codexConfig struct {
 }
 
 type codexProvider struct {
-	BaseURL     string `toml:"base_url"`
-	EnvKey      string `toml:"env_key"`
-	BearerToken string `toml:"experimental_bearer_token"`
+	BaseURL            string `toml:"base_url"`
+	EnvKey             string `toml:"env_key"`
+	BearerToken        string `toml:"experimental_bearer_token"`
+	RequiresOpenAIAuth bool   `toml:"requires_openai_auth"`
 }
 
 func readCodexConfig(home string) (codexConfig, bool) {

@@ -20,28 +20,34 @@ const (
 
 // SearchRequest holds parameters for a local anonymous web search.
 type SearchRequest struct {
-	Query   string   `json:"query"`
-	Limit   int      `json:"limit,omitempty"`
-	Recency string   `json:"recency,omitempty"`
-	Sites   []string `json:"sites,omitempty"`
-	Channel string   `json:"channel,omitempty"`
+	Query       string   `json:"query"`
+	Limit       int      `json:"limit,omitempty"`
+	Recency     string   `json:"recency,omitempty"`
+	Sites       []string `json:"sites,omitempty"`
+	Channel     string   `json:"channel,omitempty"`
+	Sources     []string `json:"sources,omitempty"`
+	FreeSources []string `json:"free_sources,omitempty"`
+	DeadlineMS  int      `json:"deadline_ms,omitempty"`
 }
 
 // SearchResult is one organic result extracted from a search engine page.
 type SearchResult struct {
-	Title   string `json:"title"`
-	URL     string `json:"url"`
-	Snippet string `json:"snippet,omitempty"`
+	Title      string `json:"title"`
+	URL        string `json:"url"`
+	Snippet    string `json:"snippet,omitempty"`
+	Unresolved bool   `json:"-"`
 }
 
 // SearchResponse is returned by CH2/CH3 search operations.
 type SearchResponse struct {
-	Channel  string         `json:"channel"`
-	Engine   string         `json:"engine"`
-	Query    string         `json:"query"`
-	FinalURL string         `json:"final_url"`
-	Signal   string         `json:"signal"`
-	Results  []SearchResult `json:"results"`
+	Channel     string                `json:"channel"`
+	Engine      string                `json:"engine"`
+	EnginesUsed []string              `json:"engines_used,omitempty"`
+	Engines     []EngineSearchOutcome `json:"engines,omitempty"`
+	Query       string                `json:"query"`
+	FinalURL    string                `json:"final_url,omitempty"`
+	Signal      string                `json:"signal"`
+	Results     []SearchResult        `json:"results"`
 }
 
 // OpenRequest holds parameters for a local anonymous page render.
@@ -63,9 +69,10 @@ type OpenResponse struct {
 }
 
 type serpLink struct {
-	Title   string `json:"title"`
-	URL     string `json:"url"`
-	Snippet string `json:"snippet"`
+	Title      string `json:"title"`
+	URL        string `json:"url"`
+	Snippet    string `json:"snippet"`
+	Unresolved bool   `json:"unresolved,omitempty"`
 }
 
 func normalizeSearchRequest(req SearchRequest) SearchRequest {
@@ -175,6 +182,18 @@ func unwrapSearchResultURL(rawURL string) string {
 			}
 		}
 	}
+	if (host == "r.search.yahoo.com" || strings.HasSuffix(host, ".search.yahoo.com")) && strings.Contains(parsed.RawPath+parsed.Path, "/RU=") {
+		rawPath := parsed.EscapedPath()
+		if idx := strings.Index(rawPath, "/RU="); idx >= 0 {
+			rest := rawPath[idx+4:]
+			if end := strings.Index(rest, "/"); end >= 0 {
+				rest = rest[:end]
+			}
+			if decoded, decErr := url.QueryUnescape(rest); decErr == nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(decoded)), "http") {
+				return unwrapSearchResultURL(decoded)
+			}
+		}
+	}
 	return parsed.String()
 }
 
@@ -204,6 +223,47 @@ func isSearchEngineInternalURL(engine, rawURL string) bool {
 			return true
 		}
 	}
+	if engine == "baidu" {
+		switch host {
+		case "www.baidu.com", "baidu.com", "passport.baidu.com", "wappass.baidu.com", "help.baidu.com", "ir.baidu.com":
+			// Preserve opaque Baidu result redirects (/link?url=...) when DOM
+			// resolution via the mu attribute is unavailable.
+			if (host == "www.baidu.com" || host == "baidu.com") && strings.HasPrefix(parsed.Path, "/link") {
+				return false
+			}
+			return true
+		}
+	}
+	if engine == "brave_web" {
+		switch host {
+		case "search.brave.com", "brave.com", "www.brave.com", "account.brave.com":
+			return true
+		}
+	}
+	if engine == "sogou" {
+		switch host {
+		case "www.sogou.com", "sogou.com", "account.sogou.com", "help.sogou.com":
+			if (host == "www.sogou.com" || host == "sogou.com") && strings.HasPrefix(parsed.Path, "/link") {
+				return false
+			}
+			return true
+		}
+	}
+	if engine == "yahoo" {
+		switch host {
+		case "search.yahoo.com", "www.yahoo.com", "yahoo.com", "login.yahoo.com", "guce.yahoo.com", "consent.yahoo.com", "help.yahoo.com":
+			return true
+		}
+		if strings.HasSuffix(host, ".search.yahoo.com") && host != "r.search.yahoo.com" {
+			return true
+		}
+	}
+	if engine == "yandex" {
+		switch host {
+		case "yandex.com", "www.yandex.com", "yandex.ru", "www.yandex.ru", "passport.yandex.com", "passport.yandex.ru", "ya.ru":
+			return true
+		}
+	}
 	return false
 }
 
@@ -222,14 +282,18 @@ func extractSERPResults(engine string, links []serpLink, limit int) []SearchResu
 		if title == "" {
 			continue
 		}
-		if seen[resolved] {
+		unresolved := item.Unresolved || isOpaqueRedirectURL(resolved)
+		if !unresolved && seen[resolved] {
 			continue
 		}
-		seen[resolved] = true
+		if !unresolved {
+			seen[resolved] = true
+		}
 		results = append(results, SearchResult{
-			Title:   title,
-			URL:     resolved,
-			Snippet: strings.TrimSpace(item.Snippet),
+			Title:      title,
+			URL:        resolved,
+			Snippet:    strings.TrimSpace(item.Snippet),
+			Unresolved: unresolved,
 		})
 		if len(results) >= limit {
 			break

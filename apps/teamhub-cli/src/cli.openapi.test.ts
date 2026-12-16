@@ -541,6 +541,24 @@ async function respond(request: Request): Promise<Response> {
         },
       ],
     });
+  if (endpoint.endsWith("/web/local-search/config"))
+    return Response.json({
+      enabled: true,
+      sources: ["google", "bing", "baidu"],
+      free_sources: ["duckduckgo", "you"],
+      limit: 10,
+      available_engines: [
+        "google",
+        "bing",
+        "baidu",
+        "brave_web",
+        "sogou",
+        "yahoo",
+        "yandex",
+      ],
+      available_free_sources: ["duckduckgo", "you"],
+      max_engines: 7,
+    });
   if (endpoint.endsWith("/web/connect"))
     return Response.json({
       status: "connection_requested",

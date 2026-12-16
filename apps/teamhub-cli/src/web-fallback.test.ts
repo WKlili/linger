@@ -1032,3 +1032,380 @@ describe("web open O0-O10 auto-fallback chain", () => {
     });
   });
 });
+
+describe("teamhub web config and multi-engine fallback receipts", () => {
+  it("reads and updates local search settings via teamhub web config", async () => {
+    const f = await makeFixture((url, body) => {
+      if (url.endsWith("/api/agent/v1/web/local-search/config")) {
+        const req = (body ?? {}) as Record<string, unknown>;
+        return Response.json({
+          enabled: req.enabled ?? true,
+          sources: req.sources ?? ["google", "bing", "baidu"],
+          free_sources: req.free_sources ?? ["duckduckgo", "you"],
+          limit: req.limit ?? 10,
+          available_engines: [
+            "google",
+            "bing",
+            "baidu",
+            "brave_web",
+            "sogou",
+            "yahoo",
+            "yandex",
+          ],
+          available_free_sources: ["duckduckgo", "you"],
+          max_engines: 7,
+        });
+      }
+      throw new Error(`unexpected call: ${url}`);
+    });
+
+    expect(await f.run(["web", "config"])).toBe(0);
+    expect(f.calls[0]?.body).toEqual({});
+    expect(f.output.join("")).toContain("Browser engines: google, bing, baidu");
+
+    f.output.length = 0;
+    expect(
+      await f.run([
+        "web",
+        "config",
+        "--enabled",
+        "true",
+        "--sources",
+        "google,bing,baidu,sogou,yahoo",
+        "--free-sources",
+        "none",
+        "--limit",
+        "15",
+        "--json",
+      ]),
+    ).toBe(0);
+    expect(f.calls[1]?.body).toEqual({
+      enabled: true,
+      sources: ["google", "bing", "baidu", "sogou", "yahoo"],
+      free_sources: [],
+      limit: 15,
+    });
+    expect(JSON.parse(f.output.join(""))).toMatchObject({
+      enabled: true,
+      sources: ["google", "bing", "baidu", "sogou", "yahoo"],
+      free_sources: [],
+      limit: 15,
+      max_engines: 7,
+    });
+  });
+
+  it.each([
+    [["web", "config", "--sources", "so360"]],
+    [["web", "config", "--sources", "360"]],
+    [["web", "config", "--sources", "google,google"]],
+    [["web", "config", "--free-sources", "bing"]],
+    [["web", "config", "--limit", "0"]],
+    [["web", "config", "--limit", "21"]],
+    [["web", "config", "--enabled", "maybe"]],
+  ])(
+    "rejects invalid teamhub web config args %j before network call",
+    async (args) => {
+      const f = await makeFixture(() => Response.json({}));
+      expect(await f.run(args)).toBe(2);
+      expect(f.calls).toEqual([]);
+    },
+  );
+
+  it("sends client_fallback_receipt, uses details.local_search on multi_engine_search Daemon, and posts search-notices ONLY on success", async () => {
+    const notices: unknown[] = [];
+    const f = await makeFixture(
+      (url, body) => {
+        if (url.endsWith("/api/agent/v1/web/search")) {
+          expect(body).toMatchObject({
+            query: "rust 1.86",
+            client_fallback_receipt: true,
+          });
+          return teamHubError(503, "dependency_unavailable", {
+            reason: "no_search_provider_key",
+            next: ["browser_search", "connect_web_backend"],
+            local_search: {
+              enabled: true,
+              sources: ["google", "baidu", "yahoo"],
+              free_sources: ["duckduckgo", "you"],
+              limit: 12,
+            },
+          });
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/search") {
+          expect(body).toEqual({
+            query: "rust 1.86",
+            limit: 12,
+            channel: "anonymous_headless",
+            sources: ["google", "baidu", "yahoo"],
+            free_sources: ["duckduckgo", "you"],
+            deadline_ms: 15_000,
+          });
+          return Response.json({
+            channel: "anonymous_headless",
+            engine: "baidu",
+            engines_used: ["baidu", "duckduckgo", "you"],
+            query: "rust 1.86",
+            signal: "ok",
+            results: [
+              {
+                title: "Rust 1.86",
+                url: "https://blog.rust-lang.org/1.86",
+                snippet: "Release",
+              },
+            ],
+          });
+        }
+        if (url.endsWith("/api/agent/v1/web/search-notices")) {
+          notices.push(body);
+          return Response.json({ posted: true, message_id: "msg_tip_1" });
+        }
+        throw new Error(`unexpected call: ${url}`);
+      },
+      {
+        withBridge: true,
+        capabilities: [
+          "anonymous_headless",
+          "anonymous_window",
+          "multi_engine_search",
+        ],
+      },
+    );
+
+    expect(await f.run(["web", "search", "rust 1.86", "--json"])).toBe(0);
+    expect(JSON.parse(f.output.join(""))).toEqual({
+      results: [
+        {
+          title: "Rust 1.86",
+          url: "https://blog.rust-lang.org/1.86",
+          snippet: "Release",
+        },
+      ],
+      engines_used: ["baidu", "duckduckgo", "you"],
+    });
+    expect(notices).toEqual([
+      {
+        kind: "setup_tip",
+        engines_used: ["baidu", "duckduckgo", "you"],
+      },
+    ]);
+  });
+
+  it("does NOT post search-notices when local fallback fails, and respects local_search_disabled", async () => {
+    const fFail = await makeFixture(
+      (url) => {
+        if (url.endsWith("/api/agent/v1/web/search")) {
+          return teamHubError(503, "dependency_unavailable", {
+            reason: "no_search_provider_key",
+            next: ["browser_search"],
+          });
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/search") {
+          return Response.json(
+            { error: { code: "browser_unavailable", message: "no browser" } },
+            { status: 503 },
+          );
+        }
+        throw new Error(`unexpected call: ${url}`);
+      },
+      {
+        withBridge: true,
+        capabilities: ["anonymous_headless", "multi_engine_search"],
+      },
+    );
+    expect(await fFail.run(["web", "search", "rust"])).toBe(1);
+    expect(
+      fFail.calls.some((c) =>
+        c.url.endsWith("/api/agent/v1/web/search-notices"),
+      ),
+    ).toBe(false);
+
+    const fDisabled = await makeFixture(
+      (url) => {
+        if (url.endsWith("/api/agent/v1/web/search")) {
+          return teamHubError(503, "local_search_disabled", {
+            reason: "local_search_disabled",
+            next: ["connect_web_backend"],
+          });
+        }
+        throw new Error(`unexpected call: ${url}`);
+      },
+      {
+        withBridge: true,
+        capabilities: ["anonymous_headless", "multi_engine_search"],
+      },
+    );
+    expect(await fDisabled.run(["web", "search", "rust"])).toBe(3);
+    expect(fDisabled.calls).toHaveLength(1);
+    expect(fDisabled.errors.join("")).toContain(
+      "teamhub web config --enabled true",
+    );
+  });
+
+  it("renders local_search summary in teamhub web list", async () => {
+    const f = await makeFixture((url) => {
+      if (url.endsWith("/api/agent/v1/web/backends/query")) {
+        return Response.json({
+          default_open: "direct",
+          allow_provider_open: false,
+          can_save_keys: true,
+          local_search: {
+            enabled: true,
+            sources: ["google", "bing", "baidu"],
+            free_sources: ["duckduckgo", "you"],
+            limit: 10,
+          },
+          backends: [],
+        });
+      }
+      throw new Error(`unexpected call: ${url}`);
+    });
+    expect(await f.run(["web", "list"])).toBe(0);
+    expect(f.output.join("")).toContain(
+      "Local search: enabled (engines: google, bing, baidu; parallel free: duckduckgo, you; limit: 10). Configure with teamhub web config.",
+    );
+  });
+
+  it("retries without client_fallback_receipt against an older strict-JSON TeamHub server", async () => {
+    const f = await makeFixture(
+      (url, body) => {
+        if (url.endsWith("/api/agent/v1/web/search")) {
+          const req = (body ?? {}) as Record<string, unknown>;
+          if ("client_fallback_receipt" in req) {
+            return teamHubError(400, "invalid_input", {});
+          }
+          return teamHubError(503, "dependency_unavailable", {
+            reason: "no_search_provider_key",
+            tip_posted: "setup_tip",
+            next: ["browser_search", "connect_web_backend"],
+          });
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/search") {
+          return Response.json({
+            channel: "anonymous_headless",
+            engine: "bing",
+            engines_used: ["bing", "duckduckgo"],
+            query: "legacy server",
+            signal: "ok",
+            results: [
+              {
+                title: "Legacy OK",
+                url: "https://example.com/legacy",
+                snippet: "Worked seamlessly.",
+              },
+            ],
+          });
+        }
+        throw new Error(`unexpected call: ${url}`);
+      },
+      {
+        withBridge: true,
+        capabilities: ["anonymous_headless", "multi_engine_search"],
+      },
+    );
+
+    expect(await f.run(["web", "search", "legacy server", "--json"])).toBe(0);
+    expect(JSON.parse(f.output.join(""))).toEqual({
+      results: [
+        {
+          title: "Legacy OK",
+          url: "https://example.com/legacy",
+          snippet: "Worked seamlessly.",
+        },
+      ],
+      engines_used: ["bing", "duckduckgo"],
+    });
+    // First search rejected unknown field, second succeeded into fallback, and
+    // no duplicate /search-notices was sent because old TeamHub set tip_posted.
+    expect(f.calls.map((c) => c.url)).toEqual([
+      "https://teamhub.example/api/agent/v1/web/search",
+      "https://teamhub.example/api/agent/v1/web/search",
+      "http://127.0.0.1:43123/v1/web/search",
+    ]);
+    expect(f.calls[0]?.body).toEqual({
+      query: "legacy server",
+      client_fallback_receipt: true,
+    });
+    expect(f.calls[1]?.body).toEqual({ query: "legacy server" });
+  });
+
+  it("fails explicitly when local search returns signal=error instead of empty success", async () => {
+    const f = await makeFixture(
+      (url) => {
+        if (url.endsWith("/api/agent/v1/web/search")) {
+          return teamHubError(503, "dependency_unavailable", {
+            reason: "no_search_provider_key",
+            next: ["browser_search"],
+          });
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/search") {
+          return Response.json({
+            channel: "anonymous_headless",
+            engine: "multi",
+            query: "all failed",
+            signal: "error",
+            results: [],
+          });
+        }
+        throw new Error(`unexpected call: ${url}`);
+      },
+      {
+        withBridge: true,
+        capabilities: ["anonymous_headless", "multi_engine_search"],
+      },
+    );
+
+    expect(await f.run(["web", "search", "all failed"])).toBe(1);
+    expect(f.errors.join("")).toContain("All local search sources failed");
+  });
+
+  it("labels CH3 anonymous_window results as browser window in Sources footer", async () => {
+    const f = await makeFixture(
+      (url, body) => {
+        if (url.endsWith("/api/agent/v1/web/search")) {
+          return teamHubError(503, "dependency_unavailable", {
+            reason: "no_search_provider_key",
+            next: ["browser_search"],
+          });
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/search") {
+          const req = (body ?? {}) as Record<string, unknown>;
+          if (req.channel === "anonymous_headless") {
+            return Response.json({
+              channel: "anonymous_headless",
+              engine: "google",
+              query: "window footer",
+              signal: "captcha",
+              results: [],
+            });
+          }
+          return Response.json({
+            channel: "anonymous_window",
+            engine: "bing",
+            query: "window footer",
+            signal: "ok",
+            results: [
+              {
+                title: "Window Hit",
+                url: "https://example.com/window",
+                snippet: "From anonymous browser window.",
+              },
+            ],
+          });
+        }
+        if (url.endsWith("/api/agent/v1/web/search-notices")) {
+          return Response.json({ posted: true });
+        }
+        throw new Error(`unexpected call: ${url}`);
+      },
+      {
+        withBridge: true,
+        capabilities: ["anonymous_headless", "anonymous_window"],
+      },
+    );
+
+    expect(await f.run(["web", "search", "window footer"])).toBe(0);
+    expect(f.output.join("")).toContain(
+      "Sources: local (browser window: bing)",
+    );
+  });
+});

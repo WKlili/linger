@@ -311,6 +311,7 @@ func TestWebToolGuideFollowsTheModelLink(t *testing.T) {
 		{"claude", false, false, true, "Use them first. If that fails, or if built-in fetch hits a login page or empty content, use `teamhub web search <query>` and `teamhub web open <url>`", "DuckDuckGo"},
 		{"claude", false, false, true, "explicitly asks to search in a browser or their local browser, use the browser in computer.ui_exec", ""},
 		{"codex", false, false, true, "use your built-in web search first. If that fails, or if built-in fetch hits a login page or empty content, use `teamhub web search", "DuckDuckGo"},
+		{"codex", false, false, true, "`teamhub web config`", "instead of your built-in"},
 		{"codex", false, false, true, "explicitly asks to search in a browser or their local browser, use the browser in computer.ui_exec", "select:WebSearch"},
 		{"claude", true, false, true, "instead of your built-in web search and fetch tools", "select:WebSearch"},
 		{"codex", true, false, true, "Web tools: search the web with `teamhub web search <query>`", "first"},
