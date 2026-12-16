@@ -13,13 +13,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// startDetached starts the command built by build without a console. A
-// detached console still inherits the SSH session's Job, so it also leaves
+// startDetached starts the command built by build without a console window. A
+// windowless child still inherits the SSH session's Job, so it also leaves
 // that Job when the Job allows breakaway, and a session close does not kill an
 // already connected Daemon. A failed Start leaves the Cmd unusable, so the
 // fallback starts a freshly built one.
 func startDetached(build func() *exec.Cmd) (*exec.Cmd, error) {
-	flags := uint32(windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS)
+	flags := uint32(windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW)
 	child := build()
 	child.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: flags | windows.CREATE_BREAKAWAY_FROM_JOB}
 	err := child.Start()

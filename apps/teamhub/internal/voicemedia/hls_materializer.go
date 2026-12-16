@@ -403,7 +403,7 @@ func (m *HLSMaterializer) joinSegments(
 	if err != nil {
 		return err
 	}
-	command := exec.CommandContext(ctx, ffmpeg,
+	command := newCommandContext(ctx, ffmpeg,
 		"-hide_banner", "-loglevel", "error", "-y",
 		"-thread_queue_size", voiceMediaPacketQueueSize, "-f", inputFormat, "-i", transportPath,
 		"-map", "0:a:0", "-c:a", "copy", "-movflags", "+faststart", outputPath,
@@ -458,7 +458,7 @@ func (m *HLSMaterializer) excludeMediaRanges(ctx context.Context, inputPath, tem
 	if err != nil {
 		return "", err
 	}
-	command := exec.CommandContext(ctx, ffmpeg,
+	command := newCommandContext(ctx, ffmpeg,
 		"-hide_banner", "-loglevel", "error", "-y",
 		"-thread_queue_size", voiceMediaPacketQueueSize, "-i", inputPath, "-map", "0:a:0", "-c:a", "copy", "-bsf:a", bitstream,
 		"-movflags", "+faststart", outputPath,
@@ -485,7 +485,7 @@ func (m *HLSMaterializer) trimToRange(
 	if err != nil {
 		return "", err
 	}
-	command := exec.CommandContext(ctx, ffmpeg,
+	command := newCommandContext(ctx, ffmpeg,
 		"-hide_banner", "-loglevel", "error", "-y",
 		"-ss", fmt.Sprintf("%.3f", float64(startMS)/1000),
 		"-thread_queue_size", voiceMediaPacketQueueSize, "-i", joinedPath, "-t", fmt.Sprintf("%.3f", float64(durationMS)/1000),
@@ -717,7 +717,7 @@ func (m *HLSMaterializer) probe(ctx context.Context, file string) (int64, error)
 	if err != nil {
 		return 0, err
 	}
-	output, err := exec.CommandContext(ctx, ffprobe,
+	output, err := newCommandContext(ctx, ffprobe,
 		"-v", "error", "-show_entries", "format=duration:stream=codec_type",
 		"-of", "json", file,
 	).Output()

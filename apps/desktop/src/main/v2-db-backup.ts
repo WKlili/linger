@@ -478,9 +478,9 @@ const defaultExec: PostgresExecFn = async (file, args, options) => {
     env: options.env,
     timeout: options.timeout,
     maxBuffer: options.maxBuffer,
-    windowsHide: options.windowsHide ?? true,
     ...(options.signal ? { signal: options.signal } : {}),
     encoding: "utf8",
+    windowsHide: true,
   });
   return {
     stdout: String(result.stdout ?? ""),

@@ -169,3 +169,24 @@ func (s *sessionJob) closeJob(t *testing.T) {
 	// The indefinitely waiting helper exiting is the evidence, not its code.
 	_ = s.parent.Wait()
 }
+
+func TestStartDetachedUsesCreateNoWindow(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing-daemon.exe")
+	var captured *exec.Cmd
+	_, err := startDetached(func() *exec.Cmd {
+		captured = exec.Command(missing)
+		return captured
+	})
+	if err == nil {
+		t.Fatal("startDetached unexpectedly succeeded for missing executable")
+	}
+	if captured == nil || captured.SysProcAttr == nil || !captured.SysProcAttr.HideWindow {
+		t.Fatalf("startDetached missing HideWindow: %+v", captured)
+	}
+	flags := captured.SysProcAttr.CreationFlags
+	if flags&windows.CREATE_NO_WINDOW == 0 ||
+		flags&windows.CREATE_NEW_PROCESS_GROUP == 0 ||
+		flags&(windows.DETACHED_PROCESS|windows.CREATE_NEW_CONSOLE) != 0 {
+		t.Fatalf("unexpected startDetached CreationFlags=%#x", flags)
+	}
+}

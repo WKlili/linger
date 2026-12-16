@@ -202,6 +202,7 @@ func (t Tool) command(environment map[string]string, action Action) *exec.Cmd {
 // and per-home isolated LOCALMODELS_STATE and LOCALMODELS_TOOLS_DIR.
 func (t Tool) commandArgs(environment map[string]string, args []string) *exec.Cmd {
 	cmd := exec.Command(t.Python, args...)
+	process.HideWindow(cmd)
 	cmd.Dir = t.ModuleDirectory
 	effective := make(map[string]string, len(environment)+10)
 	for key, value := range environment {

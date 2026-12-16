@@ -36,9 +36,38 @@ it("contains restricted child trees inside a non-inheritable kill-on-close Job O
     "JobObjectExtendedLimitInfoClass = 9",
   );
   expect(WITHOUT_ADMINISTRATORS_SCRIPT).not.toContain("BREAKAWAY");
+  expect(WITHOUT_ADMINISTRATORS_SCRIPT).not.toContain("CREATE_NEW_CONSOLE");
+  expect(WITHOUT_ADMINISTRATORS_SCRIPT).not.toContain("DETACHED_PROCESS");
 
-  // Create suspended, assign to the job before resuming, and terminate the job on exit.
-  const createIdx = WITHOUT_ADMINISTRATORS_SCRIPT.indexOf("CREATE_SUSPENDED,");
+  expect(WITHOUT_ADMINISTRATORS_SCRIPT).toContain(
+    "CREATE_NO_WINDOW = 0x08000000u",
+  );
+  expect(WITHOUT_ADMINISTRATORS_SCRIPT).toContain(
+    "STARTF_USESHOWWINDOW = 0x00000001",
+  );
+  expect(WITHOUT_ADMINISTRATORS_SCRIPT).toContain(
+    "STARTF_USESTDHANDLES = 0x00000100",
+  );
+  expect(WITHOUT_ADMINISTRATORS_SCRIPT).toContain("SW_HIDE = 0");
+  expect(WITHOUT_ADMINISTRATORS_SCRIPT).toContain(
+    "startup.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;",
+  );
+  expect(WITHOUT_ADMINISTRATORS_SCRIPT).toContain(
+    "startup.wShowWindow = SW_HIDE;",
+  );
+
+  // Extract the exact dwCreationFlags (7th) argument passed to CreateProcessAsUserW
+  // so conflicting console creation flags cannot slip into the expression.
+  const callMatch =
+    /(?<!extern\s+bool\s+)CreateProcessAsUserW\s*\(([^;]+?)\)\s*;/.exec(
+      WITHOUT_ADMINISTRATORS_SCRIPT,
+    );
+  expect(callMatch).not.toBeNull();
+  const callArgs = callMatch![1]!.split(",").map((part) => part.trim());
+  expect(callArgs[6]).toBe("CREATE_SUSPENDED | CREATE_NO_WINDOW");
+
+  // Create suspended without a console window, assign to the job before resuming, and terminate the job on exit.
+  const createIdx = callMatch!.index;
   const assignIdx = WITHOUT_ADMINISTRATORS_SCRIPT.indexOf(
     "AssignProcessToJobObject(job, child.hProcess)",
   );

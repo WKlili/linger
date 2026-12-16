@@ -26,12 +26,14 @@ type jobAccounting struct {
 	PageFaults, Total, Active, Terminated  uint32
 }
 
+// HideWindow configures cmd to run without creating a visible console window.
 func HideWindow(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = new(syscall.SysProcAttr)
 	}
 	cmd.SysProcAttr.HideWindow = true
-	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NEW_CONSOLE
+	cmd.SysProcAttr.CreationFlags &^= windows.CREATE_NEW_CONSOLE | windows.DETACHED_PROCESS
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
 }
 func preparePlatform(cmd *exec.Cmd) { HideWindow(cmd) }
 func (r *platformResource) create(cmd *exec.Cmd, options runOptions) error {
@@ -47,7 +49,7 @@ func (r *platformResource) create(cmd *exec.Cmd, options runOptions) error {
 	}
 	if options.windowed {
 		cmd.SysProcAttr.HideWindow = false
-		cmd.SysProcAttr.CreationFlags &^= windows.CREATE_NEW_CONSOLE
+		cmd.SysProcAttr.CreationFlags &^= windows.CREATE_NO_WINDOW
 	}
 	_, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits)))
 	cmd.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED

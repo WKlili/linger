@@ -427,6 +427,7 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))
 	defer cancel()
 	command := exec.CommandContext(invokeCtx, installed.ExecutablePath, invocation.args...)
+	process.HideWindow(command)
 	command.Dir = work
 	command.Env = environmentList(invocation.environment)
 	prompt := modelInvokePrompt(request.Instructions, request.Input)

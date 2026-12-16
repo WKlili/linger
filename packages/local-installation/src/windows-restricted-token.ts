@@ -65,6 +65,10 @@ public static class LingerWithoutAdministrators {
   }
 
   const uint CREATE_SUSPENDED = 0x00000004u;
+  const uint CREATE_NO_WINDOW = 0x08000000u;
+  const int STARTF_USESHOWWINDOW = 0x00000001;
+  const int STARTF_USESTDHANDLES = 0x00000100;
+  const short SW_HIDE = 0;
   const int JobObjectExtendedLimitInfoClass = 9;
   const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000u;
 
@@ -138,7 +142,8 @@ public static class LingerWithoutAdministrators {
     } finally { daclPin.Free(); }
     StartupInfo startup = new StartupInfo();
     startup.cb = Marshal.SizeOf(typeof(StartupInfo));
-    startup.dwFlags = 0x100;
+    startup.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+    startup.wShowWindow = SW_HIDE;
     startup.hStdInput = GetStdHandle(-10);
     startup.hStdOutput = GetStdHandle(-11);
     startup.hStdError = GetStdHandle(-12);
@@ -164,7 +169,7 @@ public static class LingerWithoutAdministrators {
         throw new Win32Exception(limitError);
       }
       bool started = CreateProcessAsUserW(restricted, null, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero,
-        true, CREATE_SUSPENDED, IntPtr.Zero, null, ref startup, out child);
+        true, CREATE_SUSPENDED | CREATE_NO_WINDOW, IntPtr.Zero, null, ref startup, out child);
       int error = Marshal.GetLastWin32Error();
       CloseHandle(restricted);
       if (!started) throw new Win32Exception(error);

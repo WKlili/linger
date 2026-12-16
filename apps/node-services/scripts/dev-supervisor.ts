@@ -114,6 +114,7 @@ function defaultSpawnNodeServices(): NodeServicesChild {
     cwd: packageRoot,
     env: localServiceEnvironment(),
     stdio: "inherit",
+    windowsHide: true,
   });
 }
 
@@ -140,6 +141,7 @@ async function generateFeatureCatalog(signal: AbortSignal): Promise<void> {
     spawn(process.execPath, ["--import", "tsx", featureCatalogGenerator], {
       cwd: packageRoot,
       stdio: ["ignore", 2, 2],
+      windowsHide: true,
     }),
     signal,
   );

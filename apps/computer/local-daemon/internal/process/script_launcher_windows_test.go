@@ -208,7 +208,7 @@ func TestPrepareForegroundKeepsTheConsole(t *testing.T) {
 		t.Fatalf("launch=%q %q", cmd.Path, cmd.Args)
 	}
 	// A sign-in keeps the caller's terminal; the daemon's own launches hide
-	// their window with CREATE_NEW_CONSOLE instead.
+	// their window with CREATE_NO_WINDOW instead.
 	if cmd.SysProcAttr != nil {
 		t.Fatalf("foreground launch requests its own console: %+v", cmd.SysProcAttr)
 	}

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -99,7 +98,7 @@ func (m *HLSMaterializer) openRecoveryAudio(ctx context.Context, source store.Ca
 	if err != nil {
 		return nil, err
 	}
-	if err = exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", input, "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "s16le", output).Run(); err != nil {
+	if err = newCommandContext(ctx, ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", input, "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "s16le", output).Run(); err != nil {
 		return nil, fmt.Errorf("decode recovery audio: %w", err)
 	}
 	file, err := os.Open(output)

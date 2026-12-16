@@ -31,6 +31,27 @@ type managedSupervisorReady struct {
 	Error    string                 `json:"error,omitempty"`
 }
 
+func newManagedSupervisorCommand(executable string, encoded []byte, log io.Writer) *exec.Cmd {
+	command := exec.Command(executable, "supervise-service")
+	command.Stdin = strings.NewReader(string(encoded))
+	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW}
+	command.Stderr = log
+	return command
+}
+
+func newManagedServiceCommand(start ManagedServiceStart, environment map[string]string, log io.Writer) *exec.Cmd {
+	command := exec.Command(start.Command, start.Args...)
+	command.Env = managedEnvironmentList(environment)
+	prepareScriptLauncher(command)
+	command.Dir = start.Cwd
+	command.Stdin = nil
+	command.Stdout = log
+	command.Stderr = log
+	HideWindow(command)
+	command.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
+	return command
+}
+
 // A separate supervisor owns the Job handle. It survives a Daemon restart;
 // killing/crashing the supervisor closes the Job and kills all service children.
 func startManagedProcess(ctx context.Context, input ManagedServiceStart, environment map[string]string, logPath string) (managedProcessIdentity, error) {
@@ -42,15 +63,12 @@ func startManagedProcess(ctx context.Context, input ManagedServiceStart, environ
 	if err != nil {
 		return managedProcessIdentity{}, err
 	}
-	command := exec.Command(executable, "supervise-service")
-	command.Stdin = strings.NewReader(string(encoded))
-	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS}
 	log, err := privatefs.OpenLog(logPath)
 	if err != nil {
 		return managedProcessIdentity{}, err
 	}
 	defer log.Close()
-	command.Stderr = log
+	command := newManagedSupervisorCommand(executable, encoded, log)
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		return managedProcessIdentity{}, err
@@ -124,18 +142,7 @@ func SuperviseManagedService(input io.Reader, output io.Writer) (resultErr error
 		return err
 	}
 	defer log.Close()
-	command := exec.Command(request.Start.Command, request.Start.Args...)
-	command.Env = managedEnvironmentList(request.Environment)
-	prepareScriptLauncher(command)
-	command.Dir = request.Start.Cwd
-	command.Stdin = nil
-	command.Stdout = log
-	command.Stderr = log
-	if command.SysProcAttr == nil {
-		command.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	command.SysProcAttr.HideWindow = true
-	command.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED | windows.CREATE_NEW_CONSOLE
+	command := newManagedServiceCommand(request.Start, request.Environment, log)
 	if err := command.Start(); err != nil {
 		return err
 	}

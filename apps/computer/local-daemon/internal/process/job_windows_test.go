@@ -18,8 +18,12 @@ func TestHiddenConsoleAndJobAreEstablishedBeforeExecution(t *testing.T) {
 	cmd := fixture(t, "wait")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_UNICODE_ENVIRONMENT}
 	Prepare(cmd)
-	if !cmd.SysProcAttr.HideWindow || cmd.SysProcAttr.CreationFlags&windows.CREATE_NEW_CONSOLE == 0 || cmd.SysProcAttr.CreationFlags&windows.CREATE_UNICODE_ENVIRONMENT == 0 {
-		t.Fatal("console configuration lost")
+	if !cmd.SysProcAttr.HideWindow ||
+		cmd.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 ||
+		cmd.SysProcAttr.CreationFlags&windows.CREATE_NEW_CONSOLE != 0 ||
+		cmd.SysProcAttr.CreationFlags&windows.DETACHED_PROCESS != 0 ||
+		cmd.SysProcAttr.CreationFlags&windows.CREATE_UNICODE_ENVIRONMENT == 0 {
+		t.Fatalf("unexpected console configuration: %+v", cmd.SysProcAttr)
 	}
 	if err := Start(cmd); err != nil {
 		t.Fatal(err)
@@ -128,5 +132,58 @@ func TestEmptyJobWaitsForDescendantTeardown(t *testing.T) {
 	}
 	if event, err := windows.WaitForSingleObject(grandchild, 0); err != nil || event != windows.WAIT_OBJECT_0 {
 		t.Fatalf("grandchild %d still running after confirmed cleanup", pid)
+	}
+}
+
+func TestHideWindowReplacesLegacyConsoleFlags(t *testing.T) {
+	cmd := exec.Command("cmd.exe")
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: windows.CREATE_NEW_CONSOLE | windows.DETACHED_PROCESS | windows.CREATE_UNICODE_ENVIRONMENT,
+	}
+	HideWindow(cmd)
+	if !cmd.SysProcAttr.HideWindow {
+		t.Fatal("HideWindow did not set SysProcAttr.HideWindow")
+	}
+	if cmd.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 {
+		t.Fatalf("HideWindow did not set CREATE_NO_WINDOW: %#x", cmd.SysProcAttr.CreationFlags)
+	}
+	if cmd.SysProcAttr.CreationFlags&(windows.CREATE_NEW_CONSOLE|windows.DETACHED_PROCESS) != 0 {
+		t.Fatalf("HideWindow kept conflicting console flags: %#x", cmd.SysProcAttr.CreationFlags)
+	}
+	if cmd.SysProcAttr.CreationFlags&windows.CREATE_UNICODE_ENVIRONMENT == 0 {
+		t.Fatalf("HideWindow dropped existing creation flags: %#x", cmd.SysProcAttr.CreationFlags)
+	}
+}
+
+func TestWindowedCreateClearsHiddenConsoleFlags(t *testing.T) {
+	cmd := exec.Command("cmd.exe")
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_UNICODE_ENVIRONMENT}
+	Prepare(cmd)
+	var windowed platformResource
+	if err := windowed.create(cmd, runOptions{windowed: true}); err != nil {
+		t.Fatal(err)
+	}
+	defer windowed.close()
+	if cmd.SysProcAttr.HideWindow {
+		t.Fatal("windowed launch kept HideWindow=true")
+	}
+	if cmd.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW != 0 {
+		t.Fatalf("windowed launch kept CREATE_NO_WINDOW: %#x", cmd.SysProcAttr.CreationFlags)
+	}
+	if cmd.SysProcAttr.CreationFlags&windows.CREATE_SUSPENDED == 0 || cmd.SysProcAttr.CreationFlags&windows.CREATE_UNICODE_ENVIRONMENT == 0 {
+		t.Fatalf("windowed launch lost required flags: %#x", cmd.SysProcAttr.CreationFlags)
+	}
+
+	hiddenCmd := exec.Command("cmd.exe")
+	Prepare(hiddenCmd)
+	var hidden platformResource
+	if err := hidden.create(hiddenCmd, runOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	defer hidden.close()
+	if !hiddenCmd.SysProcAttr.HideWindow ||
+		hiddenCmd.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 ||
+		hiddenCmd.SysProcAttr.CreationFlags&windows.CREATE_SUSPENDED == 0 {
+		t.Fatalf("default launch missing hidden job flags: %+v", hiddenCmd.SysProcAttr)
 	}
 }

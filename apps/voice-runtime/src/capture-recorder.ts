@@ -196,7 +196,7 @@ class EpochRecording {
         join(this.directory, `${this.base}.m3u8`),
         join(this.directory, `${this.base}_%05d.ts`),
       ],
-      { stdio: ["pipe", "ignore", "pipe"] },
+      { stdio: ["pipe", "ignore", "pipe"], windowsHide: true },
     ) as unknown as ChildProcessWithoutNullStreams;
     this.ffmpeg.stdin.on("error", () => undefined);
     this.ffmpeg.on("error", () => {

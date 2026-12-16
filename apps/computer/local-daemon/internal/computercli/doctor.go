@@ -16,6 +16,7 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 )
 
 // productNodeVersion is the bundled Node that runs the teamhub CLI and the
@@ -150,7 +151,9 @@ func bundledNodeCheck() doctorCheck {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if output, err := exec.CommandContext(ctx, node, "--version").Output(); err == nil {
+		command := exec.CommandContext(ctx, node, "--version")
+		process.HideWindow(command)
+		if output, err := command.Output(); err == nil {
 			found = strings.TrimPrefix(strings.TrimSpace(string(output)), "v")
 		}
 	}

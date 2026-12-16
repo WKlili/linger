@@ -131,3 +131,36 @@ func TestManagedServiceSurvivesStartingProcessExitAndStopsDescendants(t *testing
 		t.Fatalf("child %s survived stop: %+v %v", strconv.Itoa(childPID), current, err)
 	}
 }
+
+func TestManagedServiceCommandsUseCreateNoWindow(t *testing.T) {
+	supervisor := newManagedSupervisorCommand("daemon.exe", []byte(`{}`), nil)
+	if supervisor.SysProcAttr == nil || !supervisor.SysProcAttr.HideWindow {
+		t.Fatalf("supervisor missing HideWindow: %+v", supervisor.SysProcAttr)
+	}
+	wantSupervisor := uint32(windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW)
+	if supervisor.SysProcAttr.CreationFlags != wantSupervisor {
+		t.Fatalf("supervisor CreationFlags=%#x want=%#x", supervisor.SysProcAttr.CreationFlags, wantSupervisor)
+	}
+
+	batchDir := t.TempDir()
+	batchScript := filepath.Join(batchDir, "serve.cmd")
+	if err := os.WriteFile(batchScript, []byte("@echo ok\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := newManagedServiceCommand(
+		ManagedServiceStart{Name: "preview", Command: batchScript, Args: []string{"--port", "3000"}, Cwd: batchDir},
+		serviceTestEnvironment(),
+		nil,
+	)
+	if service.SysProcAttr == nil || !service.SysProcAttr.HideWindow {
+		t.Fatalf("service missing HideWindow: %+v", service.SysProcAttr)
+	}
+	if service.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 ||
+		service.SysProcAttr.CreationFlags&windows.CREATE_SUSPENDED == 0 ||
+		service.SysProcAttr.CreationFlags&(windows.CREATE_NEW_CONSOLE|windows.DETACHED_PROCESS) != 0 {
+		t.Fatalf("unexpected service CreationFlags=%#x", service.SysProcAttr.CreationFlags)
+	}
+	if service.SysProcAttr.CmdLine == "" {
+		t.Fatal("batch launcher CmdLine was overwritten by HideWindow")
+	}
+}

@@ -47,7 +47,9 @@ func (r *platformResource) empty() (bool, error) {
 	return false, err
 }
 func (*platformResource) close() {}
-func HideWindow(*exec.Cmd)       {}
+
+// HideWindow is a no-op on non-Windows platforms.
+func HideWindow(*exec.Cmd) {}
 func ExitSignal(state *os.ProcessState) string {
 	if state == nil {
 		return ""

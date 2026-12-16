@@ -733,6 +733,7 @@ async function run(command, arguments_, options = {}) {
       cwd: options.cwd ?? repositoryRoot,
       env: { ...process.env, HUSKY: "0", ...options.env },
       stdio: "inherit",
+      windowsHide: true,
     });
     child.once("error", reject);
     child.once("exit", (code, signal) => {
@@ -749,6 +750,7 @@ async function runCapture(command, arguments_) {
       cwd: repositoryRoot,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
     });
     child.stdout.on("data", (chunk) => chunks.push(chunk));
     child.once("error", reject);

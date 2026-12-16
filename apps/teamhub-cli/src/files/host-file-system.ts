@@ -139,10 +139,10 @@ function defaultExecWindowsHelper(
       file,
       [...args],
       {
-        windowsHide: true,
         encoding: "utf8",
         timeout: options.timeoutMs,
         ...(options.env ? { env: options.env } : {}),
+        windowsHide: true,
       },
       (error, stdout) => {
         if (!error) {
