@@ -1286,29 +1286,33 @@ private func runLidHold(path: String, restoreOnly: Bool, docked: () -> Bool, set
     guard fstat(lock, &info) == 0, info.st_uid == getuid(), info.st_nlink == 1,
           info.st_mode & S_IFMT == S_IFREG else { return EX_OSERR }
 
+    // Serialize first claims and releases. Only a live holder can then block recovery.
+    func withChangeLock(_ operation: () -> Int32) -> Int32 {
+        let gate = open(path + ".change", O_CREAT | O_RDWR | O_NOFOLLOW | O_EXLOCK, 0o600)
+        guard gate >= 0 else { return EX_OSERR }
+        defer { close(gate) }
+        return operation()
+    }
+
     func release() -> Int32 {
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
             return errno == EWOULDBLOCK ? EX_OK : EX_OSERR
         }
+        defer { _ = flock(lock, LOCK_UN) }
         guard fstat(lock, &info) == 0 else { return EX_OSERR }
         if info.st_size == 0 { return EX_OK }
         if !docked() && !setHold(false) { return EX_IOERR }
         return ftruncate(lock, 0) == 0 ? EX_OK : EX_OSERR
     }
-    if restoreOnly { return release() }
+    if restoreOnly { return withChangeLock(release) }
 
     for sig in [SIGTERM, SIGINT, SIGHUP] {
         signal(sig) { _ in close(STDIN_FILENO) }
     }
     var pipe = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
     guard poll(&pipe, 1, 0) == 0 else { return EX_OK }
-    guard flock(lock, LOCK_SH) == 0 else { return EX_OSERR }
-    do {
-        // Serialize startup without dropping the shared lock that excludes recovery.
-        let gate = open(path + ".change", O_CREAT | O_RDWR | O_NOFOLLOW | O_EXLOCK, 0o600)
-        guard gate >= 0 else { return EX_OSERR }
-        defer { close(gate) }
-        guard fstat(lock, &info) == 0 else { return EX_OSERR }
+    let acquired = withChangeLock {
+        guard flock(lock, LOCK_SH) == 0, fstat(lock, &info) == 0 else { return EX_OSERR }
         // Mark before IOKit so a crash is recoverable. Never erase an older claim.
         let fresh = info.st_size == 0
         if fresh && ftruncate(lock, 1) != 0 { return EX_OSERR }
@@ -1316,7 +1320,9 @@ private func runLidHold(path: String, restoreOnly: Bool, docked: () -> Bool, set
             if fresh && ftruncate(lock, 0) != 0 { return EX_OSERR }
             return EX_UNAVAILABLE
         }
+        return EX_OK
     }
+    guard acquired == EX_OK else { return acquired }
     signal(SIGPIPE, SIG_IGN)
     // A single byte acknowledges the request. Exit without it on a desktop Mac.
     try? FileHandle.standardOutput.write(contentsOf: Data([1]))
@@ -1343,7 +1349,7 @@ private func runLidHold(path: String, restoreOnly: Bool, docked: () -> Bool, set
         }
     }
     guard flock(lock, LOCK_UN) == 0 else { return EX_OSERR }
-    let released = release()
+    let released = withChangeLock(release)
     return released == EX_OK ? result : released
 }
 

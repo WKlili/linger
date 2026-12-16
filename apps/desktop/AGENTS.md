@@ -111,8 +111,8 @@ Gateway and runs Agents. The daemon exits with the app.
     display changes without capture, elevation or persistent settings.
     Wake and AC/battery events prompt an immediate refresh through stdin.
     A nonempty per-user lock file marks an outstanding claim. A separate
-    `.change` lock serializes startup so a rejected request can roll back
-    only its own marker. The last holder releases the claim, preserving
+    `.change` lock serializes startup and release so a concurrent recovery
+    can retry a failed release. The last holder releases the claim, preserving
     docked operation. Failed releases and startup with the switch off run
     `--restore-power` for abandoned claims.
   - Windows runs the shell's bundled `linger-computer-daemon.exe --keep-online`

@@ -237,17 +237,15 @@ export class PowerGuardModule implements Module {
   // Native recovery checks for an outstanding claim and other live holders.
   // An older release cannot change the status of a newer preference.
   #recoverPower(releaseRevision?: number): Promise<void> | undefined {
+    const helper = this.#power.closedLidHelper;
+    // Linux inhibitors expire with the process and leave no settings to restore.
+    if (!helper?.restoreArgs) return;
     const revision = releaseRevision ?? this.#lidRevision;
     const failed = () => {
       if (revision !== this.#lidRevision || this.alwaysOn()) return;
       this.#closedLid = "failed";
       this.#ctx!.bus.emit("power.changed");
     };
-    const helper = this.#power.closedLidHelper;
-    if (!helper?.restoreArgs) {
-      if (releaseRevision !== undefined) failed();
-      return;
-    }
     const { command, restoreArgs } = helper;
     const recovery = new Promise<void>((resolve) => {
       execFile(

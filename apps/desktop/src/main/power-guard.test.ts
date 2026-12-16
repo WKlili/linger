@@ -327,11 +327,11 @@ process.exitCode = 74;`);
     expect(restart.guard.closedLid).toBe("failed");
   });
 
-  it("warns if release fails without a restore command, without overwriting a new hold", async () => {
+  it("keeps Linux off after a nonzero inhibitor exit and ignores stale exits", async () => {
     const f = fixture(`${hold}
 process.exitCode = 74;`);
     const { guard, host } = await setup(true, {
-      helper: { ...f.helper, restoreArgs: undefined },
+      helper: { ...f.helper, platform: "linux", restoreArgs: undefined },
     });
     await waitForInstaller(() => expect(guard.closedLid).toBe("active"));
     guard.setAlwaysOn(false);
@@ -339,7 +339,7 @@ process.exitCode = 74;`);
     await waitForInstaller(() => expect(guard.closedLid).toBe("active"));
     guard.setAlwaysOn(false);
     await host.stop("quit");
-    expect(guard.closedLid).toBe("failed");
+    expect(guard.closedLid).toBe("off");
   });
 
   it("bounds diagnostics and finishes fallback recovery before the host quit deadline", async () => {

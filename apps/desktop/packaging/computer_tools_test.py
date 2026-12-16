@@ -328,8 +328,12 @@ func read(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int {
     }
     return Darwin.read(fd, buffer, count)
 }
-exit(runLidHold(path: "lock", restoreOnly: mode == "restore", docked: { false }) { on in
+exit(runLidHold(path: "lock", restoreOnly: mode.hasPrefix("restore"), docked: { false }) { on in
     FileHandle.standardError.write(Data([on ? 1 : 0]))
+    if mode == "restore-fail" {
+        _ = FileHandle.standardInput.readData(ofLength: 1)
+        return false
+    }
     if mode == "crash" { kill(getpid(), SIGKILL) }
     return on ? mode != "deny" : mode != "fail"
 })
@@ -387,7 +391,18 @@ exit(runLidHold(path: "lock", restoreOnly: mode == "restore", docked: { false })
                 self.assertEqual(read_byte(holder.stdout), b"\x01")
                 holder.communicate(timeout=5)
                 self.assertEqual(holder.returncode, os.EX_IOERR)
-            restore(b"\x00")
+            with start("restore-fail") as first:
+                self.assertEqual(read_byte(first.stderr), b"\x00")
+                with start("restore") as second:
+                    try:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            second.wait(timeout=0.25)
+                    finally:
+                        first.stdin.close()
+                    self.assertEqual(first.wait(timeout=5), os.EX_IOERR)
+                    self.assertEqual(second.wait(timeout=5), 0)
+                    self.assertEqual(second.stderr.read(), b"\x00")
+            restore(b"")
 
     def test_window_share_swift_supports_query_daemon_mode(self):
         swift_path = os.path.join(HERE, "mac", "linger-window-share.swift")

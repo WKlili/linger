@@ -20,6 +20,7 @@ import { DesktopPreventSleep } from "@/features/local-computer/desktop-prevent-s
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT, useTranslation } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 
 import { SameWifiSection } from "./direct-connection-section";
 import { PhonePairingDialog } from "./phone-pairing-dialog";
@@ -37,6 +38,7 @@ import {
   SettingsCard,
   SettingsPage,
   settingsCardClassName,
+  settingsSurfaceClassName,
 } from "./settings-ui";
 
 const toastMs = 4_000;
@@ -106,7 +108,9 @@ export function PhonesSettingsPage() {
       {phones.data ? (
         <>
           {workspace === "local" ? (
-            <DesktopPreventSleep className={settingsCardClassName} />
+            <DesktopPreventSleep
+              className={cn(settingsSurfaceClassName, "overflow-hidden")}
+            />
           ) : null}
           <SameWifiSection />
           <AwayFromWifiSection />
