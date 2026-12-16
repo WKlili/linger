@@ -54,10 +54,7 @@ func (a *App) replayConnectorOperation(c *gin.Context, token, operationID string
 	hash := connectorOperationHash(roomID, input)
 	replay, found, err := a.typedCards.LookupConnectorOperation(ctx, roomID, auth.AgentActorID, operationID, hash)
 	if err != nil {
-		if a.writeDecisionRequestError(c, err) {
-			return true
-		}
-		return false
+		return a.writeDecisionRequestError(c, err)
 	}
 	if !found {
 		return false

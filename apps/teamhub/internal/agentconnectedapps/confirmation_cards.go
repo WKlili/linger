@@ -719,7 +719,7 @@ func githubTreeSummary(args map[string]any) (string, bool) {
 		}
 		mode := str(item, "mode")
 		kind := str(item, "type")
-		meta := strings.TrimSpace(strings.TrimSpace(mode+" "+kind))
+		meta := strings.TrimSpace(strings.TrimSpace(mode + " " + kind))
 		if content, hasContent := item["content"].(string); hasContent {
 			if meta != "" {
 				lines = append(lines, fmt.Sprintf("%s (%s, %d bytes)", path, meta, len(content)))

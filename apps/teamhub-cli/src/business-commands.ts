@@ -610,7 +610,7 @@ const appsCancelConfirmation: CommandDefinition = {
       }),
     ),
   render: (result) =>
-    `Withdrew confirmation ${singleLine(result.interaction_id)}.`,
+    `Withdrew confirmation ${singleLineText(result.interaction_id)}.`,
 };
 const appsSearch = definition(
   ["apps", "search"],
