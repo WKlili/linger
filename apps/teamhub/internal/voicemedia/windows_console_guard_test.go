@@ -173,8 +173,9 @@ func checkTeamHubWindowsConsoleSpawns(root fs.FS) ([]string, error) {
 	buildCtx.GOOS = "windows"
 	buildCtx.GOARCH = "amd64"
 	buildCtx.CgoEnabled = false
+	buildCtx.JoinPath = path.Join
 	buildCtx.OpenFile = func(p string) (io.ReadCloser, error) {
-		return root.Open(strings.TrimPrefix(path.Clean(p), "/"))
+		return root.Open(strings.TrimPrefix(path.Clean(strings.ReplaceAll(p, "\\", "/")), "/"))
 	}
 
 	fset := token.NewFileSet()
