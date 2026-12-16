@@ -7460,7 +7460,10 @@ type ConnectorWriteDecisionView struct {
 	// Kind message for mail and chat sends, change for the rest.
 	Kind    ConnectorWriteDecisionViewKind `json:"kind"`
 	Message *ConnectorConfirmationMessage  `json:"message,omitempty"`
-	Title   string                         `json:"title"`
+
+	// RequiresReview Whether the sponsor should review the full card details before approving rather than one-tap approving from a compact summary.
+	RequiresReview *bool  `json:"requires_review,omitempty"`
+	Title          string `json:"title"`
 
 	// Tool The provider tool slug.
 	Tool string `json:"tool"`

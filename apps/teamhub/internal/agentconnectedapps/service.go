@@ -27,6 +27,13 @@ const (
 	pinnedToolTTL = 10 * time.Minute
 	// maxSearchLimit is the most tools Composio discovery returns per search.
 	maxSearchLimit = 50
+	// statusCheckAttemptTimeout bounds each upstream connection status probe so
+	// a hung provider cannot exhaust a River worker's context before final state
+	// persistence.
+	statusCheckAttemptTimeout = 10 * time.Second
+	// statusCheckRetryDelay is the pause before one bounded retry on transient
+	// status-check failures.
+	statusCheckRetryDelay = 250 * time.Millisecond
 )
 
 var (
@@ -62,7 +69,8 @@ type Service struct {
 	logger       *slog.Logger
 	// pinnedTools keeps fetched tool versions for pinnedToolTTL; every call
 	// otherwise waits on the same Composio lookup before it runs.
-	pinnedTools sync.Map
+	pinnedTools           sync.Map
+	statusCheckRetryDelay time.Duration
 }
 
 type fetchedTool struct {
@@ -266,7 +274,31 @@ func (s *Service) Search(ctx context.Context, token string, input SearchInput) (
 }
 
 func (s *Service) liveConnectionStatus(ctx context.Context, connection externalsource.AgentToolConnection) (composio.ConnectionStatus, error) {
-	status, err := s.provider.GetConnectionStatusForToolkit(ctx, connection.UpstreamConnectionID, connection.ToolkitSlug)
+	retryDelay := s.statusCheckRetryDelay
+	if retryDelay <= 0 {
+		retryDelay = statusCheckRetryDelay
+	}
+	var status composio.ConnectionStatus
+	var err error
+	for attempt := range 2 {
+		attemptCtx, cancel := context.WithTimeout(ctx, statusCheckAttemptTimeout)
+		status, err = s.provider.GetConnectionStatusForToolkit(attemptCtx, connection.UpstreamConnectionID, connection.ToolkitSlug)
+		cancel()
+		if err == nil {
+			break
+		}
+		if attempt == 0 && ctx.Err() == nil && isTransientConnectionStatusError(err) {
+			timer := time.NewTimer(retryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return "", ctx.Err()
+			case <-timer.C:
+			}
+			continue
+		}
+		break
+	}
 	if err != nil {
 		if externalsource.IsTerminalConnectionStatusError(err) {
 			s.scheduleConnectionReconcile(ctx, connection)
@@ -277,6 +309,25 @@ func (s *Service) liveConnectionStatus(ctx context.Context, connection externals
 		s.scheduleConnectionReconcile(ctx, connection)
 	}
 	return status, nil
+}
+
+// isTransientConnectionStatusError reports whether a connection status probe
+// failed due to a transient transport, timeout, or upstream 5xx error where
+// one bounded retry is safe. Auth failures, 4xx, rate limits (already retried
+// by the Composio client), scope errors, and caller cancellation are never
+// retried here.
+func isTransientConnectionStatusError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || externalsource.IsTerminalConnectionStatusError(err) {
+		return false
+	}
+	var rateLimit *composio.RateLimitError
+	if errors.As(err, &rateLimit) {
+		return false
+	}
+	if status, ok := composio.ErrorStatus(err); ok {
+		return status == http.StatusRequestTimeout || status >= http.StatusInternalServerError
+	}
+	return true
 }
 
 func (s *Service) filterActiveConnections(ctx context.Context, connections []externalsource.AgentToolConnection) ([]externalsource.AgentToolConnection, error) {

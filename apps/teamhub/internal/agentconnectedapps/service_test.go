@@ -2,6 +2,7 @@ package agentconnectedapps
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -452,9 +453,10 @@ func TestLiveStatusCheckSchedulesReconcileOnlyForNonActiveOrTerminalErrors(t *te
 			t.Run("liveConnectionStatus", func(t *testing.T) {
 				authority := &fakeConnectionAuthority{err: tc.reconcileErr}
 				svc := &Service{
-					logger:      slog.New(slog.DiscardHandler),
-					connections: authority,
-					provider:    &statusToolProvider{status: tc.status, err: tc.statusErr},
+					logger:                slog.New(slog.DiscardHandler),
+					connections:           authority,
+					provider:              &statusToolProvider{status: tc.status, err: tc.statusErr},
+					statusCheckRetryDelay: time.Millisecond,
 				}
 				gotStatus, err := svc.liveConnectionStatus(t.Context(), connection)
 				if tc.statusErr != nil {
@@ -470,9 +472,10 @@ func TestLiveStatusCheckSchedulesReconcileOnlyForNonActiveOrTerminalErrors(t *te
 			t.Run("checkConnectionActive", func(t *testing.T) {
 				authority := &fakeConnectionAuthority{err: tc.reconcileErr}
 				svc := &Service{
-					logger:      slog.New(slog.DiscardHandler),
-					connections: authority,
-					provider:    &statusToolProvider{status: tc.status, err: tc.statusErr},
+					logger:                slog.New(slog.DiscardHandler),
+					connections:           authority,
+					provider:              &statusToolProvider{status: tc.status, err: tc.statusErr},
+					statusCheckRetryDelay: time.Millisecond,
 				}
 				err := svc.checkConnectionActive(t.Context(), connection)
 				assertErrorCode(t, err, tc.wantCheckCode)
@@ -482,9 +485,10 @@ func TestLiveStatusCheckSchedulesReconcileOnlyForNonActiveOrTerminalErrors(t *te
 			t.Run("filterActiveConnections", func(t *testing.T) {
 				authority := &fakeConnectionAuthority{err: tc.reconcileErr}
 				svc := &Service{
-					logger:      slog.New(slog.DiscardHandler),
-					connections: authority,
-					provider:    &statusToolProvider{status: tc.status, err: tc.statusErr},
+					logger:                slog.New(slog.DiscardHandler),
+					connections:           authority,
+					provider:              &statusToolProvider{status: tc.status, err: tc.statusErr},
+					statusCheckRetryDelay: time.Millisecond,
 				}
 				active, err := svc.filterActiveConnections(t.Context(), []externalsource.AgentToolConnection{connection})
 				if tc.wantSearchSucceed {
@@ -497,5 +501,144 @@ func TestLiveStatusCheckSchedulesReconcileOnlyForNonActiveOrTerminalErrors(t *te
 				assertScheduled(t, authority.calls, tc.wantScheduled)
 			})
 		})
+	}
+}
+
+type flakyStatusProvider struct {
+	fakeToolProvider
+	statuses []composio.ConnectionStatus
+	errs     []error
+	calls    int
+}
+
+func (p *flakyStatusProvider) GetConnectionStatusForToolkit(context.Context, string, string) (composio.ConnectionStatus, error) {
+	idx := p.calls
+	p.calls++
+	var status composio.ConnectionStatus
+	var err error
+	if idx < len(p.statuses) {
+		status = p.statuses[idx]
+	}
+	if idx < len(p.errs) {
+		err = p.errs[idx]
+	}
+	return status, err
+}
+
+func TestLiveConnectionStatusRetriesOnceOnTransientErrorsOnly(t *testing.T) {
+	connection := externalsource.AgentToolConnection{
+		ID: "connection_1", Revision: 1, AppKey: "github", ToolkitSlug: "github", UpstreamConnectionID: "ca_1",
+	}
+
+	// Transient 503 recovers on the single retry.
+	flaky := &flakyStatusProvider{
+		statuses: []composio.ConnectionStatus{"", composio.ConnectionActive},
+		errs:     []error{composioHTTPError(t, http.StatusServiceUnavailable), nil},
+	}
+	svc := &Service{logger: slog.New(slog.DiscardHandler), provider: flaky, statusCheckRetryDelay: time.Millisecond}
+	got, err := svc.liveConnectionStatus(t.Context(), connection)
+	if err != nil || got != composio.ConnectionActive || flaky.calls != 2 {
+		t.Fatalf("transient 503 recovery: status=%q err=%v calls=%d", got, err, flaky.calls)
+	}
+
+	// Auth error 401 is never retried.
+	authFail := &flakyStatusProvider{
+		errs: []error{composioHTTPError(t, http.StatusUnauthorized), nil},
+	}
+	svc = &Service{logger: slog.New(slog.DiscardHandler), provider: authFail, statusCheckRetryDelay: time.Millisecond}
+	if _, err := svc.liveConnectionStatus(t.Context(), connection); err == nil || authFail.calls != 1 {
+		t.Fatalf("401 must not retry: err=%v calls=%d", err, authFail.calls)
+	}
+}
+
+type confirmedExecProvider struct {
+	recordingProvider
+	status     composio.ConnectionStatus
+	statusErr  error
+	onStatus   func()
+	statusSeen int
+}
+
+func (p *confirmedExecProvider) GetConnectionStatusForToolkit(context.Context, string, string) (composio.ConnectionStatus, error) {
+	p.statusSeen++
+	if p.onStatus != nil {
+		p.onStatus()
+	}
+	if p.statusErr != nil {
+		return "", p.statusErr
+	}
+	if p.status != "" {
+		return p.status, nil
+	}
+	return composio.ConnectionActive, nil
+}
+
+func TestExecuteConfirmedDistinguishesErrorsAndRevalidatesGrant(t *testing.T) {
+	connection := externalsource.AgentToolConnection{
+		ID: "connection_1", Revision: 3, AppKey: "github", ToolkitSlug: "github",
+		IdentityLabel: "@alice", UpstreamConnectionID: "ca_1", UserID: "owner",
+	}
+	prTool := tool("GITHUB_CREATE_A_PULL_REQUEST", "github")
+	stored, err := json.Marshal(confirmationAction{
+		ToolSlug: prTool.Slug, ToolVersion: prTool.Version,
+		Arguments: map[string]any{"owner": "acme", "repo": "api"}, UpstreamConnectionID: "ca_1", IdentityLabel: "@alice",
+	})
+	if err != nil {
+		t.Fatalf("marshal action: %v", err)
+	}
+
+	// Transient 503 reports unreachable rather than "account is not active".
+	transientProvider := &confirmedExecProvider{
+		recordingProvider: recordingProvider{tool: tool("GITHUB_CREATE_A_PULL_REQUEST", "github")},
+		statusErr:         composioHTTPError(t, http.StatusServiceUnavailable),
+	}
+	svc := &Service{logger: slog.New(slog.DiscardHandler), provider: transientProvider, statusCheckRetryDelay: time.Millisecond}
+	status, outcome, _ := svc.executeConfirmed(t.Context(), "dec_1", stored, func(context.Context) (externalsource.AgentToolConnection, error) {
+		return connection, nil
+	})
+	if status != "failed" || !strings.Contains(outcome, "could not reach") || len(transientProvider.executed) != 0 {
+		t.Fatalf("transient 503: status=%q outcome=%q executed=%v", status, outcome, transientProvider.executed)
+	}
+
+	// Inactive upstream status still reports account not active.
+	inactiveProvider := &confirmedExecProvider{
+		recordingProvider: recordingProvider{tool: tool("GITHUB_CREATE_A_PULL_REQUEST", "github")},
+		status:            composio.ConnectionExpired,
+	}
+	svc = &Service{logger: slog.New(slog.DiscardHandler), provider: inactiveProvider, statusCheckRetryDelay: time.Millisecond}
+	status, outcome, _ = svc.executeConfirmed(t.Context(), "dec_2", stored, func(context.Context) (externalsource.AgentToolConnection, error) {
+		return connection, nil
+	})
+	if status != "failed" || outcome != "The connected account is not active." || len(inactiveProvider.executed) != 0 {
+		t.Fatalf("expired connection: status=%q outcome=%q executed=%v", status, outcome, inactiveProvider.executed)
+	}
+
+	// Reauthorized connection pointing to a different remote principal is rejected.
+	changedConn := connection
+	changedConn.IdentityLabel = "@bob"
+	okProvider := &confirmedExecProvider{recordingProvider: recordingProvider{tool: tool("GITHUB_CREATE_A_PULL_REQUEST", "github")}}
+	svc = &Service{logger: slog.New(slog.DiscardHandler), provider: okProvider, statusCheckRetryDelay: time.Millisecond}
+	status, outcome, _ = svc.executeConfirmed(t.Context(), "dec_3", stored, func(context.Context) (externalsource.AgentToolConnection, error) {
+		return changedConn, nil
+	})
+	if status != "failed" || !strings.Contains(outcome, "changed after the card was posted") || len(okProvider.executed) != 0 {
+		t.Fatalf("changed principal: status=%q outcome=%q executed=%v", status, outcome, okProvider.executed)
+	}
+
+	// Revocation during status verification blocks ExecuteTool (S09).
+	revoked := false
+	raceProvider := &confirmedExecProvider{
+		recordingProvider: recordingProvider{tool: tool("GITHUB_CREATE_A_PULL_REQUEST", "github")},
+		onStatus:          func() { revoked = true },
+	}
+	svc = &Service{logger: slog.New(slog.DiscardHandler), provider: raceProvider, statusCheckRetryDelay: time.Millisecond}
+	status, outcome, _ = svc.executeConfirmed(t.Context(), "dec_4", stored, func(context.Context) (externalsource.AgentToolConnection, error) {
+		if revoked {
+			return externalsource.AgentToolConnection{}, externalsource.ErrNotFound
+		}
+		return connection, nil
+	})
+	if status != "failed" || !strings.Contains(outcome, "no longer use") || len(raceProvider.executed) != 0 {
+		t.Fatalf("revoked during status check: status=%q outcome=%q executed=%v", status, outcome, raceProvider.executed)
 	}
 }

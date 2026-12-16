@@ -27,6 +27,7 @@ var discordReadScopes = map[string]discordScope{
 	"DISCORDBOT_GET_CONNECTED_GUILD":          discordConnectedGuild,
 	"DISCORDBOT_GET_GUILD":                    discordGuildArgument,
 	"DISCORDBOT_LIST_GUILD_CHANNELS":          discordGuildArgument,
+	"DISCORDBOT_LIST_GUILD_SCHEDULED_EVENTS":  discordGuildArgument,
 	"DISCORDBOT_GET_ACTIVE_GUILD_THREADS":     discordGuildArgument,
 	"DISCORDBOT_GET_CHANNEL":                  discordChannelArgument,
 	"DISCORDBOT_LIST_PUBLIC_ARCHIVED_THREADS": discordChannelArgument,

@@ -468,3 +468,97 @@ func TestExecuteRefusesAnUnknownCallTooLargeForItsCard(t *testing.T) {
 		t.Fatalf("result=%+v err=%v executed=%v", held, err, provider.executed)
 	}
 }
+
+func TestClassifyGitHubGraphQLCommitTreeAndReviewers(t *testing.T) {
+	boolPtr := func(v bool) *bool { return &v }
+
+	// GITHUB_RUN_GRAPH_QL_QUERY: pure queries run immediately unless destructiveHint=true.
+	gqlTool := tool("GITHUB_RUN_GRAPH_QL_QUERY", "github")
+	for name, query := range map[string]string{
+		"shorthand": "{ viewer { login } }",
+		"named":     "query Viewer { viewer { login } }",
+		"fragment":  "query V { viewer { ...U } } fragment U on User { login }",
+	} {
+		if got := classifyTool(gqlTool, map[string]any{"query": query}); got != tierReadOnly {
+			t.Errorf("GITHUB_RUN_GRAPH_QL_QUERY (%s) = %v, want tierReadOnly", name, got)
+		}
+	}
+	gqlDestructive := tool("GITHUB_RUN_GRAPH_QL_QUERY", "github")
+	gqlDestructive.Annotations = &composio.ToolAnnotations{DestructiveHint: boolPtr(true)}
+	if got := classifyTool(gqlDestructive, map[string]any{"query": "{ viewer { login } }"}); got != tierConfirmStrict {
+		t.Fatalf("GITHUB_RUN_GRAPH_QL_QUERY with destructiveHint = %v, want tierConfirmStrict", got)
+	}
+	gqlReadHint := tool("GITHUB_RUN_GRAPH_QL_QUERY", "github")
+	gqlReadHint.Annotations = &composio.ToolAnnotations{ReadOnlyHint: boolPtr(true)}
+	for name, args := range map[string]map[string]any{
+		"mutation":     {"query": "mutation { closeIssue(input:{issueId:\"1\"}) { clientMutationId } }"},
+		"subscription": {"query": "subscription { issueUpdated { id } }"},
+		"mixed":        {"query": "query Q { viewer { login } } mutation M { closeIssue(input:{issueId:\"1\"}) { clientMutationId } }"},
+		"missing key":  {},
+		"invalid":      {"query": "not valid graphql {{{"},
+	} {
+		if got := classifyTool(gqlReadHint, args); got != tierConfirmStrict {
+			t.Errorf("GITHUB_RUN_GRAPH_QL_QUERY (%s, readOnlyHint=true) = %v, want tierConfirmStrict", name, got)
+		}
+	}
+
+	// GITHUB_COMMIT_MULTIPLE_FILES: argument-aware classification.
+	commitTool := tool("GITHUB_COMMIT_MULTIPLE_FILES", "github")
+	validUpsert := map[string]any{
+		"owner": "acme", "repo": "api", "branch": "feat/a", "message": "Add doc",
+		"upserts": []any{map[string]any{"path": "docs/a.md", "content": "hello"}},
+	}
+	if got := classifyTool(commitTool, validUpsert); got != tierWorkspaceWrite {
+		t.Fatalf("GITHUB_COMMIT_MULTIPLE_FILES pure upsert = %v, want tierWorkspaceWrite", got)
+	}
+	commitDestructive := tool("GITHUB_COMMIT_MULTIPLE_FILES", "github")
+	commitDestructive.Annotations = &composio.ToolAnnotations{DestructiveHint: boolPtr(true)}
+	if got := classifyTool(commitDestructive, validUpsert); got != tierConfirmStrict {
+		t.Fatalf("GITHUB_COMMIT_MULTIPLE_FILES destructiveHint = %v, want tierConfirmStrict", got)
+	}
+	for name, args := range map[string]map[string]any{
+		"with deletes": {
+			"owner": "acme", "repo": "api", "branch": "main",
+			"upserts": []any{map[string]any{"path": "a.txt", "content": "ok"}},
+			"deletes": []any{map[string]any{"path": "important.txt"}},
+		},
+		"force true": {
+			"owner": "acme", "repo": "api", "force": true,
+			"upserts": []any{map[string]any{"path": "a.txt", "content": "ok"}},
+		},
+		"unknown top-level key": {
+			"owner": "acme", "repo": "api", "files": []any{map[string]any{"path": "a.txt", "content": "ok"}},
+		},
+		"empty upserts": {"owner": "acme", "repo": "api", "upserts": []any{}},
+	} {
+		if got := classifyTool(commitTool, args); got != tierConfirmStrict {
+			t.Errorf("GITHUB_COMMIT_MULTIPLE_FILES (%s) = %v, want tierConfirmStrict", name, got)
+		}
+	}
+
+	// GITHUB_SYNC_FORK_BRANCH_WITH_UPSTREAM and GITHUB_CREATE_A_REFERENCE are workspace writes.
+	for _, slug := range []string{"GITHUB_SYNC_FORK_BRANCH_WITH_UPSTREAM", "GITHUB_CREATE_A_REFERENCE"} {
+		if got := classifyTool(tool(slug, "github"), nil); got != tierWorkspaceWrite {
+			t.Errorf("%s = %v, want tierWorkspaceWrite", slug, got)
+		}
+		dTool := tool(slug, "github")
+		dTool.Annotations = &composio.ToolAnnotations{DestructiveHint: boolPtr(true)}
+		if got := classifyTool(dTool, nil); got != tierConfirmStrict {
+			t.Errorf("%s with destructiveHint = %v, want tierConfirmStrict", slug, got)
+		}
+	}
+
+	// GITHUB_CREATE_A_TREE and GITHUB_REQUEST_REVIEWERS_FOR_A_PULL_REQUEST stay strict.
+	for _, slug := range []string{"GITHUB_CREATE_A_TREE", "GITHUB_REQUEST_REVIEWERS_FOR_A_PULL_REQUEST"} {
+		if got := classifyTool(tool(slug, "github"), nil); got != tierConfirmStrict {
+			t.Errorf("%s = %v, want tierConfirmStrict", slug, got)
+		}
+	}
+
+	// Discord readTools respects destructiveHint=true.
+	discordDestructive := tool("DISCORDBOT_LIST_GUILD_SCHEDULED_EVENTS", "discordbot")
+	discordDestructive.Annotations = &composio.ToolAnnotations{DestructiveHint: boolPtr(true)}
+	if got := classifyTool(discordDestructive, map[string]any{"guild_id": "g1"}); got != tierConfirmStrict {
+		t.Fatalf("DISCORDBOT_LIST_GUILD_SCHEDULED_EVENTS with destructiveHint = %v, want tierConfirmStrict", got)
+	}
+}

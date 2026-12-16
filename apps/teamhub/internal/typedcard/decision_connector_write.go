@@ -30,6 +30,9 @@ type ConnectorWriteView struct {
 	// CanRemember is true when approving this card may also offer
 	// "Always allow <App>" for future non-destructive workspace writes.
 	CanRemember bool `json:"can_remember,omitempty"`
+	// RequiresReview is true when compact surfaces (such as Live Activities)
+	// should require opening the full card details before approval.
+	RequiresReview bool `json:"requires_review,omitempty"`
 }
 
 // ConnectorWriteMessage is the mail or chat message a write sends, exactly

@@ -339,6 +339,9 @@ components:
         can_remember:
           type: boolean
           description: Whether approving this write may also remember "Always allow" for non-destructive workspace writes on this connection.
+        requires_review:
+          type: boolean
+          description: Whether the sponsor should review the full card details before approving rather than one-tap approving from a compact summary.
     AgentChangeDecisionView:
       type: object
       additionalProperties: false

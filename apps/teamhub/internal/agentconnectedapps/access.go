@@ -34,6 +34,14 @@ const (
 // alone cannot say whether a call reads or writes.
 const linearGraphQLTool = "LINEAR_RUN_QUERY_OR_MUTATION"
 
+// githubGraphQLTool runs any GraphQL document against GitHub, so its query
+// argument determines whether a call reads or writes.
+const githubGraphQLTool = "GITHUB_RUN_GRAPH_QL_QUERY"
+
+// githubCommitMultipleFilesTool can both upsert and delete files in one commit,
+// so its arguments determine whether confirmation stays strict.
+const githubCommitMultipleFilesTool = "GITHUB_COMMIT_MULTIPLE_FILES"
+
 // googleCalendarBatchTool runs arbitrary batched HTTP operations, including
 // DELETE requests, so its arguments determine whether confirmation is strict.
 const googleCalendarBatchTool = "GOOGLECALENDAR_BATCH_EVENTS"
@@ -49,16 +57,29 @@ func classifyTool(tool composio.Tool, arguments map[string]any) toolTier {
 	case strictConfirmTools[slug]:
 		return tierConfirmStrict
 	case readTools[slug]:
+		if tool.IsDestructiveHint() {
+			return tierConfirmStrict
+		}
 		return tierReadOnly
 	case directWriteTools[slug]:
 		return tierDirectWrite
 	case slug == linearGraphQLTool:
-		if onlyQueries(arguments["query_or_mutation"]) {
+		if !tool.IsDestructiveHint() && onlyQueries(arguments["query_or_mutation"]) {
 			return tierReadOnly
 		}
 		return tierConfirmStrict
+	case slug == githubGraphQLTool:
+		if !tool.IsDestructiveHint() && onlyQueries(arguments["query"]) {
+			return tierReadOnly
+		}
+		return tierConfirmStrict
+	case slug == githubCommitMultipleFilesTool:
+		if !tool.IsDestructiveHint() && githubCommitHasOnlyNonDeleteUpserts(arguments) {
+			return tierWorkspaceWrite
+		}
+		return tierConfirmStrict
 	case slug == googleCalendarBatchTool:
-		if calendarBatchHasOnlyNonDeleteOps(arguments) {
+		if !tool.IsDestructiveHint() && calendarBatchHasOnlyNonDeleteOps(arguments) {
 			return tierWorkspaceWrite
 		}
 		return tierConfirmStrict
@@ -197,6 +218,70 @@ func calendarBatchHasOnlyNonDeleteOps(arguments map[string]any) bool {
 	return true
 }
 
+// githubCommitHasOnlyNonDeleteUpserts reports whether
+// GITHUB_COMMIT_MULTIPLE_FILES explicitly provides non-empty file upserts with
+// no deletions, no force flag, and only recognized safe top-level keys. Any
+// delete entry, force flag, missing upserts, or unknown schema key fails closed
+// to strict confirmation.
+func githubCommitHasOnlyNonDeleteUpserts(arguments map[string]any) bool {
+	if len(arguments) == 0 {
+		return false
+	}
+	for key := range arguments {
+		switch key {
+		case "owner", "repo", "branch", "base_branch", "message", "commit_message",
+			"upserts", "deletes", "author", "committer", "create_branch", "force":
+		default:
+			return false
+		}
+	}
+	if force, ok := arguments["force"]; ok && force != nil {
+		flag, isBool := force.(bool)
+		if !isBool || flag {
+			return false
+		}
+	}
+	if rawDeletes, ok := arguments["deletes"]; ok && rawDeletes != nil {
+		deletes, isList := rawDeletes.([]any)
+		if !isList || len(deletes) > 0 {
+			return false
+		}
+	}
+	rawUpserts, ok := arguments["upserts"]
+	if !ok {
+		return false
+	}
+	upserts, ok := rawUpserts.([]any)
+	if !ok || len(upserts) == 0 {
+		return false
+	}
+	for _, entry := range upserts {
+		item, ok := entry.(map[string]any)
+		if !ok {
+			return false
+		}
+		path, ok := item["path"].(string)
+		if !ok || strings.TrimSpace(path) == "" {
+			return false
+		}
+		content, hasContent := item["content"]
+		if !hasContent || content == nil {
+			return false
+		}
+		if _, isStr := content.(string); !isStr {
+			return false
+		}
+		for itemKey := range item {
+			switch itemKey {
+			case "path", "content", "encoding", "mode":
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // onlyQueries reports whether document is a GraphQL document whose operations
 // are all queries. A document that does not parse, declares no operation, or
 // declares a mutation or subscription is held like any other write.
@@ -228,6 +313,7 @@ var readTools = map[string]bool{
 	"DISCORDBOT_GET_CONNECTED_GUILD":                      true,
 	"DISCORDBOT_GET_GUILD":                                true,
 	"DISCORDBOT_LIST_GUILD_CHANNELS":                      true,
+	"DISCORDBOT_LIST_GUILD_SCHEDULED_EVENTS":              true,
 	"DISCORDBOT_GET_CHANNEL":                              true,
 	"DISCORDBOT_GET_ACTIVE_GUILD_THREADS":                 true,
 	"DISCORDBOT_LIST_PUBLIC_ARCHIVED_THREADS":             true,
@@ -337,10 +423,12 @@ var workspaceWriteTools = map[string]bool{
 	"FIGMA_ADD_A_COMMENT_TO_A_FILE":                     true,
 	"GITHUB_ADD_LABELS_TO_AN_ISSUE":                     true,
 	"GITHUB_CREATE_A_PULL_REQUEST":                      true,
+	"GITHUB_CREATE_A_REFERENCE":                         true,
 	"GITHUB_CREATE_A_REVIEW_COMMENT_FOR_A_PULL_REQUEST": true,
 	"GITHUB_CREATE_AN_ISSUE":                            true,
 	"GITHUB_CREATE_AN_ISSUE_COMMENT":                    true,
 	"GITHUB_CREATE_OR_UPDATE_FILE_CONTENTS":             true,
+	"GITHUB_SYNC_FORK_BRANCH_WITH_UPSTREAM":             true,
 	"GITHUB_UPDATE_A_PULL_REQUEST":                      true,
 	"GITHUB_UPDATE_AN_ISSUE":                            true,
 	"GITHUB_UPDATE_AN_ISSUE_COMMENT":                    true,

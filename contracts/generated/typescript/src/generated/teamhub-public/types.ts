@@ -7356,6 +7356,8 @@ export interface components {
       input: string;
       /** @description Whether approving this write may also remember "Always allow" for non-destructive workspace writes on this connection. */
       can_remember?: boolean;
+      /** @description Whether the sponsor should review the full card details before approving rather than one-tap approving from a compact summary. */
+      requires_review?: boolean;
     };
     AgentChangeConfirmationChange: {
       /** @enum {string} */

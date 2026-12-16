@@ -87,10 +87,12 @@ func TestDiscordConnectedGuildReadRunsWithoutLookup(t *testing.T) {
 }
 
 func TestDiscordGuildReadRunsOnlyInTheConnectedGuild(t *testing.T) {
-	provider := &discordProvider{}
-	result, err := executeDiscord(t, provider, "DISCORDBOT_LIST_GUILD_CHANNELS", "g1", map[string]any{"guild_id": "g1"})
-	if err != nil || result.Confirmation != nil || len(provider.calls) != 1 || !provider.ran() {
-		t.Fatalf("matching guild: result=%+v err=%v calls=%+v", result, err, provider.calls)
+	for _, slug := range []string{"DISCORDBOT_LIST_GUILD_CHANNELS", "DISCORDBOT_LIST_GUILD_SCHEDULED_EVENTS"} {
+		provider := &discordProvider{}
+		result, err := executeDiscord(t, provider, slug, "g1", map[string]any{"guild_id": "g1"})
+		if err != nil || result.Confirmation != nil || len(provider.calls) != 1 || !provider.ran() {
+			t.Fatalf("%s matching guild: result=%+v err=%v calls=%+v", slug, result, err, provider.calls)
+		}
 	}
 	for name, test := range map[string]struct {
 		remote    string
@@ -101,10 +103,12 @@ func TestDiscordGuildReadRunsOnlyInTheConnectedGuild(t *testing.T) {
 		"missing guild":     {"g1", map[string]any{}},
 		"no verified guild": {"", map[string]any{"guild_id": ""}},
 	} {
-		provider := &discordProvider{}
-		result, err := executeDiscord(t, provider, "DISCORDBOT_GET_GUILD", test.remote, test.arguments)
-		if err != nil || result.Confirmation == nil || len(provider.calls) != 0 {
-			t.Fatalf("%s: result=%+v err=%v calls=%+v", name, result, err, provider.calls)
+		for _, slug := range []string{"DISCORDBOT_GET_GUILD", "DISCORDBOT_LIST_GUILD_SCHEDULED_EVENTS"} {
+			provider := &discordProvider{}
+			result, err := executeDiscord(t, provider, slug, test.remote, test.arguments)
+			if err != nil || result.Confirmation == nil || len(provider.calls) != 0 {
+				t.Fatalf("%s (%s): result=%+v err=%v calls=%+v", slug, name, result, err, provider.calls)
+			}
 		}
 	}
 }
