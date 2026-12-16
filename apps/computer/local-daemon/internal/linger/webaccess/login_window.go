@@ -13,6 +13,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -28,9 +31,14 @@ const (
 	// or an isolated --user-data-dir profile.
 	ChannelLoggedInWindow = "logged_in_window"
 
-	defaultLoginWindowTimeout = 35 * time.Second
-	defaultAuthVerifyTimeout  = 10 * time.Second
+	defaultLoginWindowTimeout    = 35 * time.Second
+	defaultAuthVerifyTimeout     = 10 * time.Second
+	everydayBrowserSettle        = 1200 * time.Millisecond
+	everydayBrowserEmptySettle   = 3 * time.Second
+	everydayBrowserColdStartWait = 15 * time.Second
 )
+
+var chromiumProfileDirPattern = regexp.MustCompile(`^(Default|Profile [0-9]+)$`)
 
 // ErrSiteNotAuthorized indicates TeamHub reported no active signed-in browsing
 // grant for this (Human, Agent, site_domain), or the caller's Agent credential
@@ -375,17 +383,109 @@ func (r *LoginWindowRunner) acquire(ctx context.Context) (func(), error) {
 	return func() { once.Do(func() { <-r.sem }) }, nil
 }
 
+func everydayBrowserUserDataDir(goos, executable string, env []string) string {
+	lower := strings.ToLower(executable)
+	isEdge := strings.Contains(lower, "edge")
+	isChromium := strings.Contains(lower, "chromium")
+	switch goos {
+	case "darwin":
+		home := envLookup(env, "HOME")
+		if home == "" {
+			home, _ = os.UserHomeDir()
+		}
+		if home == "" {
+			return ""
+		}
+		base := filepath.Join(home, "Library", "Application Support")
+		switch {
+		case isEdge:
+			return filepath.Join(base, "Microsoft Edge")
+		case isChromium:
+			return filepath.Join(base, "Chromium")
+		default:
+			return filepath.Join(base, "Google", "Chrome")
+		}
+	case "windows":
+		localAppData := envLookup(env, "LOCALAPPDATA")
+		if localAppData == "" {
+			return ""
+		}
+		switch {
+		case isEdge:
+			return filepath.Join(localAppData, "Microsoft", "Edge", "User Data")
+		case isChromium:
+			return filepath.Join(localAppData, "Chromium", "User Data")
+		default:
+			return filepath.Join(localAppData, "Google", "Chrome", "User Data")
+		}
+	case "linux":
+		home := envLookup(env, "HOME")
+		if home == "" {
+			home, _ = os.UserHomeDir()
+		}
+		if home == "" {
+			return ""
+		}
+		cfgRoot := envLookup(env, "XDG_CONFIG_HOME")
+		if cfgRoot == "" {
+			cfgRoot = filepath.Join(home, ".config")
+		}
+		switch {
+		case isEdge:
+			return filepath.Join(cfgRoot, "microsoft-edge")
+		case isChromium:
+			return filepath.Join(cfgRoot, "chromium")
+		default:
+			return filepath.Join(cfgRoot, "google-chrome")
+		}
+	default:
+		return ""
+	}
+}
+
+func readLastUsedChromiumProfile(userDataDir string) string {
+	if userDataDir == "" {
+		return "Default"
+	}
+	data, err := os.ReadFile(filepath.Join(userDataDir, "Local State"))
+	if err != nil {
+		return "Default"
+	}
+	var state struct {
+		Profile struct {
+			LastUsed string `json:"last_used"`
+		} `json:"profile"`
+	}
+	if json.Unmarshal(data, &state) == nil && chromiumProfileDirPattern.MatchString(state.Profile.LastUsed) {
+		return state.Profile.LastUsed
+	}
+	return "Default"
+}
+
+func everydayBrowserProfileDir(executable string, env []string) string {
+	return readLastUsedChromiumProfile(everydayBrowserUserDataDir(runtime.GOOS, executable, env))
+}
+
+// loggedInWindowBaseArgs builds the zero-CDP Chromium base flags for starting
+// the user's everyday browser without opening a target URL yet (used during
+// cold start so restored user windows settle before CH4 opens its own window).
+func loggedInWindowBaseArgs(profileDirName string) []string {
+	args := []string{
+		"--force-renderer-accessibility",
+		"--disable-backgrounding-occluded-windows",
+	}
+	if chromiumProfileDirPattern.MatchString(profileDirName) {
+		args = append(args, "--profile-directory="+profileDirName)
+	}
+	return args
+}
+
 // loggedInWindowBrowserArgs builds the zero-CDP Chromium launch flags for CH4
 // in the user's everyday local browser. It MUST NEVER include
 // --user-data-dir=, --remote-debugging-port, --remote-debugging-pipe, or
 // --incognito (matching ui.humanPage).
-func loggedInWindowBrowserArgs(targetURL string) []string {
-	return []string{
-		"--force-renderer-accessibility",
-		"--disable-backgrounding-occluded-windows",
-		"--new-window",
-		targetURL,
-	}
+func loggedInWindowBrowserArgs(targetURL, profileDirName string) []string {
+	return append(loggedInWindowBaseArgs(profileDirName), "--new-window", targetURL)
 }
 
 func registrableDomainOfURL(raw string) string {
@@ -469,7 +569,7 @@ func (r *LoginWindowRunner) Open(ctx context.Context, req LoginOpenRequest) (Log
 	}
 	defer release()
 
-	// Apply calm human pacing between consecutive persistent-profile reads.
+	// Apply calm human pacing between consecutive signed-in browser reads.
 	r.mu.Lock()
 	lastRead := r.lastRead
 	r.mu.Unlock()

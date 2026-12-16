@@ -31,16 +31,19 @@ const (
 
 // HeadlessOptions configures HeadlessPool.
 type HeadlessOptions struct {
-	Environment        []string
-	MaxConcurrentPages int
-	IdleTimeout        time.Duration
-	OpenTimeout        time.Duration
-	GoogleProbeTimeout time.Duration
-	SettleDelay        time.Duration
-	Proxy              *publicProxy
-	// GoogleSearchURL and BingSearchURL optionally override URL builders in tests.
+	Environment            []string
+	MaxConcurrentPages     int
+	IdleTimeout            time.Duration
+	OpenTimeout            time.Duration
+	GoogleProbeTimeout     time.Duration
+	SettleDelay            time.Duration
+	PerEngineTimeout       time.Duration
+	MultiSearchGraceWindow time.Duration
+	Proxy                  *publicProxy
+	// GoogleSearchURL, BingSearchURL, and EngineSearchURL optionally override URL builders in tests.
 	GoogleSearchURL func(req SearchRequest) string
 	BingSearchURL   func(req SearchRequest) string
+	EngineSearchURL func(engine string, req SearchRequest) string
 }
 
 type headlessInstance struct {
@@ -53,11 +56,13 @@ type headlessInstance struct {
 }
 
 // HeadlessPool supervises a single lazily-started anonymous headless Chromium
-// browser with per-request isolated BrowserContexts, bounded concurrency, and
-// automatic idle shutdown + temp profile deletion.
+// browser with per-request isolated BrowserContexts, separate bounded open and
+// search concurrency lanes (openSem up to MaxConcurrentPages, searchSem up to
+// min(3, MaxConcurrentPages)), and automatic idle shutdown + temp profile deletion.
 type HeadlessPool struct {
-	opts HeadlessOptions
-	sem  chan struct{}
+	opts      HeadlessOptions
+	openSem   chan struct{}
+	searchSem chan struct{}
 
 	mu         sync.Mutex
 	closed     bool
@@ -85,6 +90,12 @@ func NewHeadlessPool(opts HeadlessOptions) *HeadlessPool {
 	if opts.SettleDelay <= 0 {
 		opts.SettleDelay = defaultHeadlessSettleDelay
 	}
+	if opts.PerEngineTimeout <= 0 {
+		opts.PerEngineTimeout = defaultPerEngineTimeout
+	}
+	if opts.MultiSearchGraceWindow <= 0 {
+		opts.MultiSearchGraceWindow = multiSearchGraceWindow
+	}
 	if opts.GoogleSearchURL == nil {
 		opts.GoogleSearchURL = buildGoogleSearchURL
 	}
@@ -96,9 +107,11 @@ func NewHeadlessPool(opts HeadlessOptions) *HeadlessPool {
 	} else {
 		opts.Environment = stripProxyEnv(opts.Environment)
 	}
+	searchCap := min(maxConcurrentSearchPages, opts.MaxConcurrentPages)
 	return &HeadlessPool{
-		opts: opts,
-		sem:  make(chan struct{}, opts.MaxConcurrentPages),
+		opts:      opts,
+		openSem:   make(chan struct{}, opts.MaxConcurrentPages),
+		searchSem: make(chan struct{}, searchCap),
 	}
 }
 
@@ -130,15 +143,23 @@ func (p *HeadlessPool) Close() error {
 }
 
 func (p *HeadlessPool) acquire(ctx context.Context) (func(), error) {
+	return p.acquireLane(ctx, p.openSem)
+}
+
+func (p *HeadlessPool) acquireSearch(ctx context.Context) (func(), error) {
+	return p.acquireLane(ctx, p.searchSem)
+}
+
+func (p *HeadlessPool) acquireLane(ctx context.Context, lane chan struct{}) (func(), error) {
 	select {
-	case p.sem <- struct{}{}:
+	case lane <- struct{}{}:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		<-p.sem
+		<-lane
 		return nil, errors.New("headless pool closed")
 	}
 	p.active++
@@ -160,7 +181,7 @@ func (p *HeadlessPool) acquire(ctx context.Context) (func(), error) {
 				})
 			}
 			p.mu.Unlock()
-			<-p.sem
+			<-lane
 		})
 	}, nil
 }
@@ -455,7 +476,7 @@ func (p *HeadlessPool) Search(ctx context.Context, req SearchRequest) (SearchRes
 	searchCtx, cancel := context.WithTimeout(ctx, p.opts.OpenTimeout)
 	defer cancel()
 
-	release, err := p.acquire(searchCtx)
+	release, err := p.acquireSearch(searchCtx)
 	if err != nil {
 		return SearchResponse{}, err
 	}
@@ -486,6 +507,31 @@ func (p *HeadlessPool) Search(ctx context.Context, req SearchRequest) (SearchRes
 		return SearchResponse{}, fmt.Errorf("search failed on google (%w) and bing (%w)", googleErr, bingErr)
 	}
 	return bingResp, nil
+}
+
+// searchSingleEngine runs a single named search engine in the dedicated search
+// semaphore lane so concurrent searches never starve page-open requests.
+func (p *HeadlessPool) searchSingleEngine(ctx context.Context, engine string, req SearchRequest) (SearchResponse, error) {
+	targetURL := buildEngineSearchURL(p.opts, engine, req)
+	if targetURL == "" {
+		return SearchResponse{}, fmt.Errorf("unsupported search engine %q", engine)
+	}
+	release, err := p.acquireSearch(ctx)
+	if err != nil {
+		return SearchResponse{}, err
+	}
+	defer release()
+
+	inst, err := p.ensureBrowser(ctx)
+	if err != nil {
+		return SearchResponse{}, err
+	}
+	// Apply the per-engine timeout only after a searchSem slot is acquired and
+	// Chromium is running, so queued engines and cold startups do not exhaust an
+	// engine's page-load budget before navigation begins.
+	engineCtx, cancel := context.WithTimeout(ctx, p.opts.PerEngineTimeout)
+	defer cancel()
+	return p.searchOnEngine(engineCtx, inst, engine, targetURL, req)
 }
 
 func (p *HeadlessPool) searchOnEngine(ctx context.Context, inst *headlessInstance, engine, targetURL string, req SearchRequest) (SearchResponse, error) {
@@ -656,7 +702,7 @@ func startCDPEventLoop(ctx context.Context, client *cdpClient, target isolatedCD
 func (p *HeadlessPool) waitForLoadAndSettle(ctx context.Context, guard *cdpPageGuard, docResp *cdpDocResponse) error {
 	waitDeadline := time.Now().Add(p.opts.OpenTimeout)
 	if dl, ok := ctx.Deadline(); ok {
-		waitDeadline = dl.Add(-2 * time.Second)
+		waitDeadline = dl.Add(-1 * time.Second)
 	}
 	if waitFor := time.Until(waitDeadline); waitFor > 0 {
 		timer := time.NewTimer(waitFor)
@@ -766,7 +812,6 @@ func (p *HeadlessPool) runIsolatedPage(ctx context.Context, inst *headlessInstan
 		}
 		return PageObservation{}, nil, fmt.Errorf("navigation failed: %s", navResp.ErrorText)
 	}
-
 	if err := p.waitForLoadAndSettle(ctx, guard, docResp); err != nil {
 		return PageObservation{}, nil, err
 	}

@@ -92,15 +92,51 @@ func snapshotLinuxFrames(ctx context.Context, pythonBin, profileDir string, env 
 	return decoded.Running, string(encoded), nil
 }
 
+// waitLinuxEverydayBrowserSettle starts the everyday browser without a target
+// URL and waits until its restored AT-SPI frames settle so every user window is
+// excluded before CH4 opens its own --new-window.
+func waitLinuxEverydayBrowserSettle(ctx context.Context, executable, pythonBin, profileDir string, baseArgs, env []string) (string, error) {
+	coldCmd := exec.Command(executable, baseArgs...)
+	coldCmd.Env = env
+	if err := coldCmd.Start(); err != nil {
+		return "", fmt.Errorf("launch linux zero-CDP browser: %w", err)
+	}
+	go func() { _ = coldCmd.Wait() }()
+
+	deadline := time.Now().Add(everydayBrowserColdStartWait)
+	lastFrames := ""
+	stableSince := time.Time{}
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		running, frames, snapErr := snapshotLinuxFrames(ctx, pythonBin, profileDir, env)
+		if snapErr == nil && running {
+			if stableSince.IsZero() || frames != lastFrames {
+				lastFrames = frames
+				stableSince = time.Now()
+			} else if (frames != "" && time.Since(stableSince) >= everydayBrowserSettle) ||
+				(frames == "" && time.Since(stableSince) >= everydayBrowserEmptySettle) {
+				return frames, nil
+			}
+		}
+		if err := sleepWithContext(ctx, 200*time.Millisecond); err != nil {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("linux everyday browser did not finish restoring windows before timeout")
+}
+
 func openAndReadAnonymousWindow(ctx context.Context, executable, profileDir, targetURL, proxyURL string, env []string, isSERP bool) (windowSnapshot, error) {
-	return openAndReadZeroCDPWindow(ctx, executable, profileDir, anonymousWindowBrowserArgs(profileDir, targetURL, proxyURL), env, isSERP, false)
+	return openAndReadZeroCDPWindow(ctx, executable, profileDir, anonymousWindowBrowserArgs(profileDir, targetURL, proxyURL), nil, env, isSERP, false)
 }
 
 func openAndReadLoggedInWindow(ctx context.Context, executable, targetURL string, env []string) (windowSnapshot, error) {
-	return openAndReadZeroCDPWindow(ctx, executable, "everyday:"+strings.ToLower(filepath.Base(executable)), loggedInWindowBrowserArgs(targetURL), env, false, true)
+	profileDirName := everydayBrowserProfileDir(executable, env)
+	return openAndReadZeroCDPWindow(ctx, executable, "everyday:"+strings.ToLower(filepath.Base(executable)), loggedInWindowBrowserArgs(targetURL, profileDirName), loggedInWindowBaseArgs(profileDirName), env, false, true)
 }
 
-func openAndReadZeroCDPWindow(ctx context.Context, executable, profileDir string, args, env []string, isSERP, keepExisting bool) (windowSnapshot, error) {
+func openAndReadZeroCDPWindow(ctx context.Context, executable, profileDir string, args, coldStartArgs, env []string, isSERP, keepExisting bool) (windowSnapshot, error) {
 	pythonBin := linuxPythonExecutable()
 	if pythonBin == "" {
 		return windowSnapshot{}, fmt.Errorf("%w: python3 is required to read Linux browser accessibility tree", ErrDesktopUnavailable)
@@ -112,10 +148,18 @@ func openAndReadZeroCDPWindow(ctx context.Context, executable, profileDir string
 
 	excludeFrames := ""
 	if keepExisting {
-		var snapErr error
-		_, excludeFrames, snapErr = snapshotLinuxFrames(ctx, pythonBin, profileDir, browserEnv)
+		existingRunning, frames, snapErr := snapshotLinuxFrames(ctx, pythonBin, profileDir, browserEnv)
 		if snapErr != nil {
 			return windowSnapshot{}, snapErr
+		}
+		if existingRunning {
+			excludeFrames = frames
+		} else {
+			var settleErr error
+			excludeFrames, settleErr = waitLinuxEverydayBrowserSettle(ctx, executable, pythonBin, profileDir, coldStartArgs, browserEnv)
+			if settleErr != nil {
+				return windowSnapshot{}, settleErr
+			}
 		}
 	}
 
@@ -159,7 +203,8 @@ func openAndReadZeroCDPWindow(ctx context.Context, executable, profileDir string
 	if keepExisting {
 		closeFlag = "1"
 	}
-	// Pass pid=0 so read_window_linux.py matches solely by --user-data-dir=<profileDir>
+	// Pass pid=0 so read_window_linux.py matches by profileDir (either
+	// --user-data-dir=<profileDir> for CH3 or everyday:<binary> for CH4)
 	// without racing on browserCmd.Process or missing launcher wrapper children.
 	readerCmd := exec.CommandContext(ctx, pythonBin, "-u", "-c", readWindowLinuxScript,
 		"0", profileDir, budgetStr, serpFlag, excludeFrames, closeFlag)

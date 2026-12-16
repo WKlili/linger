@@ -301,7 +301,7 @@ describe("execution Context instructions", () => {
         webSearchKeyBackends: ["tavily", "exa"],
       })!;
       expect(withKeys).toContain(
-        "- Web search providers: the user connected tavily, exa. Prefer `teamhub web search` first for web searches (your built-in web search remains available as fallback if it fails).",
+        "- Web search providers: the user connected tavily, exa for `teamhub web search` (used directly when your runtime has no built-in web tools, or as fallback when built-in search/fetch fails or hits a login page; `teamhub web open` still uses direct local HTTP first).",
       );
       expect(staticPrefixBeforeMarker(withKeys)).toBe(
         staticPrefixBeforeMarker(withoutKeys),

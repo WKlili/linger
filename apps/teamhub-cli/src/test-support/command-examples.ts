@@ -132,6 +132,12 @@ export const commandExamples: Record<string, string[]> = {
   web_search: ["rust edition", "--limit", "3", "--recency", "month"],
   web_open: ["https://example.com/page", "--backend", "tavily"],
   list_web_backends: ["--backend", "tavily"],
+  configure_web_local_search: [
+    "--sources",
+    "google,bing,baidu",
+    "--limit",
+    "10",
+  ],
   connect_web_backend: ["tavily"],
   read_computer_permissions: [],
   request_computer_permission: ["--permissions", "screen_recording"],

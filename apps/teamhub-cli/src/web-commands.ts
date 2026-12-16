@@ -19,6 +19,19 @@ const searchBackends = keyBackends;
 const openBackends = ["direct", "tavily", "firecrawl", "exa"] as const;
 const providerOpenOrder = ["firecrawl", "tavily", "exa"] as const;
 const recencies = ["day", "week", "month", "year"] as const;
+const localSearchEngines = [
+  "google",
+  "bing",
+  "baidu",
+  "brave_web",
+  "sogou",
+  "yahoo",
+  "yandex",
+] as const;
+const localFreeSearchSources = ["duckduckgo", "you"] as const;
+const defaultLocalSearchSources = ["google", "bing", "baidu"] as const;
+const defaultLocalFreeSources = ["duckduckgo", "you"] as const;
+const localMultiSearchDeadlineMs = 15_000;
 const names: Record<string, string> = {
   tavily: "Tavily",
   brave: "Brave Search",
@@ -91,6 +104,10 @@ function webFailure(error: unknown): never {
       throw authored(
         `The ${name} account has no credit or quota left. ${readyHint(details)}`,
       );
+    case "local_search_disabled":
+      throw authored(
+        "Local browser and free-source web search is turned off for your account. Re-enable it with teamhub web config --enabled true or connect a search provider with teamhub web connect <tavily|brave|firecrawl|exa>.",
+      );
     case "provider_rate_limited":
       throw authored(
         `${name} is rate limiting web search. ${
@@ -152,11 +169,89 @@ function normalizeFallbackSearchResults(raw: unknown): Json[] {
   return results;
 }
 
+interface LocalSearchConfig {
+  readonly enabled: boolean;
+  readonly sources: readonly string[];
+  readonly free_sources: readonly string[];
+  readonly limit: number;
+}
+
+function parseLocalSearchConfig(raw: unknown): LocalSearchConfig | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const enabled = typeof rec.enabled === "boolean" ? rec.enabled : true;
+  const sources = Array.isArray(rec.sources)
+    ? rec.sources.filter(
+        (s): s is string =>
+          typeof s === "string" &&
+          (localSearchEngines as readonly string[]).includes(s),
+      )
+    : [...defaultLocalSearchSources];
+  const freeSources = Array.isArray(rec.free_sources)
+    ? rec.free_sources.filter(
+        (s): s is string =>
+          typeof s === "string" &&
+          (localFreeSearchSources as readonly string[]).includes(s),
+      )
+    : [...defaultLocalFreeSources];
+  const limit =
+    typeof rec.limit === "number" &&
+    Number.isInteger(rec.limit) &&
+    rec.limit >= 1 &&
+    rec.limit <= 20
+      ? rec.limit
+      : 10;
+  return {
+    enabled,
+    sources: sources.length > 0 ? sources : [...defaultLocalSearchSources],
+    free_sources: freeSources,
+    limit,
+  };
+}
+
+async function postSearchFallbackNotice(
+  context: CommandExecutionContext,
+  triggerError: CliError,
+  enginesUsed: readonly string[],
+): Promise<void> {
+  // Older TeamHub servers already posted a tip card on the failed search call.
+  if (triggerError.details.tip_posted !== undefined) return;
+  const kind =
+    triggerError.code.toLowerCase() === "search_quota_exhausted"
+      ? "quota_tip"
+      : "setup_tip";
+  try {
+    await teamHubData(
+      context.client.api.POST("/api/agent/v1/web/search-notices", {
+        body: {
+          kind,
+          ...(typeof triggerError.details.backend === "string" &&
+          triggerError.details.backend
+            ? { backend: triggerError.details.backend }
+            : {}),
+          ...(enginesUsed.length > 0 ? { engines_used: [...enginesUsed] } : {}),
+        } as never,
+      }),
+    );
+  } catch {
+    // Notice posting is best-effort and must never lose returned search results.
+  }
+}
+
 async function runLocalSearchFallback(
   input: Json,
   context: CommandExecutionContext,
   triggerError: CliError,
 ): Promise<Json> {
+  const localConfig = parseLocalSearchConfig(triggerError.details.local_search);
+  if (localConfig && !localConfig.enabled) {
+    throw new CliError(
+      "local_search_disabled",
+      "Local browser and free-source web search is turned off for your account. Re-enable it with teamhub web config --enabled true or connect a search provider with teamhub web connect <tavily|brave|firecrawl|exa>.",
+      { local_search: localConfig },
+    );
+  }
+
   const bridge = await loadDaemonWebBridge(
     context.webAccessConfigPath,
     context.fetch,
@@ -174,19 +269,34 @@ async function runLocalSearchFallback(
     );
   }
 
+  const effectiveLimit =
+    typeof input.limit === "number" ? input.limit : (localConfig?.limit ?? 10);
+  const supportsMultiEngine = bridge.capabilities.includes(
+    "multi_engine_search",
+  );
   const baseReq = {
     query: String(input.query),
-    ...(typeof input.limit === "number" ? { limit: input.limit } : {}),
+    limit: effectiveLimit,
     ...(typeof input.recency === "string" ? { recency: input.recency } : {}),
     ...(Array.isArray(input.sites)
       ? { sites: input.sites.filter((s): s is string => typeof s === "string") }
       : {}),
   };
 
-  // S6: Local anonymous Headless search (Google 5s -> Bing).
+  // S6: Local anonymous Headless search (multi-engine + parallel local free
+  // sources when supported by the Daemon, or legacy Google 5s -> Bing).
   const headless = await bridge.search({
     ...baseReq,
     channel: "anonymous_headless",
+    ...(supportsMultiEngine
+      ? {
+          sources: localConfig?.sources ?? [...defaultLocalSearchSources],
+          free_sources: localConfig?.free_sources ?? [
+            ...defaultLocalFreeSources,
+          ],
+          deadline_ms: localMultiSearchDeadlineMs,
+        }
+      : {}),
   });
   if (!headless.ok) {
     if (headless.code === "browser_unavailable") {
@@ -203,9 +313,30 @@ async function runLocalSearchFallback(
     );
   }
 
-  // S7: Results or clean 0 results without captcha -> return immediately.
+  // S7: Results or clean 0 results without captcha/error -> return immediately.
+  if (headless.data.signal === "error") {
+    throw new CliError(
+      "capability_unavailable",
+      "All local search sources failed to return a response. Retry later or connect a search provider with teamhub web connect <tavily|brave|firecrawl|exa>.",
+      { reason: "local_search_failed" },
+    );
+  }
   if (headless.data.signal !== "captcha") {
-    return { results: normalizeFallbackSearchResults(headless.data.results) };
+    const results = normalizeFallbackSearchResults(headless.data.results);
+    const multiEngines =
+      Array.isArray(headless.data.engines_used) &&
+      headless.data.engines_used.length > 0
+        ? headless.data.engines_used
+        : undefined;
+    const noticeEngines =
+      multiEngines ?? (headless.data.engine ? [headless.data.engine] : []);
+    if (results.length > 0) {
+      await postSearchFallbackNotice(context, triggerError, noticeEngines);
+    }
+    return {
+      results,
+      ...(multiEngines ? { engines_used: multiEngines } : {}),
+    };
   }
 
   // S7 -> S8: Captcha encountered in headless mode -> retry in anonymous zero-CDP window.
@@ -228,9 +359,25 @@ async function runLocalSearchFallback(
     );
   }
 
-  // S9: Clean results return; persistent captcha becomes a human blocker.
+  // S9: Clean results return; error or persistent captcha fails explicitly.
+  if (win.data.signal === "error") {
+    throw new CliError(
+      "capability_unavailable",
+      "Local browser window search failed to return a response. Retry later or connect a search provider with teamhub web connect <tavily|brave|firecrawl|exa>.",
+      { reason: "local_search_failed" },
+    );
+  }
   if (win.data.signal !== "captcha") {
-    return { results: normalizeFallbackSearchResults(win.data.results) };
+    const results = normalizeFallbackSearchResults(win.data.results);
+    const enginesUsed = win.data.engine ? [win.data.engine] : [];
+    if (results.length > 0) {
+      await postSearchFallbackNotice(context, triggerError, enginesUsed);
+    }
+    return {
+      results,
+      ...(enginesUsed.length > 0 ? { engines_used: enginesUsed } : {}),
+      channel: win.data.channel || "anonymous_window",
+    };
   }
   throw new CliError(
     "page_unreadable",
@@ -339,9 +486,10 @@ async function openLoggedInPage(
     );
   }
 
-  // L5 -> L6: Daemon re-verifies grant directly with TeamHub, reads in the
-  // persistent zero-CDP Agent browser window, and records the Room audit
-  // receipt from the Daemon enforcement boundary. NEVER falls back to CDP.
+  // L5 -> L6: Daemon re-verifies grant directly with TeamHub, reads in a
+  // dedicated zero-CDP window of the user's everyday local browser, and
+  // records the Room audit receipt from the Daemon enforcement boundary.
+  // NEVER falls back to CDP.
   const opened = await bridge.loginOpen({
     url: targetUrl,
     tenant_id: tenantId,
@@ -776,7 +924,11 @@ const webSearch: CommandDefinition = {
   },
   outputSchema: {
     type: "object",
-    properties: { results: { type: "array", items: searchResultSchema } },
+    properties: {
+      results: { type: "array", items: searchResultSchema },
+      engines_used: { type: "array", items: { type: "string" } },
+      channel: { type: "string" },
+    },
     required: ["results"],
   },
   normalize: async (args) => {
@@ -818,29 +970,52 @@ const webSearch: CommandDefinition = {
   execute: async (input, context) => {
     const namedBackend =
       typeof input.backend === "string" && input.backend.length > 0;
-    try {
+    const callSearch = async (body: Json) => {
       const result = (await teamHubData(
         context.client.api.POST("/api/agent/v1/web/search", {
-          body: input as never,
+          body: body as never,
         }),
       )) as Json;
       return { results: Array.isArray(result.results) ? result.results : [] };
+    };
+    try {
+      return await callSearch(
+        namedBackend ? input : { ...input, client_fallback_receipt: true },
+      );
     } catch (error) {
+      // Older TeamHub servers decode /web/search with DisallowUnknownFields
+      // and reject client_fallback_receipt with 400 invalid_input. Retry once
+      // without the flag so a newer CLI stays compatible with older servers.
+      let finalError: unknown = error;
       if (
         !namedBackend &&
         error instanceof CliError &&
-        hasNextAction(error.details, "browser_search")
+        error.code.toLowerCase() === "invalid_input" &&
+        error.details.http_status === 400 &&
+        error.details.backend === undefined
       ) {
-        return runLocalSearchFallback(input, context, error);
+        try {
+          return await callSearch(input);
+        } catch (retryError) {
+          finalError = retryError;
+        }
       }
-      webFailure(error);
+      if (
+        !namedBackend &&
+        finalError instanceof CliError &&
+        finalError.code.toLowerCase() !== "local_search_disabled" &&
+        hasNextAction(finalError.details, "browser_search")
+      ) {
+        return runLocalSearchFallback(input, context, finalError);
+      }
+      webFailure(finalError);
     }
   },
   render: (result) => {
     const results = result.results as Json[];
     if (!results.length)
       return "No results. Try a shorter query, drop --recency or --site, or another ready backend from teamhub web list.";
-    return results
+    const formatted = results
       .map((item, index) =>
         [
           `${index + 1}. ${line(item.title) || line(item.url)}`,
@@ -852,6 +1027,28 @@ const webSearch: CommandDefinition = {
         ].join("\n"),
       )
       .join("\n\n");
+    const used = Array.isArray(result.engines_used)
+      ? result.engines_used.filter((s): s is string => typeof s === "string")
+      : [];
+    if (used.length === 0) return formatted;
+    const browserUsed = used.filter((s) =>
+      (localSearchEngines as readonly string[]).includes(s),
+    );
+    const freeUsed = used.filter((s) =>
+      (localFreeSearchSources as readonly string[]).includes(s),
+    );
+    const sourceParts: string[] = [];
+    const browserChannelLabel =
+      result.channel === "anonymous_window"
+        ? "browser window"
+        : "headless browser";
+    if (browserUsed.length > 0)
+      sourceParts.push(`${browserChannelLabel}: ${browserUsed.join(", ")}`);
+    if (freeUsed.length > 0)
+      sourceParts.push(`local HTTP free: ${freeUsed.join(", ")}`);
+    return sourceParts.length > 0
+      ? `${formatted}\n\nSources: local (${sourceParts.join("; ")})`
+      : formatted;
   },
 };
 
@@ -998,6 +1195,7 @@ const webList: CommandDefinition = {
       default_open: { type: "string" },
       allow_provider_open: { type: "boolean" },
       can_save_keys: { type: "boolean" },
+      local_search: { type: "object" },
       backends: { type: "array", items: { type: "object" } },
     },
     required: ["default_open", "backends"],
@@ -1048,8 +1246,13 @@ const webList: CommandDefinition = {
       typeof result.allow_provider_open === "boolean"
         ? ` Provider open fallback: ${result.allow_provider_open ? "enabled" : "disabled"}.`
         : "";
+    const localCfg = parseLocalSearchConfig(result.local_search);
+    const localLine = localCfg
+      ? `Local search: ${localCfg.enabled ? "enabled" : "disabled"} (engines: ${localCfg.sources.join(", ")}; parallel free: ${localCfg.free_sources.length ? localCfg.free_sources.join(", ") : "none"}; limit: ${localCfg.limit}). Configure with teamhub web config.`
+      : "";
     return [
       `Default search: ${defaultSearch}. Default open: ${line(result.default_open)}.${providerOpen}`,
+      ...(localLine ? [localLine] : []),
       ...rows,
       ...(backends.some((item) => item.status !== "ready")
         ? [
@@ -1118,9 +1321,185 @@ const webConnect: CommandDefinition = {
   },
 };
 
+function parseCommaList<T extends string>(
+  raw: string,
+  allowed: readonly T[],
+  flagName: string,
+  opts: { allowNone?: boolean; minItems?: number; maxItems?: number } = {},
+): T[] {
+  const trimmed = raw.trim().toLowerCase();
+  if (opts.allowNone && (trimmed === "none" || trimmed === "")) {
+    return [];
+  }
+  const parts = trimmed
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (opts.minItems !== undefined && parts.length < opts.minItems) {
+    usage(
+      `${flagName} requires at least ${opts.minItems} value from ${allowed.join(", ")}.`,
+    );
+  }
+  if (opts.maxItems !== undefined && parts.length > opts.maxItems) {
+    usage(`${flagName} accepts at most ${opts.maxItems} values.`);
+  }
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const part of parts) {
+    if (!(allowed as readonly string[]).includes(part)) {
+      usage(
+        `${flagName} contains unsupported value "${part}"; allowed: ${allowed.join(", ")}.`,
+      );
+    }
+    if (seen.has(part)) {
+      usage(`${flagName} contains duplicate value "${part}".`);
+    }
+    seen.add(part);
+    out.push(part as T);
+  }
+  return out;
+}
+
+const webConfig: CommandDefinition = {
+  command: ["web", "config"],
+  toolName: "configure_web_local_search",
+  operationId: false,
+  description:
+    "View or update the Human's local web search settings (enabled, local browser engines, parallel free sources, and default result count).",
+  readOnly: false,
+  usage: [
+    "teamhub web config [--enabled true|false] [--sources google,bing,baidu] [--free-sources duckduckgo,you|none] [--limit 1-20]",
+  ],
+  options: {
+    "--enabled": flag("Enable or disable local search fallback (true|false)."),
+    "--sources": flag(
+      "Comma-separated local browser search engines (at least 1): google, bing, baidu, brave_web, sogou, yahoo, yandex.",
+    ),
+    "--free-sources": flag(
+      "Comma-separated parallel keyless free sources run locally (duckduckgo, you), or none to disable.",
+    ),
+    "--limit": flag("Default results per local search (1-20)."),
+  },
+  notes: [
+    "Run with no flags to view the current local search settings.",
+    "Writes require a direct Human-initiated chat turn and post a lightweight confirmation notice in the Room.",
+  ],
+  examples: [
+    "teamhub web config",
+    "teamhub web config --sources google,bing,baidu,sogou --limit 15",
+    "teamhub web config --free-sources none --enabled true",
+  ],
+  inputSchema: {
+    type: "object",
+    properties: {
+      enabled: { type: "boolean" },
+      sources: {
+        type: "array",
+        minItems: 1,
+        maxItems: 7,
+        items: { enum: [...localSearchEngines] },
+      },
+      free_sources: {
+        type: "array",
+        maxItems: 2,
+        items: { enum: [...localFreeSearchSources] },
+      },
+      limit: { type: "integer", minimum: 1, maximum: 20 },
+    },
+    additionalProperties: false,
+  },
+  outputSchema: {
+    type: "object",
+    properties: {
+      enabled: { type: "boolean" },
+      sources: { type: "array", items: { type: "string" } },
+      free_sources: { type: "array", items: { type: "string" } },
+      limit: { type: "integer" },
+      available_engines: { type: "array", items: { type: "string" } },
+      available_free_sources: { type: "array", items: { type: "string" } },
+      max_engines: { type: "integer" },
+    },
+    required: [
+      "enabled",
+      "sources",
+      "free_sources",
+      "limit",
+      "available_engines",
+      "available_free_sources",
+      "max_engines",
+    ],
+  },
+  normalize: async (args) => {
+    assertPositionals(args, 0);
+    const input: Json = {};
+    const enabledText = option(args, "--enabled");
+    if (enabledText !== undefined) {
+      const lower = enabledText.trim().toLowerCase();
+      if (lower === "true") input.enabled = true;
+      else if (lower === "false") input.enabled = false;
+      else usage("--enabled must be true or false.");
+    }
+    const sourcesText = option(args, "--sources");
+    if (sourcesText !== undefined) {
+      input.sources = parseCommaList(
+        sourcesText,
+        localSearchEngines,
+        "--sources",
+        { minItems: 1, maxItems: localSearchEngines.length },
+      );
+    }
+    const freeSourcesText = option(args, "--free-sources");
+    if (freeSourcesText !== undefined) {
+      input.free_sources = parseCommaList(
+        freeSourcesText,
+        localFreeSearchSources,
+        "--free-sources",
+        { allowNone: true, maxItems: 2 },
+      );
+    }
+    const limitText = option(args, "--limit");
+    if (limitText !== undefined) {
+      const limit = Number(limitText);
+      if (!/^\d+$/u.test(limitText) || limit < 1 || limit > 20) {
+        usage("--limit must be an integer from 1 to 20.");
+      }
+      input.limit = limit;
+    }
+    return { input };
+  },
+  execute: async (input, context) =>
+    call(
+      context.client.api.POST("/api/agent/v1/web/local-search/config", {
+        body: input as never,
+      }),
+    ),
+  render: (result) => {
+    const sources = Array.isArray(result.sources)
+      ? result.sources.map(line)
+      : [];
+    const freeSources = Array.isArray(result.free_sources)
+      ? result.free_sources.map(line)
+      : [];
+    const available = Array.isArray(result.available_engines)
+      ? result.available_engines.map(line)
+      : [];
+    return [
+      "Local search settings:",
+      `Enabled: ${result.enabled === false ? "false" : "true"}`,
+      `Browser engines: ${sources.length ? sources.join(", ") : "none"}`,
+      `Parallel free sources: ${freeSources.length ? freeSources.join(", ") : "none"}`,
+      `Results per search: ${line(result.limit)}`,
+      ...(available.length
+        ? [`Available engines: ${available.join(", ")}`]
+        : []),
+    ].join("\n");
+  },
+};
+
 export const webCommandDefinitions: readonly CommandDefinition[] = [
   webSearch,
   webOpen,
   webList,
+  webConfig,
   webConnect,
 ];

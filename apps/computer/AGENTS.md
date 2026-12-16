@@ -593,13 +593,20 @@
   `0600` `<StateDirectory>/runtime/web-access.json` and forwarded to Agent
   Runtime environments as `LINGER_WEB_ACCESS_CONFIG`, with
   `LINGER_WEB_ACCESS_CONFIG/p` in `WSLENV` on Windows):
-  - **CH2 (`anonymous_headless`)**: lazily starts one system Chrome/Edge/Chromium
-    in `--headless=new --incognito` on a throwaway Snap-safe profile deleted on
-    idle exit or shutdown, serves per-request isolated CDP BrowserContexts
-    (capped at 3 concurrent), routes all browser traffic through a shared
-    loopback HTTP/CONNECT proxy (`publicProxy`) backed by `publicOnlyDialContext`
-    (`--proxy-bypass-list=<-loopback>`, `--disable-quic`, non-proxied WebRTC UDP
-    disabled), and searches Google (5 s reachability timeout) with Bing fallback.
+  - **CH2 (`anonymous_headless` + `multi_engine_search`)**: lazily starts one
+    system Chrome/Edge/Chromium in `--headless=new --incognito` on a throwaway
+    Snap-safe profile deleted on idle exit or shutdown, serves per-request
+    isolated CDP BrowserContexts with separate open (`openSem`) and search
+    (`searchSem`, max 3 concurrent pages) semaphore lanes so multi-engine
+    searches never starve page-open requests, routes all browser traffic
+    through a shared loopback HTTP/CONNECT proxy (`publicProxy`) backed by
+    `publicOnlyDialContext` (`--proxy-bypass-list=<-loopback>`, `--disable-quic`,
+    non-proxied WebRTC UDP disabled), and supports parallel multi-engine local
+    search (up to 7 engines: `google`, `bing`, `baidu`, `brave_web`, `sogou`,
+    `yahoo`, `yandex`) merged concurrently with local HTTP keyless free sources
+    (`duckduckgo`, `you`) run directly from the user's own IP (zero browser
+    slots, zero TeamHub egress), with consensus + RRF ranking and
+    opaque-redirect-safe deduplication.
   - **CH3 (`anonymous_window`)**: opens a single throwaway zero-CDP real
     desktop browser window (never passing `--remote-debugging-port` or
     `--remote-debugging-pipe`), routes all traffic through the same loopback

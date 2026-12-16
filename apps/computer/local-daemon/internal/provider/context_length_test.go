@@ -205,6 +205,28 @@ func TestPiByokKeepsManagedContextWindow(t *testing.T) {
 	}
 }
 
+func TestCodexOpenAIAuthProxyCountsAsSubscriptionLink(t *testing.T) {
+	server, hits := gatewayServer(t, "/models", "")
+	home := t.TempDir()
+	writeGatewayFile(t, filepath.Join(home, "models_cache.json"),
+		`{"fetched_at":"2026-12-08T09:00:00Z","models":[{"slug":"gpt-6.2-sol","context_window":400000}]}`)
+	writeGatewayFile(t, filepath.Join(home, "config.toml"), `
+model_provider = "custom"
+web_search = "live"
+[model_providers.custom]
+name = "OpenAI"
+base_url = "`+server.URL+`"
+wire_api = "responses"
+requires_openai_auth = true
+`)
+	models := resolveContextLengths(t, "codex", map[string]string{"CODEX_HOME": home}, runtimeModels("gpt-6.2-sol"))
+	assertContextWindows(t, models, map[string]int{"gpt-6.2-sol": 400000})
+	assertLinks(t, models, map[string]string{"gpt-6.2-sol": linkSubscription})
+	if hits.Load() != 0 {
+		t.Fatalf("an OpenAI-auth proxy listed gateway models %d times", hits.Load())
+	}
+}
+
 func TestPiContextWindowsComeFromEachModelsProviderGateway(t *testing.T) {
 	signed, signedHits := gatewayServer(t, "/v1/models", "Bearer pi-secret")
 	unsigned, unsignedHits := gatewayServer(t, "/models", "")

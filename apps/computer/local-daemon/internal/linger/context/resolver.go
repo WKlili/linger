@@ -67,11 +67,11 @@ type RegistrationBinding struct {
 const claudeWebToolGuide = `Web tools: WebSearch searches the web and WebFetch reads one page. They are loaded on demand: before the first call, load them with ToolSearch (query "select:WebSearch,WebFetch").`
 
 // teamHubWebFallback follows a subscription Runtime's own web tools, which it
-// is told to use first.
-const teamHubWebFallback = "If that fails, or if built-in fetch hits a login page or empty content, use `teamhub web search <query>` and `teamhub web open <url>` (connected search providers and local browser fallback)."
+// is told to use first regardless of connected search API keys.
+const teamHubWebFallback = "If that fails, or if built-in fetch hits a login page or empty content, use `teamhub web search <query>` and `teamhub web open <url>` (connected search providers and local browser fallback); use `teamhub web config` when the user asks to view or change local search settings."
 
 // teamHubWebToolGuide is the web access of Pi and of a Runtime on an API link.
-const teamHubWebToolGuide = "Web tools: search the web with `teamhub web search <query>` and read one page as Markdown with `teamhub web open <url>`; `teamhub web list` shows connected search providers and which are ready, and searches fall back to this computer's anonymous browser when no API key succeeds. Run `teamhub web search --help` for filters. When the user explicitly asks to search in a browser or their local browser, use the browser in computer.ui_exec instead."
+const teamHubWebToolGuide = "Web tools: search the web with `teamhub web search <query>` and read one page as Markdown with `teamhub web open <url>`; `teamhub web list` shows connected search providers and local search settings, `teamhub web config` views or updates local search engines and result count, and searches fall back to this computer's local search when no API key succeeds. Run `teamhub web search --help` for filters. When the user explicitly asks to search in a browser or their local browser, use the browser in computer.ui_exec instead."
 
 // explicitBrowserSearchOverride keeps ordinary lookups on fast search tools
 // while ensuring explicit browser/local-browser search requests actually drive
