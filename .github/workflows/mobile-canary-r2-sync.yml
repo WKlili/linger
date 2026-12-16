@@ -1,6 +1,10 @@
 name: Mobile Canary R2 sync
 
 on:
+  push:
+    branches: [canary]
+    paths:
+      - "scripts/ci/mobile-canary-sync.json"
   workflow_dispatch:
     inputs:
       channel:
@@ -48,7 +52,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: mobile-canary-r2-sync-${{ inputs.channel }}
+  group: mobile-canary-r2-sync
   cancel-in-progress: false
 
 jobs:
@@ -81,20 +85,52 @@ jobs:
           AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
           CANARY_R2_BUCKET: ${{ secrets.CANARY_R2_BUCKET }}
           CANARY_R2_ENDPOINT: ${{ secrets.CANARY_R2_ENDPOINT }}
-          MOBILE_CHANNEL: ${{ inputs.channel }}
-          MOBILE_VERSION: ${{ inputs.version }}
-          IOS_BUILD: ${{ inputs.ios_build }}
-          ANDROID_BUILD: ${{ inputs.android_build }}
-          GIT_COMMIT: ${{ inputs.commit }}
-          APK_URL: ${{ inputs.apk_url }}
-          EAS_IOS_BUILD_ID: ${{ inputs.eas_ios_build_id }}
-          EAS_ANDROID_BUILD_ID: ${{ inputs.eas_android_build_id }}
-          RELEASE_NOTES: ${{ inputs.notes }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_IOS_BUILD: ${{ inputs.ios_build }}
+          INPUT_ANDROID_BUILD: ${{ inputs.android_build }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+          INPUT_APK_URL: ${{ inputs.apk_url }}
+          INPUT_EAS_IOS_BUILD_ID: ${{ inputs.eas_ios_build_id }}
+          INPUT_EAS_ANDROID_BUILD_ID: ${{ inputs.eas_android_build_id }}
+          INPUT_NOTES: ${{ inputs.notes }}
         shell: bash
         run: |
           set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            eval "$(node -e '
+              const fs = require("fs");
+              const cfg = JSON.parse(fs.readFileSync("scripts/ci/mobile-canary-sync.json", "utf8"));
+              const entries = {
+                MOBILE_CHANNEL: cfg.channel || "canary",
+                MOBILE_VERSION: String(cfg.version || ""),
+                IOS_BUILD: String(cfg.iosBuild || ""),
+                ANDROID_BUILD: String(cfg.androidBuild || ""),
+                GIT_COMMIT: String(cfg.commit || ""),
+                APK_URL: String(cfg.apkUrl || ""),
+                EAS_IOS_BUILD_ID: String(cfg.easIosBuildId || ""),
+                EAS_ANDROID_BUILD_ID: String(cfg.easAndroidBuildId || ""),
+                RELEASE_NOTES: String(cfg.notes || ""),
+              };
+              for (const [k, v] of Object.entries(entries)) {
+                console.log(`export ${k}=${JSON.stringify(v)}`);
+              }
+            ')"
+          else
+            export MOBILE_CHANNEL="$INPUT_CHANNEL"
+            export MOBILE_VERSION="$INPUT_VERSION"
+            export IOS_BUILD="$INPUT_IOS_BUILD"
+            export ANDROID_BUILD="$INPUT_ANDROID_BUILD"
+            export GIT_COMMIT="$INPUT_COMMIT"
+            export APK_URL="$INPUT_APK_URL"
+            export EAS_IOS_BUILD_ID="$INPUT_EAS_IOS_BUILD_ID"
+            export EAS_ANDROID_BUILD_ID="$INPUT_EAS_ANDROID_BUILD_ID"
+            export RELEASE_NOTES="$INPUT_NOTES"
+          fi
+
           if [[ "$APK_URL" != https://expo.dev/artifacts/eas/*.apk ]]; then
-            echo "::error::apk_url must be an https://expo.dev/artifacts/eas/*.apk URL"
+            echo "::error::apkUrl must be an https://expo.dev/artifacts/eas/*.apk URL"
             exit 1
           fi
 
@@ -176,7 +212,7 @@ jobs:
             --content-type "application/json; charset=utf-8"
 
       - name: Refresh Canary R2 download portal index.html
-        if: ${{ inputs.refresh_portal }}
+        if: ${{ github.event_name == 'push' || inputs.refresh_portal }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CANARY_R2_ACCESS_KEY_ID }}
