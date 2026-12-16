@@ -202,6 +202,44 @@ func (e Executor) SyncPiCompactionSettings(spec OperationSpec) {
 	syncOverride()
 }
 
+// PiSessionHasHistory reports whether the Pi session for spec already has
+// persisted conversation history on disk. Resolution and I/O errors fail closed
+// (true) so speculative cold-Room warm-ups stay conservative.
+func (e Executor) PiSessionHasHistory(spec OperationSpec) bool {
+	if spec.Provider != "pi" {
+		return false
+	}
+	env := cloneEnvironment(spec.Environment)
+	if env == nil {
+		env = make(map[string]string, 1)
+	}
+	hasRoot := false
+	for k, v := range env {
+		if strings.EqualFold(k, "LINGER_PI_SESSION_ROOT") && strings.TrimSpace(v) != "" {
+			hasRoot = true
+			break
+		}
+	}
+	if !hasRoot {
+		homePath, err := localworkspace.RuntimeHomePath(e.RuntimeHomeRoot, localworkspace.RuntimeHomeIdentity{
+			TenantID: spec.TenantID, OwnerActorID: spec.OwnerActorID, AgentID: spec.AgentID,
+			ScopeID: spec.ScopeID, ProviderType: spec.Provider,
+		})
+		if err != nil {
+			return true
+		}
+		env["LINGER_PI_SESSION_ROOT"] = filepath.Join(homePath, "sessions")
+	}
+	return native.PiSessionHasHistory(
+		native.Profile{Env: env},
+		native.RunSpec{
+			Dir:             spec.WorkingDirectory,
+			ResumeID:        spec.ResumeSessionID,
+			AssignSessionID: spec.CreateProviderSessionID,
+		},
+	)
+}
+
 type Result struct {
 	Diagnostics native.RuntimeFailureDiagnostics
 	FailureCode string

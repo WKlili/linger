@@ -63,6 +63,7 @@ import { ContextAdmission } from "./lifecycle-coordinator.js";
 import {
   ProviderSessionInspectionError,
   runtimeSessionAwaitsFirstRun,
+  type ProviderPresencePrepareOptions,
   type RuntimeExecutionFailure,
   type RuntimeSession,
 } from "./provider.js";
@@ -1396,7 +1397,7 @@ export class ContextExecutor<TRuntimeSettings> {
    * Advisory, never throws: after a Room-presence activation, start the
    * Provider early for an active, idle Runtime with no accepted input.
    */
-  prestartProviderForPresence(): void {
+  prestartProviderForPresence(options?: ProviderPresencePrepareOptions): void {
     const runtime = this.#activatedRuntime;
     if (
       !this.isRuntimeReady() ||
@@ -1406,7 +1407,11 @@ export class ContextExecutor<TRuntimeSettings> {
     ) {
       return;
     }
-    runtime.provider.prepareForPresence?.(runtime.runtimeSession);
+    if (options?.warmPrefix) {
+      runtime.provider.prepareForPresence?.(runtime.runtimeSession, options);
+    } else {
+      runtime.provider.prepareForPresence?.(runtime.runtimeSession);
+    }
   }
 
   /** Wakes an active Runtime after durable work arrives outside it. */

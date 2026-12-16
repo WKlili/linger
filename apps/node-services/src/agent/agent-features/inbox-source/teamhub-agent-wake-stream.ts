@@ -34,7 +34,10 @@ export function createTeamHubAgentWakeStream(options: {
     stateRevision: string,
   ) => void | Promise<void>;
   /** Best-effort presence hint; must only enqueue work, never wait for it. */
-  readonly onContextPrepare?: (contextKey: string) => void;
+  readonly onContextPrepare?: (
+    contextKey: string,
+    options?: ContextPrepareHintOptions,
+  ) => void;
   /** A commit may have made a Task claimable; must never wait. */
   readonly onTaskClaimable?: () => void;
   readonly onReconcile: () => void | Promise<void>;
@@ -183,20 +186,24 @@ export function createTeamHubAgentWakeStream(options: {
         return true;
       }
       if (event === "context.prepare") {
-        let contextKey: string;
+        let hint: ContextPrepareHint;
         try {
-          contextKey = parseContextHint(data);
+          hint = parseContextPrepareHint(data);
         } catch {
           return false;
         }
         // It carries no work, so it bypasses the ordered Context queue. The
         // only failure boundary: a closed manager or malformed key drops it.
         try {
-          options.onContextPrepare?.(contextKey);
+          if (hint.warmPrefix) {
+            options.onContextPrepare?.(hint.contextKey, { warmPrefix: true });
+          } else {
+            options.onContextPrepare?.(hint.contextKey);
+          }
         } catch (error) {
           logger.log("warn", "agent_wake_stream.hint_failed", {
             event,
-            contextKey,
+            contextKey: hint.contextKey,
             error,
           });
         }
@@ -283,13 +290,33 @@ export const parseContextChanged = (data: string): ContextChange => {
   return Object.freeze({ contextKey, stateRevision });
 };
 
-/** context.prepare, run.queued and run.steered carry only the Context key. */
-export function parseContextHint(data: string): string {
+export interface ContextPrepareHintOptions {
+  readonly warmPrefix?: boolean;
+}
+
+export interface ContextPrepareHint {
+  readonly contextKey: string;
+  readonly warmPrefix: boolean;
+}
+
+/** context.prepare carries the Context key and optional warm_prefix flag. */
+export function parseContextPrepareHint(data: string): ContextPrepareHint {
   const value: unknown = JSON.parse(data);
   if (typeof value !== "object" || value === null || Array.isArray(value))
     throw new TypeError("Context hint identity is invalid");
-  const { context_key: contextKey } = value as Record<string, unknown>;
+  const { context_key: contextKey, warm_prefix: warmPrefix } = value as Record<
+    string,
+    unknown
+  >;
   if (!validIdentity(contextKey))
     throw new TypeError("Context hint identity is invalid");
-  return contextKey;
+  return Object.freeze({
+    contextKey,
+    warmPrefix: warmPrefix === true,
+  });
+}
+
+/** context.prepare, run.queued and run.steered carry only the Context key. */
+export function parseContextHint(data: string): string {
+  return parseContextPrepareHint(data).contextKey;
 }

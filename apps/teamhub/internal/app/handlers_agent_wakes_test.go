@@ -74,6 +74,18 @@ func TestStreamAgentWakes(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Context refresh event was not flushed")
 	}
+	broker.Publish(realtime.Event{Topic: realtime.AgentInboxWakeTopic, Kind: realtime.ContextPrepareKind, ContextKey: "context-browse"})
+	select {
+	case <-recorder.flushed:
+	case <-time.After(time.Second):
+		t.Fatal("Context browse prepare event was not flushed")
+	}
+	broker.Publish(realtime.Event{Topic: realtime.AgentInboxWakeTopic, Kind: realtime.ContextPrepareComposeKind, ContextKey: "context-compose"})
+	select {
+	case <-recorder.flushed:
+	case <-time.After(time.Second):
+		t.Fatal("Context compose prepare event was not flushed")
+	}
 	cancel()
 	select {
 	case <-done:
@@ -91,5 +103,11 @@ func TestStreamAgentWakes(t *testing.T) {
 	if !strings.Contains(body, "event: run.queued\ndata: {\"context_key\":\"context-1\"}") ||
 		!strings.Contains(body, "event: run.steered\ndata: {\"context_key\":\"context-2\"}") {
 		t.Fatalf("missing run hints: %q", body)
+	}
+	if !strings.Contains(body, "event: context.prepare\ndata: {\"context_key\":\"context-browse\"}\n\n") {
+		t.Fatalf("missing browse context.prepare event without warm_prefix: %q", body)
+	}
+	if !strings.Contains(body, "event: context.prepare\ndata: {\"context_key\":\"context-compose\",\"warm_prefix\":true}\n\n") {
+		t.Fatalf("missing compose context.prepare event with warm_prefix: %q", body)
 	}
 }

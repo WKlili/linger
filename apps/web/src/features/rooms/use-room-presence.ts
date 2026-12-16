@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
 import { teamHubDone } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
@@ -11,6 +11,15 @@ export const PRESENCE_HEARTBEAT_MS = 20_000;
 export const PRESENCE_ACTIVITY_WINDOW_MS = 5 * 60_000;
 /** The first hint waits this long so quick pass-through visits send nothing. */
 export const PRESENCE_FIRST_HINT_DWELL_MS = 1_200;
+
+/** Minimum non-whitespace Unicode code points before scheduling a compose hint. */
+export const COMPOSE_WARMUP_MIN_CODE_POINTS = 2;
+/** Dwell after crossing the typing threshold before sending intent=compose. */
+export const COMPOSE_WARMUP_DWELL_MS = 500;
+/** Single-edit jump treated as paste or voice dictation for a shorter dwell. */
+export const COMPOSE_WARMUP_PASTE_MIN_DELTA = 4;
+/** Shorter dwell used when a paste or dictation jump crosses the threshold. */
+export const COMPOSE_WARMUP_PASTE_DWELL_MS = 300;
 
 const ACTIVITY_EVENTS = ["pointerdown", "keydown", "wheel", "focusin"] as const;
 
@@ -82,4 +91,124 @@ export function useRoomPresence(
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [client, roomId]);
+}
+
+export interface RoomComposeWarmupOptions {
+  readonly client: Pick<TeamHubClient, "api">;
+  readonly roomId: string;
+  readonly enabled: boolean;
+}
+
+export interface RoomComposeWarmupHandle {
+  readonly onUserDraftChange: (body: string) => void;
+}
+
+interface ComposeWarmupState {
+  enabled: boolean;
+  roomId: string;
+  sent: boolean;
+  lastCodePoints: number;
+  timer: number | undefined;
+}
+
+function countNonWhitespaceCodePoints(text: string): number {
+  return Array.from(text.replace(/\s+/g, "")).length;
+}
+
+/**
+ * Sends at most one best-effort `intent: "compose"` presence hint per cold Room
+ * visit once the user actively enters enough draft content, giving supporting
+ * Local Computers a head start on ephemeral first-turn prefix warm-up before
+ * Enter is pressed. Restored drafts never trigger on mount; only user edits
+ * routed through `onUserDraftChange` count.
+ */
+export function useRoomComposeWarmup({
+  client,
+  roomId,
+  enabled,
+}: RoomComposeWarmupOptions): RoomComposeWarmupHandle {
+  const stateRef = useRef<ComposeWarmupState>({
+    enabled,
+    roomId,
+    sent: false,
+    lastCodePoints: 0,
+    timer: undefined,
+  });
+
+  useEffect(() => {
+    const state = stateRef.current;
+    state.roomId = roomId;
+    state.sent = false;
+    state.lastCodePoints = 0;
+    window.clearTimeout(state.timer);
+    state.timer = undefined;
+    return () => {
+      window.clearTimeout(state.timer);
+      state.timer = undefined;
+    };
+  }, [roomId]);
+
+  useEffect(() => {
+    const state = stateRef.current;
+    state.enabled = enabled;
+    if (!enabled && state.timer !== undefined) {
+      window.clearTimeout(state.timer);
+      state.timer = undefined;
+    }
+  }, [enabled]);
+
+  const onUserDraftChange = useCallback(
+    (body: string) => {
+      const state = stateRef.current;
+      if (!enabled || !state.enabled || state.sent || state.roomId !== roomId) {
+        if (state.timer !== undefined) {
+          window.clearTimeout(state.timer);
+          state.timer = undefined;
+        }
+        return;
+      }
+      const codePoints = countNonWhitespaceCodePoints(body);
+      const delta = codePoints - state.lastCodePoints;
+      state.lastCodePoints = codePoints;
+      if (codePoints < COMPOSE_WARMUP_MIN_CODE_POINTS) {
+        if (state.timer !== undefined) {
+          window.clearTimeout(state.timer);
+          state.timer = undefined;
+        }
+        return;
+      }
+      // Keep the running dwell timer ticking during continuous typing so
+      // warm-up fires while the user finishes composing instead of after pause.
+      if (state.timer !== undefined) {
+        return;
+      }
+      const delayMs =
+        delta >= COMPOSE_WARMUP_PASTE_MIN_DELTA
+          ? COMPOSE_WARMUP_PASTE_DWELL_MS
+          : COMPOSE_WARMUP_DWELL_MS;
+      state.timer = window.setTimeout(() => {
+        state.timer = undefined;
+        if (
+          !state.enabled ||
+          state.sent ||
+          state.roomId !== roomId ||
+          document.visibilityState === "hidden"
+        ) {
+          return;
+        }
+        state.sent = true;
+        teamHubDone(
+          client.api.POST("/v0/rooms/{roomId}/presence", {
+            params: { path: { roomId } },
+            body: { intent: "compose" },
+          }),
+        ).catch(() => {
+          // Best-effort hint; never surface errors to the composer.
+        });
+      }, delayMs);
+    },
+    [client, enabled, roomId],
+  );
+
+  return { onUserDraftChange };
 }

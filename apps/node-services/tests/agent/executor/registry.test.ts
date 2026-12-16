@@ -7058,6 +7058,36 @@ describe("Execution Context Room presence preparation", () => {
     expect(prestarts()).toHaveLength(2);
   });
 
+  it("forwards warmPrefix on both cold activation and already-ready presence hints", async () => {
+    vi.useFakeTimers();
+    const { ghostStore, contextStore, ref, claim } = await seed(
+      "room-presence-warm-prefix",
+    );
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      presencePreparation: presence(),
+    });
+    harness.manager.prepareContextForPresence(ref, claim, {
+      warmPrefix: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const fake = harness.fakes.get(encodeExecutionContextRef(ref))!;
+    expect(fake.presenceOptions).toEqual([{ warmPrefix: true }]);
+
+    harness.manager.prepareContextForPresence(ref, claim);
+    await vi.advanceTimersByTimeAsync(0);
+    harness.manager.prepareContextForPresence(ref, claim, {
+      warmPrefix: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.presenceOptions).toEqual([
+      { warmPrefix: true },
+      undefined,
+      { warmPrefix: true },
+    ]);
+  });
+
   it("never prestarts for Room preparation", async () => {
     const room = await seed("room-preparation-no-prestart");
     const harness = createHarness({

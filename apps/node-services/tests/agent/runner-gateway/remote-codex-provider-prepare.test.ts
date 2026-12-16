@@ -644,4 +644,37 @@ describe("RemoteCodexProvider presence prepare after the CLI credential", () => 
       { source: "room_presence", reason: "run_active" },
     );
   });
+
+  it("forwards warmPrefix on presence prepare and logs it on prepare_sent", async () => {
+    const dispatcher = new RecordingDispatcher();
+    const logger = { log: vi.fn(), child: () => logger };
+    const provider = createProvider(
+      dispatcher,
+      { type: "pi" },
+      undefined,
+      logger,
+    );
+    const session = await provider.createSession(sessionOptions());
+
+    provider.prepareForPresence(session);
+    provider.prepareForPresence(session, { warmPrefix: true });
+
+    expect(dispatcher.prepares).toHaveLength(2);
+    expect(dispatcher.prepares[0]!.options.warmPrefix).toBeUndefined();
+    expect(dispatcher.prepares[1]!.options.warmPrefix).toBe(true);
+    expect(logger.log).toHaveBeenCalledWith(
+      "info",
+      "runner.provider.prepare_sent",
+      expect.objectContaining({
+        source: "room_presence",
+        warmPrefix: true,
+      }),
+    );
+    const browseLog = logger.log.mock.calls.find(
+      (call) =>
+        call[1] === "runner.provider.prepare_sent" &&
+        call[2]?.prepareId === "prepare-1",
+    );
+    expect(browseLog?.[2]).not.toHaveProperty("warmPrefix");
+  });
 });

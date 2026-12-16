@@ -800,3 +800,14 @@ newest_at]`, sampled newest first up to `600` bytes/message and `16 KiB`
   (`InvalidateRoomBackgroundTasks`, registered in `human-events.yaml`) hints to
   every origin/home Room (`ListTaskOriginRoomIDs`, excluding quiet Tasks)
   without adding origin `room_events` rows or locks.
+- Room presence (`POST /v0/rooms/{roomId}/presence`) accepts an optional JSON
+  body `{"intent": "browse" | "compose"}` (default `"browse"` when omitted or
+  empty, `400 INVALID_REQUEST` on malformed JSON, unknown fields, or unknown
+  intent). `compose` uses a separate per-process throttle (`roomComposePresence`)
+  so active drafting penetrates the 15-second browse throttle without affecting
+  `roomPresence.recentlyPresent` / `presentFor`, emits cursorless
+  `realtime.ContextPrepareComposeKind` (`context.prepare.compose`, keeping
+  `Notification` fields unchanged for rolling deploys) only when exactly one
+  preparable Context exists (multi-Agent Rooms downgrade to browse-only
+  `ContextPrepareKind`), and streams SSE `event: context.prepare` with
+  `{"context_key": ..., "warm_prefix": true}`.

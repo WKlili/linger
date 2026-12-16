@@ -229,6 +229,13 @@ request. The Live route must not retry it again, with or without tools.
   later (`FIRST_STOP_HOOK_COMPUTER_VERSION`), because an older Computer rejects
   unknown envelope fields and closes the connection; Runs on older Computers
   rely on `RunLoop`'s post-hoc reply check (`reply_not_sent` / `reply_undelivered`).
+- Typing-intent Layer-2 cold-Room prefix warm-up (`warm_prefix: true` on
+  `prepare` with `target: "provider"`, parsed conservatively from TeamHub's
+  `context.prepare` SSE wake payload and threaded through `ExecutorRegistry`
+  and `RemoteCodexProvider` on both cold-activation and already-ready presence
+  hints) goes only to Computer 0.80.0 or later
+  (`FIRST_ROOM_PREFIX_WARMUP_COMPUTER_VERSION`), because older Computers reject
+  unknown envelope fields and close the connection.
 - `local_model_unavailable`, `model_gateway_unavailable`,
   `byok_authentication_failed`, and `runtime_failure_detail` in
   `runner.welcome`'s `service_features` go to every Computer that receives the

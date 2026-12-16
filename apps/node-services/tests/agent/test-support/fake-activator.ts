@@ -75,6 +75,9 @@ export class HeldRun implements AgentRun {
  */
 export class FakeRuntime {
   readonly calls: string[] = [];
+  readonly presenceOptions: Array<
+    { readonly warmPrefix?: boolean } | undefined
+  > = [];
   readonly events: string[];
   readonly received: Message[][] = [];
   /** Trusted notifications steered into a running Run. */
@@ -196,8 +199,9 @@ export class FakeRuntime {
     const provider: AgentProvider = {
       createSession: async () => ({ threadId: "thread-fake" }),
       resumeSession: async (session) => session,
-      prepareForPresence: () => {
+      prepareForPresence: (_session, options) => {
         this.calls.push("presence");
+        this.presenceOptions.push(options);
       },
       inspectHistory: async () => {
         this.calls.push("inspectRuntimeHistory");

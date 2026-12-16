@@ -71,6 +71,9 @@ func (d *Daemon) handleOperationStart(ctx context.Context, stream transport.Stre
 	if viewErr != nil {
 		return d.finishContextViewFailure(ctx, stream, command, viewErr)
 	}
+	// Cancel any speculative Layer-2 Room warm-up as soon as a real Operation
+	// enters admission so the local inference engine is immediately free.
+	d.cancelRoomPrefixWarmup()
 	resolveStartedAt := time.Now()
 	spec, err := d.operationResolver.Resolve(ctx, command, command.Payload)
 	resolveMs := time.Since(resolveStartedAt).Milliseconds()
@@ -122,6 +125,9 @@ func (d *Daemon) handleOperationStart(ctx context.Context, stream transport.Stre
 	d.activeMu.Lock()
 	d.activeOperations[command.OperationID] = active
 	d.activeMu.Unlock()
+	d.cancelRoomPrefixWarmup()
+	d.recordRoomOperationActivity(command.ExecutionContextKey)
+	d.recordRoomCustomMCPRelays(command.ExecutionContextKey, hasCustomMCPRelays(spec.MCPRelays))
 	slog.Info("runner.operation.accepted", "operation_id", command.OperationID, "command_id", command.CommandID,
 		"runner_id", command.RunnerID, "agent_id", command.AgentID, "kind", command.OperationKind,
 		"accepted_at_unix_ms", time.Now().UnixMilli())
@@ -150,6 +156,7 @@ func (d *Daemon) handleOperationStart(ctx context.Context, stream transport.Stre
 	d.operationWG.Add(1)
 	go func() {
 		defer d.operationWG.Done()
+		defer d.recordRoomOperationActivity(command.ExecutionContextKey)
 		d.startAcceptedOperation(operationCtx, command, spec, prepared, acceptedRevision, modelGatewayUnavailable, operationBackgroundWait, emitEvent)
 	}()
 	return acceptanceSendErr

@@ -1,9 +1,12 @@
 package realtime
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestNewListenerConsumesPoolURLParameters(t *testing.T) {
@@ -72,6 +75,12 @@ func TestDecodeNotification(t *testing.T) {
 			t.Fatalf("Context prepare=%+v err=%v", notification, err)
 		}
 	})
+	t.Run("accepts best-effort compose Context prepare without a cursor", func(t *testing.T) {
+		notification, err := DecodeNotification([]byte(`{"topic":"agent-inbox:all","kind":"context.prepare.compose","resource_id":"context-1","sequence":0,"revision":0}`))
+		if err != nil || notification.Event().Kind != ContextPrepareComposeKind || notification.Event().ContextKey != "context-1" || notification.Event().ResourceID != "" {
+			t.Fatalf("Context prepare compose=%+v err=%v", notification, err)
+		}
+	})
 	t.Run("accepts body-free run hints", func(t *testing.T) {
 		for _, kind := range []string{RunQueuedKind, RunSteeredKind} {
 			notification, err := DecodeNotification([]byte(`{"topic":"agent-inbox:all","kind":"` + kind + `","resource_id":"context-1","sequence":0,"revision":0}`))
@@ -95,36 +104,73 @@ func TestDecodeNotification(t *testing.T) {
 	})
 
 	for name, payload := range map[string]string{
-		"unknown work topic":          `{"topic":"work:other","kind":"work.ready","resource_id":"all","sequence":0,"revision":0}`,
-		"work wrong kind":             `{"topic":"work:river-due","kind":"room.event","resource_id":"all","sequence":0,"revision":0}`,
-		"work names a resource":       `{"topic":"work:river-due","kind":"work.ready","resource_id":"job_1","sequence":0,"revision":0}`,
-		"work sequence":               `{"topic":"work:river-due","kind":"work.ready","resource_id":"all","sequence":1,"revision":0}`,
-		"work revision":               `{"topic":"work:river-due","kind":"work.ready","resource_id":"all","sequence":0,"revision":1}`,
-		"Task claimable names a Task": `{"topic":"agent-inbox:all","kind":"task.claimable","resource_id":"task_1","sequence":0,"revision":0}`,
-		"Task claimable sequence":     `{"topic":"agent-inbox:all","kind":"task.claimable","resource_id":"all","sequence":1,"revision":0}`,
-		"Task claimable revision":     `{"topic":"agent-inbox:all","kind":"task.claimable","resource_id":"all","sequence":0,"revision":1}`,
-		"Task claimable wrong topic":  `{"topic":"agent-inbox:other","kind":"task.claimable","resource_id":"all","sequence":0,"revision":0}`,
-		"unknown field":               `{"topic":"room:room_1","kind":"room.event","resource_id":"event_1","sequence":7,"revision":0,"body":"secret"}`,
-		"unknown topic prefix":        `{"topic":"presence:room_1","kind":"room.event","resource_id":"event_1","sequence":7,"revision":0}`,
-		"negative sequence":           `{"topic":"room:room_1","kind":"room.event","resource_id":"event_1","sequence":-1,"revision":0}`,
-		"unknown Room hint kind":      `{"topic":"room:room_1","kind":"message.draft.changed","resource_id":"draft_1","sequence":0,"revision":4}`,
-		"unknown status topic":        `{"topic":"agent-runtime-status:all","kind":"status.changed","resource_id":"work","sequence":0,"revision":0}`,
-		"run hint wrong topic":        `{"topic":"agent-inbox:other","kind":"run.queued","resource_id":"context-1","sequence":0,"revision":0}`,
-		"retired Inbox wake":          `{"topic":"agent-inbox:all","kind":"inbox.wake","resource_id":"room:room_1","sequence":7,"revision":0}`,
-		"run hint sequence":           `{"topic":"agent-inbox:all","kind":"run.queued","resource_id":"context-1","sequence":7,"revision":0}`,
-		"run hint newline":            `{"topic":"agent-inbox:all","kind":"run.steered","resource_id":"context-1\n","sequence":0,"revision":0}`,
-		"Context prepare sequence":    `{"topic":"agent-inbox:all","kind":"context.prepare","resource_id":"context-1","sequence":1,"revision":0}`,
-		"Context prepare revision":    `{"topic":"agent-inbox:all","kind":"context.prepare","resource_id":"context-1","sequence":0,"revision":1}`,
-		"Context prepare newline":     `{"topic":"agent-inbox:all","kind":"context.prepare","resource_id":"context-1\n","sequence":0,"revision":0}`,
-		"Context change sequence":     `{"topic":"agent-inbox:all","kind":"context.changed","resource_id":"context-1","sequence":1,"revision":1}`,
-		"Context change no revision":  `{"topic":"agent-inbox:all","kind":"context.changed","resource_id":"context-1","sequence":0,"revision":0}`,
-		"Context change newline":      `{"topic":"agent-inbox:all","kind":"context.changed","resource_id":"context-1\n","sequence":0,"revision":1}`,
-		"oversized payload":           `{"topic":"room:room_1","kind":"room.event","resource_id":"` + string(make([]byte, MaxNotificationPayloadBytes)) + `","sequence":7,"revision":0}`,
+		"unknown work topic":               `{"topic":"work:other","kind":"work.ready","resource_id":"all","sequence":0,"revision":0}`,
+		"work wrong kind":                  `{"topic":"work:river-due","kind":"room.event","resource_id":"all","sequence":0,"revision":0}`,
+		"work names a resource":            `{"topic":"work:river-due","kind":"work.ready","resource_id":"job_1","sequence":0,"revision":0}`,
+		"work sequence":                    `{"topic":"work:river-due","kind":"work.ready","resource_id":"all","sequence":1,"revision":0}`,
+		"work revision":                    `{"topic":"work:river-due","kind":"work.ready","resource_id":"all","sequence":0,"revision":1}`,
+		"Task claimable names a Task":      `{"topic":"agent-inbox:all","kind":"task.claimable","resource_id":"task_1","sequence":0,"revision":0}`,
+		"Task claimable sequence":          `{"topic":"agent-inbox:all","kind":"task.claimable","resource_id":"all","sequence":1,"revision":0}`,
+		"Task claimable revision":          `{"topic":"agent-inbox:all","kind":"task.claimable","resource_id":"all","sequence":0,"revision":1}`,
+		"Task claimable wrong topic":       `{"topic":"agent-inbox:other","kind":"task.claimable","resource_id":"all","sequence":0,"revision":0}`,
+		"unknown field":                    `{"topic":"room:room_1","kind":"room.event","resource_id":"event_1","sequence":7,"revision":0,"body":"secret"}`,
+		"unknown topic prefix":             `{"topic":"presence:room_1","kind":"room.event","resource_id":"event_1","sequence":7,"revision":0}`,
+		"negative sequence":                `{"topic":"room:room_1","kind":"room.event","resource_id":"event_1","sequence":-1,"revision":0}`,
+		"unknown Room hint kind":           `{"topic":"room:room_1","kind":"message.draft.changed","resource_id":"draft_1","sequence":0,"revision":4}`,
+		"unknown status topic":             `{"topic":"agent-runtime-status:all","kind":"status.changed","resource_id":"work","sequence":0,"revision":0}`,
+		"run hint wrong topic":             `{"topic":"agent-inbox:other","kind":"run.queued","resource_id":"context-1","sequence":0,"revision":0}`,
+		"retired Inbox wake":               `{"topic":"agent-inbox:all","kind":"inbox.wake","resource_id":"room:room_1","sequence":7,"revision":0}`,
+		"run hint sequence":                `{"topic":"agent-inbox:all","kind":"run.queued","resource_id":"context-1","sequence":7,"revision":0}`,
+		"run hint newline":                 `{"topic":"agent-inbox:all","kind":"run.steered","resource_id":"context-1\n","sequence":0,"revision":0}`,
+		"Context prepare sequence":         `{"topic":"agent-inbox:all","kind":"context.prepare","resource_id":"context-1","sequence":1,"revision":0}`,
+		"Context prepare revision":         `{"topic":"agent-inbox:all","kind":"context.prepare","resource_id":"context-1","sequence":0,"revision":1}`,
+		"Context prepare newline":          `{"topic":"agent-inbox:all","kind":"context.prepare","resource_id":"context-1\n","sequence":0,"revision":0}`,
+		"Context prepare compose sequence": `{"topic":"agent-inbox:all","kind":"context.prepare.compose","resource_id":"context-1","sequence":1,"revision":0}`,
+		"Context prepare compose revision": `{"topic":"agent-inbox:all","kind":"context.prepare.compose","resource_id":"context-1","sequence":0,"revision":1}`,
+		"Context prepare compose newline":  `{"topic":"agent-inbox:all","kind":"context.prepare.compose","resource_id":"context-1\n","sequence":0,"revision":0}`,
+		"Context change sequence":          `{"topic":"agent-inbox:all","kind":"context.changed","resource_id":"context-1","sequence":1,"revision":1}`,
+		"Context change no revision":       `{"topic":"agent-inbox:all","kind":"context.changed","resource_id":"context-1","sequence":0,"revision":0}`,
+		"Context change newline":           `{"topic":"agent-inbox:all","kind":"context.changed","resource_id":"context-1\n","sequence":0,"revision":1}`,
+		"oversized payload":                `{"topic":"room:room_1","kind":"room.event","resource_id":"` + string(make([]byte, MaxNotificationPayloadBytes)) + `","sequence":7,"revision":0}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := DecodeNotification([]byte(payload)); err == nil {
 				t.Fatal("DecodeNotification() error=nil")
 			}
 		})
+	}
+}
+
+type fakeNotifyDB struct {
+	payloads []string
+}
+
+func (db *fakeNotifyDB) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
+	if len(args) >= 2 {
+		if payload, ok := args[1].(string); ok {
+			db.payloads = append(db.payloads, payload)
+		}
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+func TestNotifyContextPrepareRoundTrip(t *testing.T) {
+	db := &fakeNotifyDB{}
+	if err := NotifyContextPrepare(context.Background(), db, "ctx-browse"); err != nil {
+		t.Fatalf("NotifyContextPrepare: %v", err)
+	}
+	if err := NotifyContextPrepareCompose(context.Background(), db, "ctx-compose"); err != nil {
+		t.Fatalf("NotifyContextPrepareCompose: %v", err)
+	}
+	if len(db.payloads) != 2 {
+		t.Fatalf("payloads=%d, want 2", len(db.payloads))
+	}
+	browse, err := DecodeNotification([]byte(db.payloads[0]))
+	if err != nil || browse.Kind != ContextPrepareKind || browse.ResourceID != "ctx-browse" {
+		t.Fatalf("browse=%+v err=%v", browse, err)
+	}
+	compose, err := DecodeNotification([]byte(db.payloads[1]))
+	if err != nil || compose.Kind != ContextPrepareComposeKind || compose.ResourceID != "ctx-compose" {
+		t.Fatalf("compose=%+v err=%v", compose, err)
 	}
 }

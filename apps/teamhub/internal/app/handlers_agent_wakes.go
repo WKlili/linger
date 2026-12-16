@@ -67,6 +67,11 @@ func writeAgentWake(c *gin.Context, flusher http.Flusher, wake realtime.Event) b
 			ContextKey    string `json:"context_key"`
 			StateRevision string `json:"state_revision"`
 		}{wake.ContextKey, strconv.FormatInt(wake.Revision, 10)})
+	case wake.Kind == realtime.ContextPrepareComposeKind:
+		return writeServiceWakeEvent(c, flusher, realtime.ContextPrepareKind, struct {
+			ContextKey string `json:"context_key"`
+			WarmPrefix bool   `json:"warm_prefix"`
+		}{wake.ContextKey, true})
 	case wake.Kind == realtime.ContextPrepareKind, wake.Kind == realtime.RunQueuedKind, wake.Kind == realtime.RunSteeredKind:
 		return writeServiceWakeEvent(c, flusher, wake.Kind, struct {
 			ContextKey string `json:"context_key"`

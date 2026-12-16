@@ -1210,4 +1210,65 @@ describe("RunnerGateway", () => {
       run_context: { permission_review: true },
     });
   });
+
+  it.each([
+    { daemonVersion: "0.79.0", warmPrefix: true, expectWarmPrefix: false },
+    { daemonVersion: "0.80.0", warmPrefix: true, expectWarmPrefix: true },
+    { daemonVersion: "dev", warmPrefix: true, expectWarmPrefix: true },
+    { daemonVersion: "0.80.0", warmPrefix: false, expectWarmPrefix: false },
+    { daemonVersion: "0.80.0", warmPrefix: undefined, expectWarmPrefix: false },
+  ])(
+    "gates warm_prefix on provider.prepare for daemon_version=$daemonVersion warmPrefix=$warmPrefix",
+    async ({ daemonVersion, warmPrefix, expectWarmPrefix }) => {
+      const gateway = createTestRunnerGateway({
+        heartbeatIntervalMs: 1_000,
+        createId: sequenceIds(),
+      });
+      const peer = new RecordingPeer();
+      await acceptReadyConnection(
+        gateway,
+        peer,
+        {
+          ...contextHello(),
+          daemon_version: daemonVersion,
+          runtimes: ["pi"],
+          runtime_diagnostics: runtimeDiagnostics({ ready: ["pi"] }),
+        },
+        defaultAgentPlacement({
+          workspaceGrantId: "grant-owner",
+          runtime: { type: "pi" },
+        }),
+      );
+      const context = localContextViewIdentity();
+      const prepareTarget = {
+        tenantId: context.tenantId,
+        agentId: context.agentId,
+        runnerId: context.computerId,
+        ownerActorId: "actor-alice",
+        workspaceGrantId: context.workspaceGrantId,
+        executionContextKey: context.executionContextKey,
+        runtimeInstanceId: context.runtimeInstanceId,
+      };
+
+      const prepared = gateway.prepareProvider(prepareTarget, {
+        runtime: { type: "pi" },
+        sessionOptions: { thread_name: "Pi Warmup" },
+        session: { provider: "pi", sessionId: "pi-session-1" },
+        contextViewRef: { view_digest: context.viewDigest },
+        ...(warmPrefix !== undefined ? { warmPrefix } : {}),
+      });
+      expect(prepared).toBeDefined();
+
+      const providerPrepare = peer.sent.find(
+        (envelope) =>
+          envelope.type === "prepare" && envelope.target === "provider",
+      );
+      expect(providerPrepare).toBeDefined();
+      if (expectWarmPrefix) {
+        expect(providerPrepare).toHaveProperty("warm_prefix", true);
+      } else {
+        expect(providerPrepare).not.toHaveProperty("warm_prefix");
+      }
+    },
+  );
 });

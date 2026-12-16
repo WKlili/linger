@@ -199,6 +199,11 @@ info:
     expected_session_instance_id on execute:model_invoke and context_id on
     execute:local_tts_synthesize / execute:local_tts_stream travel only to
     Computer 0.78.0 and later.
+    warm_prefix on prepare (target provider) requests optional Layer-2 cold-Room
+    prefix warm-up on supporting Local Computers and travels only to Computer
+    0.80.0 and later (FIRST_ROOM_PREFIX_WARMUP_COMPUTER_VERSION), because older
+    Computers enforce additionalProperties: false and close the connection on
+    unknown fields.
 x-frame-limits:
   maxBytes: 4194304
   maxDepth: 32

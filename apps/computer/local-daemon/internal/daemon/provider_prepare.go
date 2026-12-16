@@ -13,6 +13,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -48,8 +49,16 @@ type providerPrepare struct {
 	startedAt   time.Time
 	cancel      context.CancelFunc
 	done        chan struct{}
+	parkedOnly  bool
 	mu          sync.Mutex
 	canceled    bool
+	warmPrefix  bool
+}
+
+func (p *providerPrepare) setWarmPrefix() {
+	p.mu.Lock()
+	p.warmPrefix = true
+	p.mu.Unlock()
 }
 
 type providerPrepareRequest struct {
@@ -59,6 +68,7 @@ type providerPrepareRequest struct {
 	Session        json.RawMessage `json:"session"`
 	// RunContext carries only the reviewed Run's authorization flags.
 	RunContext json.RawMessage `json:"run_context"`
+	WarmPrefix bool            `json:"warm_prefix,omitempty"`
 }
 
 // handleProviderPrepare admits one prepare without taking the Context's
@@ -76,7 +86,8 @@ func (d *Daemon) handleProviderPrepare(ctx context.Context, stream transport.Str
 	}
 	key := command.ExecutionContextKey
 	slog.Info("runner.provider.prepare", "phase", "received", "prepare_id", request.PrepareID,
-		"execution_context_key", key, "agent_id", command.AgentID)
+		"execution_context_key", key, "agent_id", command.AgentID, "warm_prefix", request.WarmPrefix)
+	d.recordRoomPresencePrepare(key)
 	d.admissionMu.Lock()
 	if d.draining {
 		d.admissionMu.Unlock()
@@ -88,6 +99,7 @@ func (d *Daemon) handleProviderPrepare(ctx context.Context, stream transport.Str
 	}
 	d.activeMu.Lock()
 	stopped := d.locallyStopped[command.AgentID]
+	activeOps := len(d.activeOperations)
 	d.activeMu.Unlock()
 	if stopped {
 		d.admissionMu.Unlock()
@@ -95,6 +107,9 @@ func (d *Daemon) handleProviderPrepare(ctx context.Context, stream transport.Str
 	}
 	d.providerPrepareMu.Lock()
 	if inFlight := d.providerPrepares[key]; inFlight != nil {
+		if request.WarmPrefix {
+			inFlight.setWarmPrefix()
+		}
 		d.providerPrepareMu.Unlock()
 		d.admissionMu.Unlock()
 		if inFlight.id == request.PrepareID {
@@ -107,15 +122,27 @@ func (d *Daemon) handleProviderPrepare(ctx context.Context, stream transport.Str
 	// process is ready without resolving or projecting anything again, while
 	// renewing an unadopted prestart's idle deadline. A Run whose inputs
 	// changed replaces that process when it takes it.
-	if native.TouchParkedResidentForContext(key) {
-		d.providerPrepareMu.Unlock()
-		d.admissionMu.Unlock()
-		return d.sendProviderPrepared(ctx, stream, command, request.PrepareID, "already_ready", "Provider process is already parked for this Context", 0)
+	touchParked := d.touchParkedResident
+	if touchParked == nil {
+		touchParked = native.TouchParkedResidentForContext
+	}
+	parkedOnly := false
+	if touchParked(key) {
+		_, _, isMetaRoom := parseMetaRoomContextKey(key)
+		if !(request.WarmPrefix && command.RuntimeType == "pi" && d.warmupRoomPrefix != nil && isMetaRoom && activeOps == 0) {
+			d.providerPrepareMu.Unlock()
+			d.admissionMu.Unlock()
+			return d.sendProviderPrepared(ctx, stream, command, request.PrepareID, "already_ready", "Provider process is already parked for this Context", 0)
+		}
+		// Track the read-only compose resolve in d.providerPrepares so Drain,
+		// StopAgentRunner, connection loss, and concurrent starts serialize
+		// with and cancel it identically to a cold prepare.
+		parkedOnly = true
 	}
 	prepareCtx, cancel := context.WithTimeout(ctx, providerPrepareTimeoutFor(command.RuntimeType))
 	entry := &providerPrepare{
 		id: request.PrepareID, agentID: command.AgentID, runtimeType: command.RuntimeType, contextKey: key, startedAt: time.Now(),
-		cancel: cancel, done: make(chan struct{}),
+		cancel: cancel, done: make(chan struct{}), parkedOnly: parkedOnly, warmPrefix: request.WarmPrefix,
 	}
 	d.providerPrepares[key] = entry
 	d.providerPrepareMu.Unlock()
@@ -131,8 +158,10 @@ func (d *Daemon) handleProviderPrepare(ctx context.Context, stream transport.Str
 
 func (d *Daemon) runProviderPrepare(ctx context.Context, stream transport.Stream, command protocol.Command, request providerPrepareRequest, entry *providerPrepare) {
 	// A compaction holds the Context's parked process; the prepare runs after it.
-	d.interruptSessionCompact(ctx, entry.contextKey, "provider_prepare")
-	outcome, reason := d.executeProviderPrepare(ctx, command, request)
+	if !entry.parkedOnly {
+		d.interruptSessionCompact(ctx, entry.contextKey, "provider_prepare")
+	}
+	outcome, reason, resolvedSpec, specReady := d.executeProviderPrepare(ctx, command, request, entry.parkedOnly)
 	// A parked process is detached from this context, so releasing it here
 	// only frees the deadline timer.
 	entry.cancel()
@@ -143,6 +172,7 @@ func (d *Daemon) runProviderPrepare(ctx context.Context, stream transport.Stream
 	d.providerPrepareMu.Unlock()
 	entry.mu.Lock()
 	canceled := entry.canceled
+	warmPrefix := request.WarmPrefix || entry.warmPrefix
 	entry.mu.Unlock()
 	close(entry.done)
 	if canceled {
@@ -154,15 +184,14 @@ func (d *Daemon) runProviderPrepare(ctx context.Context, stream transport.Stream
 	if err := d.sendProviderPrepared(context.WithoutCancel(ctx), stream, command, entry.id, outcome, reason, duration); err != nil {
 		slog.Debug("runner.provider.prepare receipt unavailable", "prepare_id", entry.id)
 	}
+	if !canceled && specReady && warmPrefix && (outcome == "ready" || outcome == "already_ready") {
+		d.maybeScheduleRoomPrefixWarmup(command, resolvedSpec)
+	}
 }
 
-// executeProviderPrepare resolves the start's spec through the same resolver
-// as run.start, without input, and parks a resumed thread (Codex) or a
-// pre-started CLI (Claude, Pi, Antigravity). It never submits a turn and never
-// fails a real start.
-func (d *Daemon) executeProviderPrepare(ctx context.Context, command protocol.Command, request providerPrepareRequest) (outcome, reason string) {
+func (d *Daemon) resolveProviderPrepareSpec(ctx context.Context, command protocol.Command, request providerPrepareRequest, parkedOnly bool) (provider.OperationSpec, string, string) {
 	if command.RuntimeType != "codex" && command.RuntimeType != "claude" && command.RuntimeType != "pi" && command.RuntimeType != "antigravity" {
-		return "not_eligible", "Provider prepare is supported only for Codex, Claude, Pi, and Antigravity"
+		return provider.OperationSpec{}, "not_eligible", "Provider prepare is supported only for Codex, Claude, Pi, and Antigravity"
 	}
 	start := map[string]any{
 		"kind": "run.start", "runtime": request.Runtime,
@@ -173,55 +202,89 @@ func (d *Daemon) executeProviderPrepare(ctx context.Context, command protocol.Co
 	}
 	payload, err := json.Marshal(start)
 	if err != nil {
-		return "failed", "encode provider preparation request"
+		return provider.OperationSpec{}, "failed", "encode provider preparation request"
 	}
 	// A prepare never changes the View under a running Operation of its Context.
-	if !d.contextHasActiveOperation(command) {
+	// A parked-only compose resolve is strictly read-only and never re-materializes
+	// or mutates the Context View on disk.
+	if !parkedOnly && !d.contextHasActiveOperation(command) {
 		if err := d.ensureContextView(ctx, command, command.ContextViewRef); err != nil {
-			return "not_eligible", redact.Text(err.Error())
+			return provider.OperationSpec{}, "not_eligible", redact.Text(err.Error())
 		}
 	}
 	spec, err := d.operationResolver.Resolve(ctx, command, payload)
 	if err != nil {
-		return "not_eligible", redact.Text(err.Error())
+		if parkedOnly {
+			return provider.OperationSpec{}, "already_ready", "Provider process is already parked for this Context"
+		}
+		return provider.OperationSpec{}, "not_eligible", redact.Text(err.Error())
 	}
 	spec = bindOperationSpec(command, spec)
 	// A Claude or Pi pre-start may create its session. Codex and Antigravity
 	// also prepare blank rooms that have no retained session yet.
 	resumable := command.RuntimeType == "codex" || command.RuntimeType == "antigravity" || spec.ResumeSessionID != "" || spec.CreateProviderSessionID != ""
 	if spec.Provider != command.RuntimeType || spec.OperationKind != "run.start" || !resumable {
-		return "not_eligible", "Provider session is not resumable for provider preparation"
+		if parkedOnly {
+			return provider.OperationSpec{}, "already_ready", "Provider process is already parked for this Context"
+		}
+		return provider.OperationSpec{}, "not_eligible", "Provider session is not resumable for provider preparation"
 	}
 	if command.RuntimeType == "pi" && (d.isLocalModelStandby(spec.Provider, spec.Model) ||
 		(spec.Model == "" && d.modelInvokeUnready != nil && d.modelInvokeUnready("pi"))) {
-		return "not_eligible", "Local model is on standby"
+		if parkedOnly {
+			return provider.OperationSpec{}, "already_ready", "Provider process is already parked for this Context"
+		}
+		return provider.OperationSpec{}, "not_eligible", "Local model is on standby"
 	}
-	if command.RuntimeType == "pi" && localmodels.IsByokRuntimeModel(spec.Model) {
-		if _, err := d.ensureModelGateway(ctx, spec.Provider, spec.Model, false); err != nil {
-			return "not_eligible", redact.Text(err.Error())
+	if command.RuntimeType == "pi" {
+		if parkedOnly {
+			// Parked-only compose warm-up never touches the model gateway and
+			// does not schedule local KV warm-up for BYOK Pi models.
+			if localmodels.IsByokRuntimeModel(spec.Model) || d.isByokRun(spec) {
+				return provider.OperationSpec{}, "already_ready", "Provider process is already parked for this Context"
+			}
+		} else if localmodels.IsByokRuntimeModel(spec.Model) {
+			if _, err := d.ensureModelGateway(ctx, spec.Provider, spec.Model, false); err != nil {
+				return provider.OperationSpec{}, "not_eligible", redact.Text(err.Error())
+			}
 		}
 	}
 	d.applyLocalModelPiProfile(&spec)
 	spec.SupportsActivityProgress = d.activityProgress.Load()
 	spec.ContextWindow = d.resolveLocalModelContextWindow(spec.Provider, spec.Model, spec.ContextWindow)
+	return spec, "", ""
+}
+
+// executeProviderPrepare resolves the start's spec through the same resolver
+// as run.start, without input, and parks a resumed thread (Codex) or a
+// pre-started CLI (Claude, Pi, Antigravity). It never submits a turn and never
+// fails a real start.
+func (d *Daemon) executeProviderPrepare(ctx context.Context, command protocol.Command, request providerPrepareRequest, parkedOnly bool) (outcome, reason string, resolved provider.OperationSpec, specReady bool) {
+	spec, earlyOutcome, earlyReason := d.resolveProviderPrepareSpec(ctx, command, request, parkedOnly)
+	if earlyOutcome != "" {
+		return earlyOutcome, earlyReason, provider.OperationSpec{}, false
+	}
+	if parkedOnly {
+		return "already_ready", "Provider process is already parked for this Context", spec, true
+	}
 	d.executor.SyncPiCompactionSettings(spec)
 	result, err := d.executor.PrepareProvider(ctx, spec)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
-			return "canceled", "Provider prepare canceled"
+			return "canceled", "Provider prepare canceled", provider.OperationSpec{}, false
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return "failed", "Provider prepare deadline exceeded"
+			return "failed", "Provider prepare deadline exceeded", provider.OperationSpec{}, false
 		}
 		if errors.Is(err, native.ErrProviderPrepareNotEligible) {
-			return "not_eligible", redact.Text(err.Error())
+			return "not_eligible", redact.Text(err.Error()), provider.OperationSpec{}, false
 		}
-		return "failed", redact.Text(err.Error())
+		return "failed", redact.Text(err.Error()), provider.OperationSpec{}, false
 	}
 	if result.PreparedParked {
-		return "ready", ""
+		return "ready", "", spec, true
 	}
-	return "already_ready", "Provider process is already parked for this Context"
+	return "already_ready", "Provider process is already parked for this Context", spec, true
 }
 
 // cancelProviderPrepares cancels every matching in-flight prepare. A canceled

@@ -30,12 +30,24 @@ const (
 	piSkillIndexMaxTokens       = 375 // Cost of a full ASCII index.
 )
 
+// UsesMinimalSkillIndex reports whether spec uses the compact inline skill
+// index instead of passing --skill to Pi.
+func UsesMinimalSkillIndex(spec RunSpec) bool {
+	return usesMinimalSkillIndex(spec)
+}
+
 func usesMinimalSkillIndex(spec RunSpec) bool {
 	limit := piMinimalSkillsMaxContextWindow
 	if spec.DisableMicroPrefix {
 		limit = piLegacyMinimalSkillsMaxContextWindow
 	}
 	return spec.ContextWindow > 0 && spec.ContextWindow <= limit
+}
+
+// EffectivePiSystemPrompt returns spec.SystemPrompt with the compact inline
+// skill index appended when spec uses minimal skill indexing.
+func EffectivePiSystemPrompt(spec RunSpec) string {
+	return piEffectiveSystemPrompt(spec)
 }
 
 // piEffectiveSystemPrompt returns spec.SystemPrompt with the compact skill

@@ -50,6 +50,17 @@ type staticPrefixBundle struct {
 	} `json:"prefixes"`
 }
 
+// RoomPrefixWarmupRequest holds the resolved Pi inputs for one detached
+// Layer-2 cold-Room ephemeral prefix warm-up turn.
+type RoomPrefixWarmupRequest struct {
+	Model        string
+	Effort       string
+	Engine       string
+	WorkingDir   string
+	SkillsDir    string
+	SystemPrompt string
+}
+
 // PrefixWarmupRunner fetches deployment-level static system-prompt prefixes
 // from Agent Service and pre-fills them into loaded PolyStrata models via Pi.
 type PrefixWarmupRunner struct {
@@ -70,6 +81,7 @@ type PrefixWarmupRunner struct {
 	WarmupMCPServers     func(ctx context.Context) (json.RawMessage, func(), error)
 	ProbeEffortMeta      func(ctx context.Context, target localmodels.PrefixWarmupTarget) localmodels.PolyStrataReasoningEffortMeta
 	RunWarmup            func(ctx context.Context, profile native.Profile, dir, instructionsFile, model, effort string, pin native.StrataPinSpec, mcpConfig json.RawMessage) error
+	RunRoomWarmup        func(ctx context.Context, profile native.Profile, opts native.PiPrefixWarmupOptions, instructionsFile, model, effort string, pin native.StrataPinSpec, mcpConfig json.RawMessage) (int, error)
 }
 
 // Warmup fetches the deployment's static prefix bundle and runs one-shot
@@ -304,6 +316,87 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 		}
 	}
 	return true, nil
+}
+
+// WarmupRoomPrefix runs one detached Layer-2 cold-Room ephemeral prefill-only
+// Pi turn (resident: "cache") matching the Room's resolved system prompt,
+// working directory, skills directory, and managed MCP tool declarations.
+func (r *PrefixWarmupRunner) WarmupRoomPrefix(ctx context.Context, req RoomPrefixWarmupRequest) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if strings.TrimSpace(r.ManagedMCPExtension) == "" ||
+		strings.TrimSpace(req.Model) == "" ||
+		strings.TrimSpace(req.WorkingDir) == "" ||
+		strings.TrimSpace(req.SystemPrompt) == "" ||
+		r.PiInstallation == nil {
+		return 0, nil
+	}
+	install, ok := r.PiInstallation()
+	if !ok || strings.TrimSpace(install.ExecutablePath) == "" {
+		return 0, nil
+	}
+	activeGitBashPath := strings.TrimSpace(r.WindowsGitBashPath)
+	if r.WindowsGitBashReport != nil {
+		report := r.WindowsGitBashReport()
+		if report == nil || !*report {
+			activeGitBashPath = ""
+		}
+	}
+	if r.TempBase != "" {
+		if err := os.MkdirAll(r.TempBase, 0o700); err != nil {
+			return 0, fmt.Errorf("create room prefix warm-up temp root: %w", err)
+		}
+	}
+	scratchDir, err := os.MkdirTemp(r.TempBase, "room-prefix-warmup-*")
+	if err != nil {
+		return 0, fmt.Errorf("create room prefix warm-up directory: %w", err)
+	}
+	defer os.RemoveAll(scratchDir)
+
+	instructionsPath := filepath.Join(scratchDir, "instructions.md")
+	if err := os.WriteFile(instructionsPath, []byte(req.SystemPrompt), 0o600); err != nil {
+		return 0, fmt.Errorf("write room prefix warm-up instructions: %w", err)
+	}
+
+	var mcpConfig json.RawMessage
+	if r.WarmupMCPServers != nil {
+		var closeMCP func()
+		mcpConfig, closeMCP, err = r.WarmupMCPServers(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if closeMCP != nil {
+			defer closeMCP()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	profile := native.Profile{
+		Program:             install.ExecutablePath,
+		Env:                 install.Environment,
+		Logger:              slog.Default(),
+		ManagedMCPExtension: r.ManagedMCPExtension,
+		WindowsGitBashPath:  activeGitBashPath,
+		LocalEngine:         req.Engine,
+	}
+	pin := native.StrataPinSpec{
+		Name:        "linger-room-ephemeral",
+		PrefillOnly: true,
+		Resident:    "cache",
+	}
+	opts := native.PiPrefixWarmupOptions{
+		ScratchDir: scratchDir,
+		WorkDir:    req.WorkingDir,
+		SkillsDir:  req.SkillsDir,
+	}
+	run := r.RunRoomWarmup
+	if run == nil {
+		run = native.WarmupPiPrefixWithResult
+	}
+	return run(ctx, profile, opts, instructionsPath, req.Model, req.Effort, pin, mcpConfig)
 }
 
 func (r *PrefixWarmupRunner) probeEffortMeta(ctx context.Context, target localmodels.PrefixWarmupTarget) localmodels.PolyStrataReasoningEffortMeta {

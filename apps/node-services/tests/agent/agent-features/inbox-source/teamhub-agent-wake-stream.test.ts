@@ -4,6 +4,7 @@ import {
   createTeamHubAgentWakeStream,
   parseContextChanged,
   parseContextHint,
+  parseContextPrepareHint,
 } from "../../../../src/agent/agent-features/inbox-source/teamhub-agent-wake-stream.js";
 
 describe("TeamHub Agent wake stream", () => {
@@ -118,6 +119,75 @@ describe("TeamHub Agent wake stream", () => {
         "agent_wake_stream.hint_failed",
         expect.objectContaining({ event: "context.prepare" }),
       );
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("parses warm_prefix on context.prepare conservatively", async () => {
+    expect(parseContextPrepareHint('{"context_key":"ctx-1"}')).toEqual({
+      contextKey: "ctx-1",
+      warmPrefix: false,
+    });
+    expect(
+      parseContextPrepareHint('{"context_key":"ctx-1","warm_prefix":true}'),
+    ).toEqual({
+      contextKey: "ctx-1",
+      warmPrefix: true,
+    });
+    expect(
+      parseContextPrepareHint('{"context_key":"ctx-1","warm_prefix":false}'),
+    ).toEqual({
+      contextKey: "ctx-1",
+      warmPrefix: false,
+    });
+    expect(
+      parseContextPrepareHint('{"context_key":"ctx-1","warm_prefix":"yes"}'),
+    ).toEqual({
+      contextKey: "ctx-1",
+      warmPrefix: false,
+    });
+
+    const encoder = new TextEncoder();
+    const onContextPrepare = vi.fn();
+    const onReconcile = vi.fn();
+    const fetch = vi.fn(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  [
+                    'event: context.prepare\ndata: {"context_key":"ctx-browse"}\n\n',
+                    'event: context.prepare\ndata: {"context_key":"ctx-compose","warm_prefix":true}\n\n',
+                    'event: context.prepare\ndata: {"context_key":"ctx-nonbool","warm_prefix":"true"}\n\n',
+                    "event: reconcile\ndata: {}\n\n",
+                  ].join(""),
+                ),
+              );
+            },
+          }),
+        ),
+    );
+    const handle = createTeamHubAgentWakeStream({
+      baseUrl: "http://teamhub.test",
+      serviceToken: "service-token",
+      fetch,
+      logger: { log: vi.fn(), child: vi.fn() },
+      onRunWake: vi.fn(),
+      onContextChanged: vi.fn(),
+      onContextPrepare,
+      onReconcile,
+    });
+    try {
+      handle.start();
+      await vi.waitFor(() => expect(onReconcile).toHaveBeenCalledOnce());
+      expect(onContextPrepare.mock.calls).toEqual([
+        ["ctx-browse"],
+        ["ctx-compose", { warmPrefix: true }],
+        ["ctx-nonbool"],
+      ]);
     } finally {
       await handle.close();
     }

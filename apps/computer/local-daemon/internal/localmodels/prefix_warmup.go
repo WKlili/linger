@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"slices"
@@ -31,6 +32,105 @@ type PolyStrataReasoningEffortMeta struct {
 	EffortPosition   string
 	DefaultEffort    string
 	SupportedEfforts []string
+}
+
+// PolyStrataWarmupCapabilities captures status metadata reported by a loaded
+// PolyStrata server on GET /v1/status to decide whether Layer-2 cold-Room
+// prefix warm-up is beneficial and non-evicting.
+type PolyStrataWarmupCapabilities struct {
+	AllCached            *bool
+	EphemeralNonEvicting bool
+	PromptPerSecond      float64
+	RAMTotalGiB          float64
+	Probed               bool
+}
+
+// ProbePolyStrataWarmupCapabilities queries a loopback PolyStrata server's
+// GET /v1/status endpoint for hardware, caching, and prefill-rate metadata.
+// Unreachable servers or non-loopback URLs return Probed=false so callers can
+// fall back deterministically on host RAM.
+func ProbePolyStrataWarmupCapabilities(ctx context.Context, client *http.Client, baseURL, apiKey string) PolyStrataWarmupCapabilities {
+	loopbackBase, ok := parseLoopbackBaseURL(baseURL)
+	if !ok {
+		return PolyStrataWarmupCapabilities{}
+	}
+	root := strings.TrimSuffix(strings.TrimRight(loopbackBase, "/"), "/v1")
+	safeClient := loopbackProbeClient(client)
+	probeCtx, cancel := context.WithTimeout(ctx, polyStrataEffortProbeTimeout)
+	defer cancel()
+
+	statusDoc, err := readLoopbackJSON(probeCtx, safeClient, root+"/v1/status", apiKey)
+	if err != nil || statusDoc == nil {
+		return PolyStrataWarmupCapabilities{}
+	}
+	return parsePolyStrataWarmupCapabilities(statusDoc)
+}
+
+func parsePolyStrataWarmupCapabilities(doc map[string]any) PolyStrataWarmupCapabilities {
+	caps := PolyStrataWarmupCapabilities{Probed: true}
+	if allCached, ok := doc["all_cached"].(bool); ok {
+		v := allCached
+		caps.AllCached = &v
+	}
+	if nonEvicting, ok := doc["ephemeral_non_evicting"].(bool); ok {
+		caps.EphemeralNonEvicting = nonEvicting
+	}
+	if timings, ok := doc["last_timings"].(map[string]any); ok {
+		if pps, ok := positiveFiniteFloat64(timings["prompt_per_second"]); ok {
+			caps.PromptPerSecond = pps
+		}
+	}
+	if hw, ok := doc["hardware"].(map[string]any); ok {
+		if ramGiB, ok := positiveFiniteFloat64(hw["ram_total_gib"]); ok {
+			caps.RAMTotalGiB = ramGiB
+		}
+	}
+	if caps.RAMTotalGiB <= 0 {
+		if ramGiB, ok := positiveFiniteFloat64(doc["ram_total_gib"]); ok {
+			caps.RAMTotalGiB = ramGiB
+		}
+	}
+	return caps
+}
+
+func positiveFiniteFloat64(raw any) (float64, bool) {
+	v, ok := raw.(float64)
+	if !ok || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+// ShouldRunRoomPrefixWarmup decides deterministically whether Layer-2 cold-Room
+// prefix warm-up should run on the current PolyStrata host. High-RAM hosts
+// where all experts are cached in memory or prefill is already fast skip
+// speculative warm-up; offloaded or slow-prefill hosts (and <=24 GiB legacy
+// fallback hosts) run it.
+func ShouldRunRoomPrefixWarmup(caps PolyStrataWarmupCapabilities, hostRAMBytes uint64) (bool, string) {
+	if caps.AllCached != nil && *caps.AllCached {
+		return false, "model_all_cached"
+	}
+	if !math.IsNaN(caps.PromptPerSecond) && !math.IsInf(caps.PromptPerSecond, 0) && caps.PromptPerSecond >= 600 {
+		return false, "fast_prefill"
+	}
+	if caps.AllCached != nil && !*caps.AllCached {
+		return true, "expert_offload"
+	}
+	if !math.IsNaN(caps.PromptPerSecond) && !math.IsInf(caps.PromptPerSecond, 0) &&
+		caps.PromptPerSecond > 0 && caps.PromptPerSecond < 500 {
+		return true, "slow_prefill"
+	}
+	ramGiB := caps.RAMTotalGiB
+	if math.IsNaN(ramGiB) || math.IsInf(ramGiB, 0) || ramGiB <= 0 {
+		ramGiB = 0
+		if hostRAMBytes > 0 {
+			ramGiB = float64(hostRAMBytes) / (1024 * 1024 * 1024)
+		}
+	}
+	if ramGiB > 0 && ramGiB <= 24.5 {
+		return true, "low_ram_fallback"
+	}
+	return false, "sufficient_ram_or_unknown"
 }
 
 func loopbackProbeClient(client *http.Client) *http.Client {
@@ -528,4 +628,66 @@ func (l *Library) cancelAllPrefixWarmupsLocked() {
 		}
 	}
 	clear(l.prefixWarmed)
+}
+
+// PolyStrataWarmupEndpoint returns the loopback base URL and bearer API key for
+// a currently loaded PolyStrata model identified by its Pi model or library ID.
+func (l *Library) PolyStrataWarmupEndpoint(model string) (baseURL, apiKey string, ok bool) {
+	if l == nil || strings.TrimSpace(model) == "" {
+		return "", "", false
+	}
+	l.mu.Lock()
+	var (
+		modelID        string
+		endpointURL    string
+		specBaseURL    string
+		specAPIKeyFile string
+	)
+	if l.current != nil && l.current.Available {
+		for i := range l.current.Models {
+			m := &l.current.Models[i]
+			if m.State != "loaded" || !isPolyStrataEngine(m.Engine) {
+				continue
+			}
+			if !sameLocalPiModel(m.PiModel, model) && !strings.EqualFold(strings.TrimSpace(m.ID), strings.TrimSpace(model)) {
+				continue
+			}
+			if m.Endpoint == nil || strings.TrimSpace(m.Endpoint.BaseURL) == "" {
+				continue
+			}
+			modelID = m.ID
+			endpointURL = m.Endpoint.BaseURL
+			for j := range l.specs {
+				if sameLocalPiModel(l.specs[j].PiModel, m.PiModel) {
+					specBaseURL = l.specs[j].BaseURL
+					specAPIKeyFile = l.specs[j].APIKeyFile
+					break
+				}
+			}
+			break
+		}
+	}
+	l.mu.Unlock()
+	if endpointURL == "" {
+		return "", "", false
+	}
+	toolStateDir := ""
+	if tool := l.currentTool(); tool != nil {
+		toolStateDir = tool.StateDirectory
+	}
+	apiKey = resolveWarmupEndpointAPIKey(toolStateDir, modelID, endpointURL, specBaseURL, specAPIKeyFile)
+	return endpointURL, apiKey, true
+}
+
+// HostRAMBytes returns the latest reported host total RAM in bytes, or 0 when unknown.
+func (l *Library) HostRAMBytes() uint64 {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.current == nil || l.current.Host == nil {
+		return 0
+	}
+	return l.current.Host.RamTotalBytes
 }

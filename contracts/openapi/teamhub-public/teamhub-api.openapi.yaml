@@ -2388,12 +2388,27 @@ paths:
       description: >-
         Best-effort hint that pre-activates, on their online Local Computers, the Meta Contexts
         that this Room's next message would wake, so the Provider process is ready before the
-        message is sent. Nothing is persisted, repeated calls inside the per-process throttle
-        window are ignored, and a dropped hint only means the next message starts the Runtime
-        as usual.
+        message is sent. When intent is compose, single-Agent Rooms may also request ephemeral
+        prefix warm-up on supporting Local Computers. Nothing is persisted, repeated calls inside
+        the per-process throttle window are ignored, and a dropped hint only means the next
+        message starts the Runtime as usual.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                intent:
+                  type: string
+                  enum: [browse, compose]
+                  default: browse
       responses:
         '204':
           description: Hint accepted, throttled, or nothing to pre-activate.
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
         '401':
           $ref: '../components/common.yaml#/components/responses/Unauthenticated'
         '404':

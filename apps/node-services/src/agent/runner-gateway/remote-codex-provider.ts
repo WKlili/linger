@@ -18,6 +18,7 @@ import type {
   AgentProvider,
   AgentRun,
   ExecutionSpec,
+  ProviderPresencePrepareOptions,
   ProviderRunContext,
   ProviderSessionOptions,
   ProviderSteerAck,
@@ -858,10 +859,13 @@ export class RemoteRuntimeProvider implements AgentProvider {
    * so the prestarted process matches the first Run's environment; a Run that
    * started meanwhile owns the process, so nothing is sent then.
    */
-  prepareForPresence(session: RuntimeSession): void {
+  prepareForPresence(
+    session: RuntimeSession,
+    options?: ProviderPresencePrepareOptions,
+  ): void {
     const beforePrepare = this.#beforePresencePrepare;
     if (!beforePrepare) {
-      this.#prepare(session, "room_presence");
+      this.#prepare(session, "room_presence", undefined, options);
       return;
     }
     const skip = (reason: string) =>
@@ -875,7 +879,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
           skip("run_active");
           return;
         }
-        this.#prepare(session, "room_presence");
+        this.#prepare(session, "room_presence", undefined, options);
       },
       // The error is not logged: it may carry credential data.
       () => {
@@ -888,6 +892,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
     session: RuntimeSession,
     source: "accepted_input" | "room_presence",
     acceptedInputSinceMs?: number,
+    presenceOptions?: ProviderPresencePrepareOptions,
   ): void {
     let prepared: SentProviderPrepare | string;
     try {
@@ -895,7 +900,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
       prepared =
         source === "accepted_input" && this.#runtime.type !== "codex"
           ? "runtime_unsupported"
-          : this.#sendProviderPrepare(session);
+          : this.#sendProviderPrepare(session, presenceOptions);
     } catch (error) {
       prepared = error instanceof Error ? error.message : String(error);
     }
@@ -910,6 +915,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
       prepareId: prepared.prepareId,
       executionContextKey: prepared.executionContextKey,
       source,
+      ...(presenceOptions?.warmPrefix ? { warmPrefix: true } : {}),
       ...(acceptedInputSinceMs !== undefined
         ? {
             acceptToPrepareMs: Math.max(
@@ -930,7 +936,10 @@ export class RemoteRuntimeProvider implements AgentProvider {
    * materialized. Antigravity warms its ACP server for both blank and resumed
    * rooms without creating a conversation ahead of the first Run.
    */
-  #sendProviderPrepare(session: RuntimeSession): SentProviderPrepare | string {
+  #sendProviderPrepare(
+    session: RuntimeSession,
+    presenceOptions?: ProviderPresencePrepareOptions,
+  ): SentProviderPrepare | string {
     const target = this.#target;
     const executionContextKey = target.executionContextKey;
     const runtime = this.#runtime.type;
@@ -966,6 +975,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
         session: structuredClone(retained),
         contextViewRef: this.#contextRunResources.currentContextViewRef(),
         runContext: this.#runAuthorization(),
+        ...(presenceOptions?.warmPrefix ? { warmPrefix: true } : {}),
       },
     );
     if (!prepared) return "computer_unavailable";

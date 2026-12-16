@@ -101,7 +101,7 @@ func DecodeNotification(payload []byte) (Notification, error) {
 	default:
 		return Notification{}, errors.New("realtime notification topic prefix is invalid")
 	}
-	if notification.Kind == ContextPrepareKind || notification.Kind == RunQueuedKind || notification.Kind == RunSteeredKind {
+	if notification.Kind == ContextPrepareKind || notification.Kind == ContextPrepareComposeKind || notification.Kind == RunQueuedKind || notification.Kind == RunSteeredKind {
 		if notification.Sequence != 0 || notification.Revision != 0 || strings.ContainsAny(notification.ResourceID, "\r\n") {
 			return Notification{}, errors.New("realtime Context hint cursor is invalid")
 		}
@@ -130,16 +130,38 @@ func DecodeNotification(payload []byte) (Notification, error) {
 // starts the Runtime as usual.
 const ContextPrepareKind = "context.prepare"
 
+// ContextPrepareComposeKind is a best-effort compose-intent variant of
+// ContextPrepareKind for single-Agent Rooms: it asks the Agent Service to also
+// request ephemeral prefix warm-up on supporting Local Computers. It uses a
+// distinct notification kind instead of a new Notification field so rolling
+// deploys keep DecodeNotification's DisallowUnknownFields compatible.
+const ContextPrepareComposeKind = "context.prepare.compose"
+
 // NotifyContextPrepare sends a context.prepare hint through the existing
 // LISTEN channel. Call it outside a transaction; PostgreSQL delivers it to
 // the Listener like a committed notification, and nothing records it.
 func NotifyContextPrepare(ctx context.Context, db interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }, contextKey string) error {
+	return notifyContextPrepareWithKind(ctx, db, ContextPrepareKind, contextKey)
+}
+
+// NotifyContextPrepareCompose sends a context.prepare.compose hint through the
+// existing LISTEN channel for a single-Agent Room whose Human is actively
+// composing a message.
+func NotifyContextPrepareCompose(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, contextKey string) error {
+	return notifyContextPrepareWithKind(ctx, db, ContextPrepareComposeKind, contextKey)
+}
+
+func notifyContextPrepareWithKind(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, kind, contextKey string) error {
 	if contextKey == "" || len(contextKey) > maxNotificationFieldBytes || strings.ContainsAny(contextKey, "\r\n") {
 		return errors.New("realtime Context prepare identity is invalid")
 	}
-	payload, err := json.Marshal(Notification{Topic: AgentInboxWakeTopic, Kind: ContextPrepareKind, ResourceID: contextKey})
+	payload, err := json.Marshal(Notification{Topic: AgentInboxWakeTopic, Kind: kind, ResourceID: contextKey})
 	if err != nil {
 		return fmt.Errorf("encode Context prepare notification: %w", err)
 	}
@@ -177,7 +199,7 @@ const (
 
 func isContextHintKind(kind string) bool {
 	switch kind {
-	case "context.changed", ContextPrepareKind, RunQueuedKind, RunSteeredKind:
+	case "context.changed", ContextPrepareKind, ContextPrepareComposeKind, RunQueuedKind, RunSteeredKind:
 		return true
 	default:
 		return false

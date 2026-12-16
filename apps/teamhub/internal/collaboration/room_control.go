@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagereaction"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/realtime"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -57,10 +59,29 @@ func eventEnvelope(row store.ListRoomEventsForAccountRow) roomEventEnvelope {
 	return roomEventEnvelope{EventID: row.EventID, TenantID: row.TenantID, RoomID: row.RoomID, RoomSeq: row.RoomSeq, OccurredAt: row.OccurredAt.Time, EventType: row.EventType, Actor: &actor, Payload: json.RawMessage(row.Payload)}
 }
 
+// RoomPresenceIntent distinguishes ordinary Room presence from active composer
+// drafting that may trigger Layer-2 cold-Room prefix warm-up.
+type RoomPresenceIntent string
+
+const (
+	// RoomPresenceIntentBrowse pre-activates the Room's Contexts without prefix warm-up.
+	RoomPresenceIntentBrowse RoomPresenceIntent = "browse"
+	// RoomPresenceIntentCompose requests cold-Room prefix warm-up for single-Agent Rooms.
+	RoomPresenceIntentCompose RoomPresenceIntent = "compose"
+)
+
 // PrepareRoomPresenceContexts sends context.prepare for the preparable Meta
 // Contexts of the Room's recipients, limited to agentActorIDs when non-nil.
 // It returns how many prepares were sent.
 func (s *Service) PrepareRoomPresenceContexts(ctx context.Context, roomID string, agentActorIDs []string) (int, error) {
+	return s.PrepareRoomPresenceContextsWithIntent(ctx, roomID, agentActorIDs, RoomPresenceIntentBrowse)
+}
+
+// PrepareRoomPresenceContextsWithIntent sends context.prepare (or
+// context.prepare.compose when intent is compose and exactly one Context is
+// preparable) for the Room's recipients, limited to agentActorIDs when non-nil.
+// Multi-Agent Rooms always downgrade compose intent to browse-only prepare.
+func (s *Service) PrepareRoomPresenceContextsWithIntent(ctx context.Context, roomID string, agentActorIDs []string, intent RoomPresenceIntent) (int, error) {
 	// Reuse the Inbox receive predicate so Thread, Task Room and membership
 	// epoch rules match the Contexts that the next message could reach.
 	recipients, err := s.queries.ListRoomPresenceRecipients(ctx, roomID)
@@ -80,15 +101,32 @@ func (s *Service) PrepareRoomPresenceContexts(ctx context.Context, roomID string
 	if err != nil {
 		return 0, err
 	}
+	return notifyRoomPresenceContexts(ctx, s.pool, roomID, keys, intent, s.logger), nil
+}
+
+func notifyRoomPresenceContexts(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, roomID string, keys []string, intent RoomPresenceIntent, logger *slog.Logger) int {
+	// Only a single-Agent Room may escalate to compose prefix warm-up; multi-Agent
+	// Rooms downgrade to ordinary browse prepare to avoid warming multiple Agents.
+	useCompose := intent == RoomPresenceIntentCompose && len(keys) == 1
 	sent := 0
 	for _, key := range keys {
-		if err := realtime.NotifyContextPrepare(ctx, s.pool, key); err != nil {
-			s.logger.Warn("Room presence hint was not sent", "room_id", roomID, "error", err)
+		var err error
+		if useCompose {
+			err = realtime.NotifyContextPrepareCompose(ctx, db, key)
+		} else {
+			err = realtime.NotifyContextPrepare(ctx, db, key)
+		}
+		if err != nil {
+			if logger != nil {
+				logger.Warn("Room presence hint was not sent", "room_id", roomID, "error", err)
+			}
 			continue
 		}
 		sent++
 	}
-	return sent, nil
+	return sent
 }
 
 func messageSearchRoomModel(item store.SearchTenantMessagesForAccountRow) httpapi.MessageSearchRoom {

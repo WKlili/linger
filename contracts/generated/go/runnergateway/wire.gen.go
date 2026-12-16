@@ -3887,6 +3887,7 @@ type ProviderPrepare struct {
 	SessionOptions      SessionOptions             `json:"session_options"`
 	Session             json.RawMessage            `json:"session"`
 	RunContext          *ProviderPrepareRunContext `json:"run_context,omitempty"`
+	WarmPrefix          *bool                      `json:"warm_prefix,omitempty"`
 	Target              string                     `json:"target"`
 }
 

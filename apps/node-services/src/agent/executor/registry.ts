@@ -48,6 +48,7 @@ import {
   type RuntimeHistoryOptions,
 } from "./history.js";
 import { AgentLifecycleCoordinator } from "./lifecycle-coordinator.js";
+import type { ProviderPresencePrepareOptions } from "./provider.js";
 import {
   ConcurrencyLimiter,
   type ContextPreparationOutcome,
@@ -767,6 +768,7 @@ export class ExecutorRegistry<
   prepareContextForPresence(
     ref: Readonly<ExecutionContextRef>,
     claim: () => Promise<ExecutionContextRecord | null>,
+    options?: ProviderPresencePrepareOptions,
   ): void {
     this.#assertOpen();
     const presencePreparation = this.#presencePreparation;
@@ -795,7 +797,13 @@ export class ExecutorRegistry<
           return;
         const record = await claim();
         if (record)
-          await this.#prepareContext(record.ref, queuedAt, "room_presence");
+          await this.#prepareContext(
+            record.ref,
+            queuedAt,
+            "room_presence",
+            undefined,
+            options,
+          );
       }),
     );
     this.#trackBackground(
@@ -1496,6 +1504,7 @@ export class ExecutorRegistry<
     queuedAt = Date.now(),
     source: PreparationSource = "room_preparation",
     admitsRuntime?: (runtime: Readonly<TRuntimeSettings>) => boolean,
+    presenceOptions?: ProviderPresencePrepareOptions,
   ): Promise<ContextPreparationOutcome> {
     const preparationStartedAt = Date.now();
     const queueWaitMs = preparationStartedAt - queuedAt;
@@ -1515,7 +1524,7 @@ export class ExecutorRegistry<
     if (presence && this.#hasReadyRuntime(key)) {
       this.#renewIdleOnPresence(key);
       // Advisory: the executor decides whether the Provider needs an early start.
-      this.#contexts.get(key)!.prestartProviderForPresence();
+      this.#contexts.get(key)!.prestartProviderForPresence(presenceOptions);
       return { status: "skipped" };
     }
     if (restart && this.#hasReadyRuntime(key)) return { status: "skipped" };
@@ -1575,7 +1584,7 @@ export class ExecutorRegistry<
         bootstrap,
         source,
       });
-      if (presence) context.prestartProviderForPresence();
+      if (presence) context.prestartProviderForPresence(presenceOptions);
       return { status: "restored" };
     } catch (error) {
       // Real input takes over the active intention synchronously. A background

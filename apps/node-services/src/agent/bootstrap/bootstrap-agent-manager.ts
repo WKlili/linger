@@ -222,8 +222,11 @@ export const bootstrapAgentManager = async (
         onContextChanged: async (contextKey, stateRevision) => {
           await application.refreshRuntimeContext(contextKey, stateRevision);
         },
-        onContextPrepare: (contextKey) =>
-          application.prepareRuntimeContextForPresence(contextKey),
+        onContextPrepare: (contextKey, prepareOptions) =>
+          application.prepareRuntimeContextForPresence(
+            contextKey,
+            prepareOptions,
+          ),
         onTaskClaimable: () => taskWorker.wake(),
         onReconcile: async () => {
           // Hints may have been lost while the stream was away.

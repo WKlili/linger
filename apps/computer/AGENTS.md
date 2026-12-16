@@ -516,6 +516,23 @@
   deferred-server and rolling-upgrade compatibility and `pi-mcp.mjs` strips
   `tool_search` whenever no deferred server is configured so `WarmupPiPrefix`
   and every turn of a Run declare an identical static tool schema.
+- Typing-intent Layer-2 cold-Room prefix warm-up (`internal/daemon/room_prefix_warmup.go`,
+  `internal/localmodels/prefix_warmup.go`, `internal/provider/native/pi_prefix_warmup.go`):
+  only runs when `provider.prepare` carries `warm_prefix: true` (handled across
+  cold prepare, upgrading an in-flight prepare, and already-parked Pi residents)
+  for a single-Agent PolyStrata Meta Room with no custom MCP relays and no
+  persisted Pi session history (`Executor.PiSessionHasHistory`, failing closed
+  on errors). After a 300 ms debounce it probes loopback `GET /v1/status`
+  (30 s cached, invalidated on local-model changes), applies deterministic
+  hardware/offload gating (`ShouldRunRoomPrefixWarmup`: skips `all_cached=true`
+  or `prompt_per_second >= 600`; runs on offloaded, `< 500 tok/s`, or legacy
+  `<= 24.5 GiB` fallback), protects another recently active Room's KV cache
+  within 5 minutes on legacy PolyStrata servers lacking
+  `ephemeral_non_evicting`, executes one prefill-only Pi turn with
+  `strata_pin: {name: "linger-room-ephemeral", prefill_only: true, resident: "cache"}`,
+  deduplicates fingerprints for 5 minutes, and cancels immediately on
+  `operation.start`, `model_invoke`, Agent stop, multi-Agent fan-out, local
+  model changes (`InvalidateRoomPrefixWarmups`), or Daemon drain.
 
 - Default tests use deterministic providers and real fixture child processes;
   they never call a live model.

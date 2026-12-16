@@ -139,6 +139,7 @@ func (d *Daemon) finishOperation(ctx context.Context, command protocol.Command, 
 		active.terminalCommitted = true
 	}
 	d.activeMu.Unlock()
+	d.recordRoomOperationActivity(command.ExecutionContextKey)
 	d.deliverRecordedOperationEvent(context.WithoutCancel(ctx), terminal)
 	d.activeMu.Lock()
 	delete(d.activeOperations, command.OperationID)

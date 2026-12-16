@@ -108,6 +108,7 @@ type App struct {
 	logger                    *slog.Logger
 	broker                    *realtime.Broker
 	roomPresence              roomPresenceThrottle
+	roomComposePresence       roomPresenceThrottle
 	phoneRoomPresence         roomPresenceThrottle
 	realtimeListener          *realtime.Listener
 	streamsDone               context.Context

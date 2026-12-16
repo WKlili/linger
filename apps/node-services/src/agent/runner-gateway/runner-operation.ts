@@ -130,6 +130,8 @@ export interface RunnerProviderPrepareOptions {
   readonly contextViewRef: ContextViewRef;
   /** The reviewed run's authorization flags, so the pre-start argv matches the run's. */
   readonly runContext?: ProviderPrepareRunContext;
+  /** Requests ephemeral cold-Room prefix warm-up when the Computer supports it. */
+  readonly warmPrefix?: boolean;
 }
 
 /** The Context whose parked native process a session compaction compacts. */

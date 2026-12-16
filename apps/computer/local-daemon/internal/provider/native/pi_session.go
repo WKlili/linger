@@ -158,6 +158,59 @@ func piValidateSession(sessionDir, id, contextDir string) error {
 	return err
 }
 
+// PiSessionHasHistory reports whether the Pi session identified by profile and
+// spec already contains conversation history (message, compaction, or
+// branch_summary entries) on disk. Unexpected path resolution or I/O errors
+// fail closed (true) so cold-Room speculative warm-ups stay conservative.
+func PiSessionHasHistory(profile Profile, spec RunSpec) bool {
+	root, err := piSessionRoot(profile.Env)
+	if err != nil {
+		return true
+	}
+	if spec.ResumeID == "" && spec.AssignSessionID == "" {
+		return true
+	}
+	id, err := piSessionIdentity(spec)
+	if err != nil {
+		return true
+	}
+	if strings.TrimSpace(spec.Dir) == "" {
+		return true
+	}
+	if _, err := filepath.EvalSymlinks(spec.Dir); err != nil {
+		return true
+	}
+	sessionDir := filepath.Join(root, id)
+	info, err := os.Lstat(sessionDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return true
+	}
+	if _, err := os.ReadDir(sessionDir); err != nil {
+		return true
+	}
+	sessionFile, err := piFindSessionFile(sessionDir, id, spec.Dir)
+	if errors.Is(err, errPiSessionMismatch) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	entries, err := piReadSessionEntries(sessionFile)
+	if err != nil {
+		return true
+	}
+	for _, entry := range entries {
+		switch entry.Type {
+		case "message", "compaction", "branch_summary":
+			return true
+		}
+	}
+	return false
+}
+
 func piSessionHeaderMatches(path, id, resolvedDir string) bool {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {

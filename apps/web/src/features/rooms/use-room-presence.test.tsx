@@ -1,4 +1,4 @@
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createHttpTeamHubClient } from "@/features/teamhub/teamhub-client";
@@ -8,9 +8,12 @@ import {
   type TestRouteHandler,
 } from "@/test/teamhub-test-server";
 import {
+  COMPOSE_WARMUP_DWELL_MS,
+  COMPOSE_WARMUP_PASTE_DWELL_MS,
   PRESENCE_ACTIVITY_WINDOW_MS,
   PRESENCE_FIRST_HINT_DWELL_MS,
   PRESENCE_HEARTBEAT_MS,
+  useRoomComposeWarmup,
   useRoomPresence,
 } from "./use-room-presence";
 
@@ -21,11 +24,23 @@ function presenceClient(respond: TestRouteHandler = () => undefined) {
     fetchRequest: server.fetch,
     onAuthenticationRequired: () => undefined,
   });
+  const presenceRequests = () =>
+    server.requestsTo("POST", "/v0/rooms/{roomId}/presence");
   const hintedRooms = () =>
-    server
-      .requestsTo("POST", "/v0/rooms/{roomId}/presence")
-      .map((request) => new URL(request.url).pathname.split("/")[3]);
-  return { client, hintedRooms };
+    presenceRequests().map(
+      (request) => new URL(request.url).pathname.split("/")[3],
+    );
+  const presencePayloads = async () =>
+    Promise.all(
+      presenceRequests().map(async (request) => {
+        const text = await request.clone().text();
+        return {
+          roomId: new URL(request.url).pathname.split("/")[3],
+          body: text ? (JSON.parse(text) as unknown) : undefined,
+        };
+      }),
+    );
+  return { client, hintedRooms, presencePayloads };
 }
 
 describe("useRoomPresence", () => {
@@ -187,5 +202,215 @@ describe("useRoomPresence", () => {
     unmount();
     vi.advanceTimersByTime(PRESENCE_HEARTBEAT_MS * 3);
     expect(hintedRooms()).toHaveLength(settled + 1);
+  });
+});
+
+describe("useRoomComposeWarmup", () => {
+  let visibility: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    visibility = vi.spyOn(document, "visibilityState", "get");
+    visibility.mockReturnValue("visible");
+  });
+
+  afterEach(() => {
+    visibility.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("sends nothing on mount or without user edits", () => {
+    const { client, hintedRooms } = presenceClient();
+    renderHook(() =>
+      useRoomComposeWarmup({ client, roomId: "room-cold", enabled: true }),
+    );
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS * 4);
+    expect(hintedRooms()).toEqual([]);
+  });
+
+  it("ignores single-character and whitespace-only edits", () => {
+    const { client, hintedRooms } = presenceClient();
+    const { result } = renderHook(() =>
+      useRoomComposeWarmup({ client, roomId: "room-cold", enabled: true }),
+    );
+    act(() => {
+      result.current.onUserDraftChange("   \n\t ");
+      result.current.onUserDraftChange(" a ");
+      result.current.onUserDraftChange("\u{1F600}");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS * 2);
+    expect(hintedRooms()).toEqual([]);
+  });
+
+  it("cancels pending dwell when draft is cleared below threshold before firing", () => {
+    const { client, hintedRooms } = presenceClient();
+    const { result } = renderHook(() =>
+      useRoomComposeWarmup({ client, roomId: "room-cold", enabled: true }),
+    );
+    act(() => {
+      result.current.onUserDraftChange("h");
+      result.current.onUserDraftChange("hi");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS - 50);
+    act(() => {
+      result.current.onUserDraftChange("h");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS * 2);
+    expect(hintedRooms()).toEqual([]);
+  });
+
+  it("fires once at 500ms during continuous typing without debouncing subsequent keystrokes", async () => {
+    const { client, presencePayloads } = presenceClient();
+    const { result } = renderHook(() =>
+      useRoomComposeWarmup({ client, roomId: "room-cold", enabled: true }),
+    );
+    act(() => {
+      result.current.onUserDraftChange("h");
+      result.current.onUserDraftChange("hi");
+    });
+    vi.advanceTimersByTime(200);
+    act(() => {
+      result.current.onUserDraftChange("hil");
+    });
+    vi.advanceTimersByTime(200);
+    act(() => {
+      result.current.onUserDraftChange("hilo");
+    });
+    expect(await presencePayloads()).toEqual([]);
+
+    vi.advanceTimersByTime(100);
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-cold", body: { intent: "compose" } },
+    ]);
+
+    act(() => {
+      result.current.onUserDraftChange("hilo world");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS * 2);
+    expect(await presencePayloads()).toHaveLength(1);
+  });
+
+  it("counts non-whitespace Unicode code points for unspaced scripts", async () => {
+    const { client, presencePayloads } = presenceClient();
+    const { result } = renderHook(() =>
+      useRoomComposeWarmup({ client, roomId: "room-cjk", enabled: true }),
+    );
+    act(() => {
+      result.current.onUserDraftChange("\u4f60");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS);
+    expect(await presencePayloads()).toEqual([]);
+
+    act(() => {
+      result.current.onUserDraftChange("\u4f60\u597d");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS);
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-cjk", body: { intent: "compose" } },
+    ]);
+  });
+
+  it("uses the shorter 300ms dwell on a paste or dictation jump of at least 4 chars", async () => {
+    const { client, presencePayloads } = presenceClient();
+    const { result } = renderHook(() =>
+      useRoomComposeWarmup({ client, roomId: "room-paste", enabled: true }),
+    );
+    act(() => {
+      result.current.onUserDraftChange("hello");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_PASTE_DWELL_MS - 1);
+    expect(await presencePayloads()).toEqual([]);
+
+    vi.advanceTimersByTime(1);
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-paste", body: { intent: "compose" } },
+    ]);
+  });
+
+  it("skips when disabled or when disabled mid-dwell", () => {
+    const { client, hintedRooms } = presenceClient();
+    const { result, rerender } = renderHook(
+      ({ enabled }) =>
+        useRoomComposeWarmup({ client, roomId: "room-cold", enabled }),
+      { initialProps: { enabled: false } },
+    );
+    act(() => {
+      result.current.onUserDraftChange("hello world");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS * 2);
+    expect(hintedRooms()).toEqual([]);
+
+    rerender({ enabled: true });
+    act(() => {
+      result.current.onUserDraftChange("hi");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS - 100);
+    rerender({ enabled: false });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS * 2);
+    expect(hintedRooms()).toEqual([]);
+  });
+
+  it("skips when the document is hidden at timer expiry", () => {
+    const { client, hintedRooms } = presenceClient();
+    const { result } = renderHook(() =>
+      useRoomComposeWarmup({ client, roomId: "room-hidden", enabled: true }),
+    );
+    act(() => {
+      result.current.onUserDraftChange("hi");
+    });
+    visibility.mockReturnValue("hidden");
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS);
+    expect(hintedRooms()).toEqual([]);
+  });
+
+  it("resets per-room state on roomId change and cancels prior room timers", async () => {
+    const { client, presencePayloads } = presenceClient();
+    const { result, rerender } = renderHook(
+      ({ roomId }) => useRoomComposeWarmup({ client, roomId, enabled: true }),
+      { initialProps: { roomId: "room-a" } },
+    );
+    act(() => {
+      result.current.onUserDraftChange("hi");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS - 100);
+    rerender({ roomId: "room-b" });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS * 2);
+    expect(await presencePayloads()).toEqual([]);
+
+    act(() => {
+      result.current.onUserDraftChange("hi");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS);
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-b", body: { intent: "compose" } },
+    ]);
+
+    rerender({ roomId: "room-c" });
+    act(() => {
+      result.current.onUserDraftChange("yo");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS);
+    expect(await presencePayloads()).toEqual([
+      { roomId: "room-b", body: { intent: "compose" } },
+      { roomId: "room-c", body: { intent: "compose" } },
+    ]);
+  });
+
+  it("silently swallows failed compose presence requests", async () => {
+    const { client, presencePayloads } = presenceClient(() =>
+      teamHubErrorResponse(503, "OFFLINE"),
+    );
+    const { result } = renderHook(() =>
+      useRoomComposeWarmup({ client, roomId: "room-fail", enabled: true }),
+    );
+    act(() => {
+      result.current.onUserDraftChange("hi");
+    });
+    vi.advanceTimersByTime(COMPOSE_WARMUP_DWELL_MS);
+    await vi.waitFor(async () => {
+      expect(await presencePayloads()).toEqual([
+        { roomId: "room-fail", body: { intent: "compose" } },
+      ]);
+    });
   });
 });

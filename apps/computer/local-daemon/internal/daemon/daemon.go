@@ -97,6 +97,15 @@ type Options struct {
 	// RuntimeSetup installs or updates managed local runtimes and drives their
 	// browser OAuth and API key flows.
 	RuntimeSetup RuntimeSetupManager
+	// WarmupRoomPrefix runs one detached Layer-2 cold-Room ephemeral prefix
+	// warm-up turn for a single-Agent PolyStrata Meta Room. Nil disables it.
+	WarmupRoomPrefix func(ctx context.Context, req RoomPrefixWarmupRequest) (int, error)
+	// ProbeRoomWarmupCapabilities probes the loaded PolyStrata server for model
+	// to gate Layer-2 warm-up on hardware, offload, and anti-eviction status.
+	ProbeRoomWarmupCapabilities func(ctx context.Context, model string) localmodels.PolyStrataWarmupCapabilities
+	// HostRAMBytes returns host total RAM in bytes as a fallback when PolyStrata
+	// status omits hardware RAM metadata.
+	HostRAMBytes func() uint64
 }
 
 type OperationResolver interface {
@@ -282,23 +291,24 @@ type Daemon struct {
 	activeOperations  map[string]*activeOperation
 	// A yielded Operation whose native cleanup is unknown still occupies this
 	// Computer. Its Runtime refuses new work until the Daemon restarts.
-	uncleanOperations  []OperationIdentity
-	preparationMu      sync.Mutex
-	preparedOperations map[string]*preparedOperation
-	providerPrepareMu  sync.Mutex
-	providerPrepares   map[string]*providerPrepare
-	sessionCompactMu   sync.Mutex
-	sessionCompacts    map[string]*sessionCompact
-	takeParkedSession  func(runtimeType, contextKey string) parkedSession
-	modelInvoker       ModelInvoker
-	modelInvokeMu      sync.Mutex
-	modelInvokes       map[string]*modelInvoke
-	localModels        LocalModelLibrary
-	piSessionCache     piSessionCache
-	localModelsKit     LocalModelsKitUpdater
-	localSpeech        LocalSpeechLibrary
-	localTts           LocalTtsLibrary
-	modelSource        ModelSourceManager
+	uncleanOperations   []OperationIdentity
+	preparationMu       sync.Mutex
+	preparedOperations  map[string]*preparedOperation
+	providerPrepareMu   sync.Mutex
+	providerPrepares    map[string]*providerPrepare
+	sessionCompactMu    sync.Mutex
+	sessionCompacts     map[string]*sessionCompact
+	takeParkedSession   func(runtimeType, contextKey string) parkedSession
+	touchParkedResident func(contextKey string) bool
+	modelInvoker        ModelInvoker
+	modelInvokeMu       sync.Mutex
+	modelInvokes        map[string]*modelInvoke
+	localModels         LocalModelLibrary
+	piSessionCache      piSessionCache
+	localModelsKit      LocalModelsKitUpdater
+	localSpeech         LocalSpeechLibrary
+	localTts            LocalTtsLibrary
+	modelSource         ModelSourceManager
 	// dialNetwork opens and closes one connection for the reachability check
 	// after a failed model call; nil dials for real.
 	dialNetwork  func(ctx context.Context, network, address string) error
@@ -323,13 +333,34 @@ type Daemon struct {
 	ttsStreams       map[string]context.CancelFunc
 	// welcomeBootstrapMu serializes and cancels overlapping welcome capability
 	// refreshes so reconnects never launch a 3-way parallel Python startup burst.
-	welcomeBootstrapMu      sync.Mutex
-	welcomeBootstrapCancel  context.CancelFunc
-	welcomeRefreshStagger   time.Duration
-	operationWG             sync.WaitGroup
-	inputWG                 sync.WaitGroup
-	preparationWG           sync.WaitGroup
-	cleanupWG               sync.WaitGroup
+	welcomeBootstrapMu     sync.Mutex
+	welcomeBootstrapCancel context.CancelFunc
+	welcomeRefreshStagger  time.Duration
+	operationWG            sync.WaitGroup
+	inputWG                sync.WaitGroup
+	preparationWG          sync.WaitGroup
+	roomWarmupWG           sync.WaitGroup
+	cleanupWG              sync.WaitGroup
+	warmupRoomPrefix       func(ctx context.Context, req RoomPrefixWarmupRequest) (int, error)
+	probeRoomWarmupCaps    func(ctx context.Context, model string) localmodels.PolyStrataWarmupCapabilities
+	hostRAMBytesFn         func() uint64
+	roomWarmupDebounce     time.Duration
+	roomWarmupTimeout      time.Duration
+	// roomWarmupMu is strictly a leaf lock protecting Layer-2 Room prefix warm-up
+	// state; never acquire another lock while holding roomWarmupMu.
+	roomWarmupMu            sync.Mutex
+	roomWarmupClosed        bool
+	roomWarmupGen           uint64
+	roomWarmupCapGen        uint64
+	roomWarmupCancel        context.CancelFunc
+	roomWarmupRoomID        string
+	roomWarmupAgentID       string
+	roomPrepareAgents       map[string]roomPrepareRecord
+	roomWarmupWarmed        map[string]time.Time
+	roomCustomMCPRelays     map[string]time.Time
+	roomWarmupCapCache      map[string]roomWarmupCapEntry
+	lastOperationRoomID     string
+	lastOperationAt         time.Time
 	draining                bool
 	closing                 bool
 	selfUpdate              SelfUpdater
@@ -432,6 +463,7 @@ func New(options Options) (*Daemon, error) {
 		providerPrepares:         make(map[string]*providerPrepare),
 		sessionCompacts:          make(map[string]*sessionCompact),
 		takeParkedSession:        takeNativeParkedSession,
+		touchParkedResident:      native.TouchParkedResidentForContext,
 		modelInvoker:             options.ModelInvoker,
 		modelInvokes:             make(map[string]*modelInvoke),
 		localModels:              options.LocalModels,
@@ -443,6 +475,9 @@ func New(options Options) (*Daemon, error) {
 		legacyDownloadSourceFile: options.LegacyDownloadSourceFile,
 		downloadSourceEnv:        options.DownloadSourceEnv,
 		runtimeSetup:             options.RuntimeSetup,
+		warmupRoomPrefix:         options.WarmupRoomPrefix,
+		probeRoomWarmupCaps:      options.ProbeRoomWarmupCapabilities,
+		hostRAMBytesFn:           options.HostRAMBytes,
 		welcomeRefreshStagger:    defaultWelcomeRefreshStagger,
 		contextDispatchLimit:     defaultContextDispatchLimit,
 		retryDelay:               defaultRetryDelay(options.RetryDelay),
@@ -707,6 +742,7 @@ func (d *Daemon) Drain() {
 	d.draining = true
 	d.cancelPreparedOperations("")
 	d.cancelProviderPrepares(providerPrepareAll, "drain")
+	d.closeRoomPrefixWarmup()
 	d.cancelSessionCompacts(sessionCompactAll, "drain")
 	d.cancelModelInvokes("drain")
 	d.cancelAllTtsStreams()
@@ -725,6 +761,7 @@ func (d *Daemon) WaitForOperations() {
 	// Workers may start Operations and preparations, so they finish first.
 	d.dispatcher.Load().waitWorkers()
 	d.preparationWG.Wait()
+	d.roomWarmupWG.Wait()
 	d.operationWG.Wait()
 	d.inputWG.Wait()
 	d.cleanupWG.Wait()

@@ -1,13 +1,19 @@
 package app
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/collaboration"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilegateway"
+	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
 const (
@@ -16,6 +22,7 @@ const (
 	// roomPresenceRecentWindow covers one 20s Web heartbeat plus slack and
 	// matches the Agent's 30s unused preparation window.
 	roomPresenceRecentWindow = 30 * time.Second
+	roomPresenceMaxBodyBytes = 4096
 )
 
 // roomPresenceThrottle bounds repeated presence hints per Account and Room in
@@ -80,14 +87,58 @@ func (t *roomPresenceThrottle) forget(key string) {
 	delete(t.seen, key)
 }
 
+func decodeRoomPresenceIntent(c *gin.Context) (collaboration.RoomPresenceIntent, error) {
+	if c.Request == nil || c.Request.Body == nil || c.Request.ContentLength == 0 {
+		return collaboration.RoomPresenceIntentBrowse, nil
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, roomPresenceMaxBodyBytes))
+	if err != nil {
+		return "", err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return collaboration.RoomPresenceIntentBrowse, nil
+	}
+	if trimmed[0] != '{' {
+		return "", errors.New("Room presence body must be a JSON object")
+	}
+	var body httpapi.NotifyRoomPresenceJSONBody
+	if err := decodeStrictJSON(bytes.NewReader(trimmed), &body, "request body must contain one JSON object"); err != nil {
+		return "", err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return "", err
+	}
+	if rawIntent, present := fields["intent"]; present && bytes.Equal(bytes.TrimSpace(rawIntent), []byte("null")) {
+		return "", errors.New("Room presence intent must be a string")
+	}
+	if body.Intent == nil || *body.Intent == "" {
+		return collaboration.RoomPresenceIntentBrowse, nil
+	}
+	switch *body.Intent {
+	case httpapi.Browse:
+		return collaboration.RoomPresenceIntentBrowse, nil
+	case httpapi.Compose:
+		return collaboration.RoomPresenceIntentCompose, nil
+	default:
+		return "", errors.New("Room presence intent is invalid")
+	}
+}
+
 // notifyRoomPresence asks the Agent Service to pre-activate, on their Local
 // Computers, the Contexts that would receive this Room's next message.
 // Nothing is persisted.
 func (a *App) notifyRoomPresence(c *gin.Context) {
+	intent, err := decodeRoomPresenceIntent(c)
+	if err != nil {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Room presence request is invalid")
+		return
+	}
 	ctx := c.Request.Context()
 	accountID := currentPrincipal(c).Session.AccountID
 	roomID := c.Param("roomId")
-	_, err := a.collaboration.AuthorizedRoom(ctx, accountID, roomID)
+	_, err = a.collaboration.AuthorizedRoom(ctx, accountID, roomID)
 	if a.notFoundOrError(c, "authorize Room presence", err) {
 		return
 	}
@@ -97,6 +148,19 @@ func (a *App) notifyRoomPresence(c *gin.Context) {
 		a.phoneRoomPresence.allow(phoneID+"\x00"+roomID, time.Now())
 	}
 	throttleKey := accountID + "\x00" + roomID
+	if intent == collaboration.RoomPresenceIntentCompose {
+		if !a.roomComposePresence.allow(throttleKey, time.Now()) {
+			c.Status(http.StatusNoContent)
+			return
+		}
+		if _, err := a.collaboration.PrepareRoomPresenceContextsWithIntent(ctx, roomID, nil, collaboration.RoomPresenceIntentCompose); err != nil {
+			a.roomComposePresence.forget(throttleKey)
+			a.internalError(c, "prepare Room presence Contexts", err)
+			return
+		}
+		c.Status(http.StatusNoContent)
+		return
+	}
 	if !a.roomPresence.allow(throttleKey, time.Now()) {
 		c.Status(http.StatusNoContent)
 		return

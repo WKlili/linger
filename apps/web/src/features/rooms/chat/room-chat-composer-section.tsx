@@ -9,6 +9,7 @@ import { useT } from "@/i18n/use-translation";
 import { ChannelBrandIcon } from "../channel-icon";
 import { readRoomComposerDraft, writeRoomComposerDraft } from "../room-drafts";
 import { roomDocumentsQueryKey } from "../room-queries";
+import { useRoomComposeWarmup } from "../use-room-presence";
 import { ChatComposerNotice, ChatNoticeRetryButton } from "./chat-notice-bar";
 import { MessageComposer } from "./message-composer";
 import type { MessageDocumentOption } from "./message-composer-references";
@@ -157,6 +158,26 @@ export function RoomChatComposerSection({
     }));
   }, [documentOptions, roomDocumentItems]);
 
+  const hasSingleWakeableAgent =
+    room.kind === "direct"
+      ? room.direct_peer?.kind === "agent"
+      : data.members.items.filter((member) => member.actor.kind === "agent")
+          .length === 1;
+  const composeWarmupEnabled =
+    room.participation !== "left" &&
+    !room.channel &&
+    data.messages.data.pages.every((page) => page.items.length === 0) &&
+    !data.linkedMessage.data &&
+    !agentStreaming.runStatuses.some(isRunWorking) &&
+    backgroundTasks.length === 0 &&
+    hasSingleWakeableAgent;
+  const { onUserDraftChange: onComposeWarmupDraftChange } =
+    useRoomComposeWarmup({
+      client,
+      roomId,
+      enabled: composeWarmupEnabled,
+    });
+
   if (room.participation === "left") {
     return null;
   }
@@ -250,14 +271,15 @@ export function RoomChatComposerSection({
         mentionOptions={mentionOptions}
         onDocumentQueryChange={onDocumentQueryChange}
         onLoadMoreDocuments={onLoadMoreDocuments}
-        onDraftStateChange={(draft) =>
+        onDraftStateChange={(draft) => {
+          onComposeWarmupDraftChange(draft.body);
           writeRoomComposerDraft(draftScope, {
             ...draft,
             // Material selection owns this field. A late ASR drain must
             // not restore excerpts removed/replaced while it was pending.
             voiceMaterials: readRoomComposerDraft(draftScope).voiceMaterials,
-          })
-        }
+          });
+        }}
         onVoiceModePresentation={updateVoiceLiveDraft}
         onCancelAttachment={delivery.cancelAttachment}
         onOpenDocumentContext={navigation.openDocumentContext}

@@ -6521,6 +6521,24 @@ func (e ListLibraryDocumentsParamsView) Valid() bool {
 	}
 }
 
+// Defines values for NotifyRoomPresenceJSONBodyIntent.
+const (
+	Browse  NotifyRoomPresenceJSONBodyIntent = "browse"
+	Compose NotifyRoomPresenceJSONBodyIntent = "compose"
+)
+
+// Valid indicates whether the value is a known member of the NotifyRoomPresenceJSONBodyIntent enum.
+func (e NotifyRoomPresenceJSONBodyIntent) Valid() bool {
+	switch e {
+	case Browse:
+		return true
+	case Compose:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListWorkItemsParamsScope.
 const (
 	ListWorkItemsParamsScopePersonal ListWorkItemsParamsScope = "personal"
@@ -13821,6 +13839,14 @@ type ForwardRoomMessageParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// NotifyRoomPresenceJSONBody defines parameters for NotifyRoomPresence.
+type NotifyRoomPresenceJSONBody struct {
+	Intent *NotifyRoomPresenceJSONBodyIntent `json:"intent,omitempty"`
+}
+
+// NotifyRoomPresenceJSONBodyIntent defines parameters for NotifyRoomPresence.
+type NotifyRoomPresenceJSONBodyIntent string
+
 // ListRoomRoutinesParams defines parameters for ListRoomRoutines.
 type ListRoomRoutinesParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -14251,6 +14277,9 @@ type SetRoomParticipationJSONRequestBody = RoomParticipationRequest
 
 // UpdateRoomPinJSONRequestBody defines body for UpdateRoomPin for application/json ContentType.
 type UpdateRoomPinJSONRequestBody = RoomPinUpdateRequest
+
+// NotifyRoomPresenceJSONRequestBody defines body for NotifyRoomPresence for application/json ContentType.
+type NotifyRoomPresenceJSONRequestBody NotifyRoomPresenceJSONBody
 
 // UpdateRoomReadStateJSONRequestBody defines body for UpdateRoomReadState for application/json ContentType.
 type UpdateRoomReadStateJSONRequestBody = RoomReadStateUpdateRequest

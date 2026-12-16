@@ -74,7 +74,10 @@ import {
   TeamHubRuntimeStateError,
   type TeamHubRuntimeStateClient,
 } from "./teamhub-runtime-state-client.js";
-import { ProviderSessionInspectionError } from "./provider.js";
+import {
+  ProviderSessionInspectionError,
+  type ProviderPresencePrepareOptions,
+} from "./provider.js";
 import {
   type AgentManager as AgentManagerContract,
   AgentManagerError,
@@ -315,7 +318,10 @@ export interface ContextAgentManagerApplication {
     stateRevision?: string,
   ): Promise<boolean>;
   /** Queues a best-effort presence activation; never waits for it. */
-  prepareRuntimeContextForPresence(contextKey: string): void;
+  prepareRuntimeContextForPresence(
+    contextKey: string,
+    options?: ProviderPresencePrepareOptions,
+  ): void;
   /** Activates recently used Contexts after restart; resolves when no more work is pending. */
   restoreRecentlyUsedRuntimeContexts(signal: AbortSignal): Promise<void>;
   startRuntimeState(signal?: AbortSignal): Promise<void>;
@@ -789,12 +795,13 @@ export const createAgentManagerApplication = (
       sessionRevisions.clear();
     },
     refreshRuntimeContext,
-    prepareRuntimeContextForPresence: (contextKey) => {
+    prepareRuntimeContextForPresence: (contextKey, prepareOptions) => {
       const store = runtimeStateContextStore;
       if (!store) return;
       agentManager.prepareContextForPresence(
         decodeExecutionContextKey(contextKey),
         () => store.claimByKey(contextKey, true, "ensure"),
+        prepareOptions,
       );
     },
     restoreRecentlyUsedRuntimeContexts: (signal) => {
