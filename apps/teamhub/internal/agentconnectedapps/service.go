@@ -363,6 +363,21 @@ func (s *Service) scheduleConnectionReconcile(ctx context.Context, connection ex
 	}
 }
 
+// VerifyConnectionAccess confirms that token's Agent still holds an active
+// grant on connectionID without executing any provider call. Used before
+// replaying cached direct-execution data for an idempotent operation.
+func (s *Service) VerifyConnectionAccess(ctx context.Context, token, connectionID string) error {
+	connectionID = strings.TrimSpace(connectionID)
+	if !connectionIDPattern.MatchString(connectionID) {
+		return ErrInvalid
+	}
+	if s == nil || s.pool == nil || s.contexts == nil || s.connections == nil {
+		return unavailableError(nil)
+	}
+	_, err := s.authorizeExecution(ctx, token, connectionID)
+	return err
+}
+
 // Execute runs one tool call, or holds a write that needs the sponsor's
 // confirmation and returns its card instead (see classifyTool).
 func (s *Service) Execute(ctx context.Context, token string, input ExecuteInput) (Result, error) {

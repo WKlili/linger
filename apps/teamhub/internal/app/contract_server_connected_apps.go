@@ -100,6 +100,7 @@ func (a *App) executeAgentConnectedAppTool(c *gin.Context) {
 	if handled {
 		return
 	}
+	defer reservation.release(c.Request.Context())
 	result, err := a.agentConnectedApps.Execute(connectorCallContext(c), token, input)
 	if err != nil {
 		var domainErr *agentconnectedapps.Error

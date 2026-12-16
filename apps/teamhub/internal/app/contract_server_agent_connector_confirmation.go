@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
@@ -49,12 +51,19 @@ type connectorOperationReservation struct {
 	reserved     bool
 }
 
+const reservationFinalizeTimeout = 5 * time.Second
+
 func (r *connectorOperationReservation) release(ctx context.Context) {
 	if r == nil || !r.reserved {
 		return
 	}
 	r.reserved = false
-	_ = r.app.typedCards.ReleaseConnectorOperation(ctx, r.roomID, r.agentActorID, r.operationID)
+	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reservationFinalizeTimeout)
+	defer cancel()
+	if err := r.app.typedCards.ReleaseConnectorOperation(finalizeCtx, r.roomID, r.agentActorID, r.operationID); err != nil {
+		slog.WarnContext(finalizeCtx, "connector operation reservation release failed",
+			"room_id", r.roomID, "agent_actor_id", r.agentActorID, "operation_id", r.operationID, "error", err)
+	}
 }
 
 func (r *connectorOperationReservation) completeData(ctx context.Context, body []byte) {
@@ -62,7 +71,12 @@ func (r *connectorOperationReservation) completeData(ctx context.Context, body [
 		return
 	}
 	r.reserved = false
-	_ = r.app.typedCards.CompleteConnectorOperation(ctx, r.roomID, r.agentActorID, r.operationID, http.StatusOK, body)
+	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reservationFinalizeTimeout)
+	defer cancel()
+	if err := r.app.typedCards.CompleteConnectorOperation(finalizeCtx, r.roomID, r.agentActorID, r.operationID, http.StatusOK, body); err != nil {
+		slog.WarnContext(finalizeCtx, "connector operation reservation complete failed",
+			"room_id", r.roomID, "agent_actor_id", r.agentActorID, "operation_id", r.operationID, "error", err)
+	}
 }
 
 func (r *connectorOperationReservation) completeUncertain(ctx context.Context) {
@@ -70,7 +84,12 @@ func (r *connectorOperationReservation) completeUncertain(ctx context.Context) {
 		return
 	}
 	r.reserved = false
-	_ = r.app.typedCards.CompleteConnectorOperation(ctx, r.roomID, r.agentActorID, r.operationID, http.StatusConflict, nil)
+	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reservationFinalizeTimeout)
+	defer cancel()
+	if err := r.app.typedCards.CompleteConnectorOperation(finalizeCtx, r.roomID, r.agentActorID, r.operationID, http.StatusConflict, nil); err != nil {
+		slog.WarnContext(finalizeCtx, "connector operation reservation uncertain mark failed",
+			"room_id", r.roomID, "agent_actor_id", r.agentActorID, "operation_id", r.operationID, "error", err)
+	}
 }
 
 // reserveConnectorOperation atomically claims an X-TeamHub-Operation-Id before
@@ -88,8 +107,12 @@ func (a *App) reserveConnectorOperation(c *gin.Context, token string, input agen
 		return nil, false
 	}
 	roomID, err := a.sponsorConfirmationRoom(ctx, auth)
-	if err != nil || roomID == "" {
-		return nil, false
+	if err != nil {
+		a.writeAgentAPIError(c, http.StatusServiceUnavailable, api.AgentApiErrorCodeDependencyUnavailable, "Connected app execution is temporarily unavailable")
+		return nil, true
+	}
+	if roomID == "" {
+		roomID = "direct"
 	}
 	hash := connectorOperationHash(roomID, input)
 	spec := typedcard.ConnectorOperationSpec{
@@ -109,6 +132,9 @@ func (a *App) reserveConnectorOperation(c *gin.Context, token string, input agen
 			return nil, true
 		}
 		if replay.ResponseStatus == http.StatusOK && len(replay.ResponseBody) > 0 {
+			if accessErr := a.agentConnectedApps.VerifyConnectionAccess(ctx, token, input.ConnectionID); a.writeAgentConnectedAppsError(c, "execute_app_tool", accessErr) {
+				return nil, true
+			}
 			c.Data(http.StatusOK, "application/json; charset=utf-8", replay.ResponseBody)
 			return nil, true
 		}
