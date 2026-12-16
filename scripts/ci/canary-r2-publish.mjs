@@ -619,35 +619,35 @@ export function renderCanaryIndexHtml(metadata) {
       <section class="grid" aria-label="Installers">${cardsHtml}</section>
       <section class="panel" id="mobile-canary-downloads" aria-label="Mobile Canary apps">
         <div class="panel-head">
-          <h2>Linger Mobile (Canary) <span class="count" id="mobile-canary-meta">Internal preview &middot; iOS TestFlight &middot; Android APK</span></h2>
+          <h2>Linger Mobile &middot; Canary (Internal Preview) <span class="count" id="mobile-canary-meta">Canary &middot; iOS TestFlight &middot; Android APK</span></h2>
           <a class="compare-link" href="./mobile/canary.json">mobile/canary.json</a>
         </div>
         <div class="grid" style="margin:12px 0 0">
           <article class="card">
-            <div class="card-head"><div><p class="platform">iOS (TestFlight Canary)</p><h3>iOS Canary</h3></div><span class="size" id="mobile-canary-ios-build">TestFlight</span></div>
+            <div class="card-head"><div><p class="platform">iOS &middot; Canary (TestFlight)</p><h3>iOS Canary</h3></div><span class="size" id="mobile-canary-ios-build">TestFlight Canary</span></div>
             <a class="btn btn-primary" id="mobile-canary-ios-link" href="https://testflight.apple.com/join/3xDCePBx" target="_blank" rel="noopener">Join TestFlight Canary</a>
-            <div class="sha"><span>Distribution</span><code id="mobile-canary-ios-note">Internal preview via Apple TestFlight (Canary)</code></div>
+            <div class="sha"><span>Channel: Canary</span><code id="mobile-canary-ios-note">Internal preview via Apple TestFlight (Canary)</code></div>
           </article>
           <article class="card">
-            <div class="card-head"><div><p class="platform">Android (Canary APK)</p><h3>Android Canary</h3></div><span class="size" id="mobile-canary-android-size">Canary APK</span></div>
+            <div class="card-head"><div><p class="platform">Android &middot; Canary (APK)</p><h3>Android Canary</h3></div><span class="size" id="mobile-canary-android-size">Canary APK</span></div>
             <a class="btn btn-primary" id="mobile-canary-android-link" href="./mobile/canary/Linger-Canary-android-latest.apk" download>Download Linger-Canary-android-latest.apk</a>
             <div class="sha"><span>SHA-256 &middot; <a class="compare-link" id="mobile-canary-android-checksums" href="./mobile/canary/SHA256SUMS.txt">SHA256SUMS.txt</a></span><code id="mobile-canary-android-sha">No Canary mobile build published yet.</code></div>
           </article>
         </div>
       </section>
-      <section class="panel" id="mobile-downloads" aria-label="Mobile apps">
+      <section class="panel" id="mobile-downloads" aria-label="Mobile Official apps">
         <div class="panel-head">
-          <h2>Linger Mobile (Beta) <span class="count" id="mobile-meta">iOS TestFlight &middot; Android APK</span></h2>
+          <h2>Linger Mobile &middot; Official (Stable Beta) <span class="count" id="mobile-meta">Official &middot; iOS TestFlight &middot; Android APK</span></h2>
           <a class="compare-link" href="./mobile/latest.json">mobile/latest.json</a>
         </div>
         <div class="grid" style="margin:12px 0 0">
           <article class="card">
-            <div class="card-head"><div><p class="platform">iOS (TestFlight)</p><h3>iOS Beta</h3></div><span class="size" id="mobile-ios-build">TestFlight</span></div>
+            <div class="card-head"><div><p class="platform">iOS &middot; Official (TestFlight)</p><h3>iOS Official Beta</h3></div><span class="size" id="mobile-ios-build">TestFlight</span></div>
             <a class="btn btn-primary" id="mobile-ios-link" href="https://testflight.apple.com/join/vgz851MA" target="_blank" rel="noopener">Join TestFlight Beta</a>
-            <div class="sha"><span>Distribution</span><code id="mobile-ios-note">Install via Apple TestFlight</code></div>
+            <div class="sha"><span>Channel: Official</span><code id="mobile-ios-note">Official release via Apple TestFlight</code></div>
           </article>
           <article class="card">
-            <div class="card-head"><div><p class="platform">Android (APK)</p><h3>Android Installer</h3></div><span class="size" id="mobile-android-size">Latest APK</span></div>
+            <div class="card-head"><div><p class="platform">Android &middot; Official (APK)</p><h3>Android Official Installer</h3></div><span class="size" id="mobile-android-size">Latest APK</span></div>
             <a class="btn btn-primary" id="mobile-android-link" href="./mobile/latest/Linger-android-latest.apk" download>Download Linger-android-latest.apk</a>
             <div class="sha"><span>SHA-256 &middot; <a class="compare-link" id="mobile-android-checksums" href="./mobile/latest/SHA256SUMS.txt">SHA256SUMS.txt</a></span><code id="mobile-android-sha">Loading latest mobile build metadata...</code></div>
           </article>

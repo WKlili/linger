@@ -1,0 +1,199 @@
+name: Mobile Canary R2 sync
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Mobile channel to publish (canary or stable)
+        type: choice
+        options:
+          - canary
+          - stable
+        default: canary
+        required: true
+      version:
+        description: Mobile marketing version (e.g. 0.1.0)
+        required: true
+      ios_build:
+        description: Approved iOS TestFlight build number
+        required: true
+      android_build:
+        description: Android versionCode build number
+        required: true
+      commit:
+        description: Source git commit SHA in linger-mobile
+        required: true
+      apk_url:
+        description: EAS Android APK download URL (https://expo.dev/artifacts/eas/...)
+        required: true
+      eas_ios_build_id:
+        description: EAS iOS build UUID
+        required: false
+        default: ""
+      eas_android_build_id:
+        description: EAS Android build UUID
+        required: false
+        default: ""
+      notes:
+        description: Brief release notes summary
+        required: false
+        default: ""
+      refresh_portal:
+        description: Refresh canary.heylinger.com index.html after upload
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: mobile-canary-r2-sync-${{ inputs.channel }}
+  cancel-in-progress: false
+
+jobs:
+  publish-mobile-r2:
+    environment: canary-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Install AWS CLI if missing
+        shell: bash
+        run: |
+          if ! command -v aws >/dev/null 2>&1; then
+            curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "$RUNNER_TEMP/awscliv2.zip"
+            unzip -q "$RUNNER_TEMP/awscliv2.zip" -d "$RUNNER_TEMP"
+            sudo "$RUNNER_TEMP/aws/install"
+          fi
+      - name: Download APK and upload mobile feed to Cloudflare R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.CANARY_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CANARY_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_PAGER: ""
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          CANARY_R2_BUCKET: ${{ secrets.CANARY_R2_BUCKET }}
+          CANARY_R2_ENDPOINT: ${{ secrets.CANARY_R2_ENDPOINT }}
+          MOBILE_CHANNEL: ${{ inputs.channel }}
+          MOBILE_VERSION: ${{ inputs.version }}
+          IOS_BUILD: ${{ inputs.ios_build }}
+          ANDROID_BUILD: ${{ inputs.android_build }}
+          GIT_COMMIT: ${{ inputs.commit }}
+          APK_URL: ${{ inputs.apk_url }}
+          EAS_IOS_BUILD_ID: ${{ inputs.eas_ios_build_id }}
+          EAS_ANDROID_BUILD_ID: ${{ inputs.eas_android_build_id }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$APK_URL" != https://expo.dev/artifacts/eas/*.apk ]]; then
+            echo "::error::apk_url must be an https://expo.dev/artifacts/eas/*.apk URL"
+            exit 1
+          fi
+
+          if [ "$MOBILE_CHANNEL" = "canary" ]; then
+            PREFIX="mobile/canary"
+            JSON_KEY="mobile/canary.json"
+            APK_VERSIONED="Linger-Canary-android-${MOBILE_VERSION}-b${ANDROID_BUILD}.apk"
+            APK_LATEST="Linger-Canary-android-latest.apk"
+            TESTFLIGHT_URL="https://testflight.apple.com/join/3xDCePBx"
+            BRANCH_NAME="canary"
+          else
+            PREFIX="mobile/latest"
+            JSON_KEY="mobile/latest.json"
+            APK_VERSIONED="Linger-android-${MOBILE_VERSION}-b${ANDROID_BUILD}.apk"
+            APK_LATEST="Linger-android-latest.apk"
+            TESTFLIGHT_URL="https://testflight.apple.com/join/vgz851MA"
+            BRANCH_NAME="main"
+          fi
+
+          STAGE="$RUNNER_TEMP/mobile-stage"
+          mkdir -p "$STAGE"
+          curl -fL "$APK_URL" -o "$STAGE/$APK_VERSIONED"
+          cp "$STAGE/$APK_VERSIONED" "$STAGE/$APK_LATEST"
+
+          APK_SIZE="$(stat -c%s "$STAGE/$APK_VERSIONED")"
+          APK_SHA256="$(sha256sum "$STAGE/$APK_VERSIONED" | awk '{print $1}')"
+          {
+            echo "${APK_SHA256}  ${APK_VERSIONED}"
+            echo "${APK_SHA256}  ${APK_LATEST}"
+          } > "$STAGE/SHA256SUMS.txt"
+
+          PUBLISHED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          export APK_VERSIONED APK_SIZE APK_SHA256 TESTFLIGHT_URL PREFIX BRANCH_NAME PUBLISHED_AT
+          node - <<'EOF' > "$STAGE/feed.json"
+          const feed = {
+            schema: 1,
+            channel: process.env.MOBILE_CHANNEL,
+            branch: process.env.BRANCH_NAME,
+            version: process.env.MOBILE_VERSION,
+            iosBuild: process.env.IOS_BUILD,
+            androidBuild: process.env.ANDROID_BUILD,
+            commit: process.env.GIT_COMMIT,
+            publishedAt: process.env.PUBLISHED_AT,
+            testflightUrl: process.env.TESTFLIGHT_URL,
+            apkFilename: process.env.APK_VERSIONED,
+            apkPath: `./${process.env.PREFIX}/${process.env.APK_VERSIONED}`,
+            checksumsPath: `./${process.env.PREFIX}/SHA256SUMS.txt`,
+            apkSize: Number(process.env.APK_SIZE),
+            apkSha256: process.env.APK_SHA256,
+            ...(process.env.EAS_IOS_BUILD_ID ? { easIosBuildId: process.env.EAS_IOS_BUILD_ID } : {}),
+            ...(process.env.EAS_ANDROID_BUILD_ID ? { easAndroidBuildId: process.env.EAS_ANDROID_BUILD_ID } : {}),
+            ...(process.env.RELEASE_NOTES ? { notes: process.env.RELEASE_NOTES } : {}),
+          };
+          process.stdout.write(JSON.stringify(feed, null, 2) + "\n");
+          EOF
+
+          aws s3 cp "$STAGE/$APK_VERSIONED" \
+            "s3://${CANARY_R2_BUCKET}/${PREFIX}/${APK_VERSIONED}" \
+            --endpoint-url "$CANARY_R2_ENDPOINT" \
+            --cache-control "public, max-age=31536000, immutable" \
+            --content-type "application/vnd.android.package-archive"
+
+          aws s3 cp "$STAGE/$APK_LATEST" \
+            "s3://${CANARY_R2_BUCKET}/${PREFIX}/${APK_LATEST}" \
+            --endpoint-url "$CANARY_R2_ENDPOINT" \
+            --cache-control "no-cache, max-age=0, must-revalidate" \
+            --content-type "application/vnd.android.package-archive"
+
+          aws s3 cp "$STAGE/SHA256SUMS.txt" \
+            "s3://${CANARY_R2_BUCKET}/${PREFIX}/SHA256SUMS.txt" \
+            --endpoint-url "$CANARY_R2_ENDPOINT" \
+            --cache-control "no-cache, max-age=0, must-revalidate" \
+            --content-type "text/plain; charset=utf-8"
+
+          aws s3 cp "$STAGE/feed.json" \
+            "s3://${CANARY_R2_BUCKET}/${JSON_KEY}" \
+            --endpoint-url "$CANARY_R2_ENDPOINT" \
+            --cache-control "no-cache, max-age=0, must-revalidate" \
+            --content-type "application/json; charset=utf-8"
+
+      - name: Refresh Canary R2 download portal index.html
+        if: ${{ inputs.refresh_portal }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CANARY_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CANARY_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_PAGER: ""
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          CANARY_R2_BUCKET: ${{ secrets.CANARY_R2_BUCKET }}
+          CANARY_R2_ENDPOINT: ${{ secrets.CANARY_R2_ENDPOINT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          node scripts/ci/canary-r2-publish.mjs refresh-portal \
+            --feed-url="https://canary.heylinger.com" \
+            --out="$RUNNER_TEMP/r2-portal" \
+            --bucket="$CANARY_R2_BUCKET" \
+            --endpoint="$CANARY_R2_ENDPOINT" \
+            --repo-slug="${{ github.repository }}"
