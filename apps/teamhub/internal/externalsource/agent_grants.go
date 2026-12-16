@@ -202,14 +202,27 @@ func (s *Service) SupportsAgentTools(appKey string) bool {
 }
 
 func (s *Service) GrantAgentConnectionInTx(ctx context.Context, tx pgx.Tx, accountID, connectionID, agentActorID string) error {
-	_, err := s.setAgentConnectionAccessInTx(ctx, tx, accountID, connectionID, agentActorID, true, "", false)
-	return err
+	return s.GrantAgentConnectionWithPolicyInTx(ctx, tx, accountID, connectionID, agentActorID, "")
+}
+
+// GrantAgentConnectionWithPolicyInTx activates an Agent's grant on an active
+// Connection inside the caller's transaction, applying writePolicy when non-empty
+// (empty preserves any existing policy and defaults new grants to "auto"), and
+// queues sibling connection_auth settlement.
+func (s *Service) GrantAgentConnectionWithPolicyInTx(ctx context.Context, tx pgx.Tx, accountID, connectionID, agentActorID, writePolicy string) error {
+	if writePolicy != "" && !validWritePolicy(writePolicy) {
+		return ErrInvalid
+	}
+	if _, err := s.setAgentConnectionAccessInTx(ctx, tx, accountID, connectionID, agentActorID, true, writePolicy, false); err != nil {
+		return err
+	}
+	return jobs.InsertTx(ctx, tx, ConnectionAuthorizationSettleArgs{ConnectionID: connectionID}, nil)
 }
 
 // ConnectionAuthorizationSettleArgs settles the authorization cards that wait on
-// one Connection. The transaction that activates the Connection queues it, so
-// a waiting Agent wakes as soon as the Connection can be used. It only reads
-// and writes the database, so it runs on the default queue.
+// one Connection. The transaction that activates the Connection or grants an
+// Agent queues it, so a waiting Agent wakes as soon as the Connection can be
+// used. It only reads and writes the database, so it runs on the default queue.
 type ConnectionAuthorizationSettleArgs struct {
 	ConnectionID string `json:"connection_id"`
 }
@@ -217,7 +230,7 @@ type ConnectionAuthorizationSettleArgs struct {
 func (ConnectionAuthorizationSettleArgs) Kind() string { return "typedcard.connection_auth_settle" }
 
 func (ConnectionAuthorizationSettleArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: jobs.QueueDefault, MaxAttempts: 5, UniqueOpts: jobs.UniqueUnfinished}
+	return river.InsertOpts{Queue: jobs.QueueDefault, MaxAttempts: 5, UniqueOpts: jobs.UniqueQueued}
 }
 
 // connectionActivatedTx runs in the transaction that makes a Connection active.

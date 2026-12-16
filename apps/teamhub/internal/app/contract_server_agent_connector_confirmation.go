@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
@@ -15,11 +17,61 @@ import (
 	api "github.com/simplexai-labs/linger/contracts-go/teamhubagentapi"
 )
 
+// connectorOperationHash computes a deterministic digest of a connected-app
+// call scoped to its confirmation Room so cross-policy operation replay and
+// confirmation-card idempotency compare the exact same request hash.
+func connectorOperationHash(roomID string, input agentconnectedapps.ExecuteInput) []byte {
+	encoded, _ := json.Marshal(struct {
+		RoomID       string         `json:"room_id"`
+		ConnectionID string         `json:"connection_id"`
+		ToolSlug     string         `json:"tool_slug"`
+		ToolVersion  string         `json:"tool_version"`
+		Arguments    map[string]any `json:"arguments"`
+	}{
+		RoomID:       roomID,
+		ConnectionID: strings.TrimSpace(input.ConnectionID),
+		ToolSlug:     strings.TrimSpace(input.ToolSlug),
+		ToolVersion:  strings.TrimSpace(input.ToolVersion),
+		Arguments:    input.Arguments,
+	})
+	sum := sha256.Sum256(encoded)
+	return sum[:]
+}
+
+// replayConnectorOperation checks whether an operation ID already created a
+// confirmation card before Execute decides between direct execution and a new
+// card, preventing double execution when write_policy flipped to always_allow.
+func (a *App) replayConnectorOperation(c *gin.Context, token, operationID string, input agentconnectedapps.ExecuteInput) bool {
+	ctx := c.Request.Context()
+	auth, err := a.agentAuth.Authorize(ctx, token, "execute_app_tool")
+	if err != nil || auth.Principal == nil || auth.SponsorActorID == "" {
+		return false
+	}
+	roomID, err := a.sponsorConfirmationRoom(ctx, auth)
+	if err != nil || roomID == "" {
+		return false
+	}
+	hash := connectorOperationHash(roomID, input)
+	replay, found, err := a.typedCards.LookupConnectorOperation(ctx, roomID, auth.AgentActorID, operationID, hash)
+	if err != nil {
+		if a.writeDecisionRequestError(c, err) {
+			return true
+		}
+		return false
+	}
+	if !found {
+		return false
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{"status": "confirmation_pending", "room_id": roomID, "message_id": replay.MessageID, "interaction_id": replay.DecisionID})
+	return true
+}
+
 // writeConnectedAppResult answers a connected app call: the tool's data, or,
 // for a write that needs the sponsor's confirmation, the receipt of the card
 // TeamHub posts instead of running it. The sponsor's approval runs the stored
 // call later in the decision.run job.
-func (a *App) writeConnectedAppResult(c *gin.Context, token string, result agentconnectedapps.Result) {
+func (a *App) writeConnectedAppResult(c *gin.Context, token string, input agentconnectedapps.ExecuteInput, result agentconnectedapps.Result) {
 	c.Header("Cache-Control", "no-store")
 	if result.Confirmation == nil {
 		c.JSON(http.StatusOK, gin.H{"data": result.Data})
@@ -49,15 +101,15 @@ func (a *App) writeConnectedAppResult(c *gin.Context, token string, result agent
 	}
 	// A retried operation replays its card; a new operation of an identical
 	// call reuses a pending card in the same Room.
-	key := c.GetHeader("X-TeamHub-Operation-Id")
+	key := strings.TrimSpace(c.GetHeader("X-TeamHub-Operation-Id"))
 	if key == "" {
 		key = "connector-confirmation-" + idgen.New("request")
 	}
-	hash := sha256.Sum256([]byte(roomID + "\x00" + prepared.Digest))
+	hash := connectorOperationHash(roomID, input)
 	// An ineligible source claim must not be checked again against the card's
 	// redirected Room and accidentally acquire another Run there.
 	cardCtx := messagecreation.WithRunClaim(ctx, "")
-	card, err := a.typedCards.CreateDecision(cardCtx, roomID, auth.AgentID, key, hash[:], typedcard.DecisionCommand{
+	card, err := a.typedCards.CreateDecision(cardCtx, roomID, auth.AgentID, key, hash, typedcard.DecisionCommand{
 		Principal: auth.Principal, DeciderActorID: auth.SponsorActorID, RunID: runID.String,
 		AlterEgoTaskID: auth.ParticipantTaskID,
 		ConnectorWrite: &typedcard.ConnectorWriteDecision{

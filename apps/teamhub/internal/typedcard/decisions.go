@@ -307,7 +307,10 @@ func (s *Service) CreateDecision(
 	var pending CreateResult
 	switch {
 	case command.ConnectorWrite != nil:
-		pending, found, err = reusePendingConnectorWrite(ctx, tx, queries, authority.TenantID, authority.RoomID, author.ID, command.ConnectorWrite.Request.ActionDigest, command.AlterEgoTaskID)
+		pending, found, err = reusePendingConnectorWrite(
+			ctx, tx, queries, authority.TenantID, authority.RoomID, author.ID, decider.ID,
+			command.ConnectorWrite.Request.ConnectionID, command.ConnectorWrite.Request.ActionDigest, command.AlterEgoTaskID,
+		)
 	case command.ConnectionAuth != nil:
 		pending, found, err = s.reusePendingConnectionAuth(ctx, tx, authority.TenantID, authority.RoomID, author.ID, decider.ID, *command.ConnectionAuth, command.AlterEgoTaskID)
 	case command.ProviderKey != nil:
@@ -331,6 +334,15 @@ func (s *Service) CreateDecision(
 		return CreateResult{}, err
 	}
 	if found {
+		if command.ConnectorWrite != nil && idempotencyKey != "" {
+			// Record this operation ID against the reused card so a later retry
+			// after write_policy flips to always_allow still replays the card
+			// instead of direct-executing a duplicate call.
+			if err := idempotency.Save(ctx, tx, idempotency.AgentKey(author.ID, operation, idempotencyKey), requestHash,
+				idempotency.Record{ResourceID: pending.MessageID, Status: http.StatusOK}); err != nil {
+				return CreateResult{}, err
+			}
+		}
 		return pending, tx.Commit(ctx)
 	}
 	content, err := messagecreation.Normalize([]messagecreation.Segment{
@@ -385,9 +397,9 @@ func (s *Service) CreateDecision(
 	}, nil
 }
 
-func decisionOfMessage(ctx context.Context, tx pgx.Tx, messageID string) (string, error) {
+func decisionOfMessage(ctx context.Context, db store.DBTX, messageID string) (string, error) {
 	var id string
-	err := tx.QueryRow(ctx, `SELECT id FROM decisions WHERE message_id=$1`, messageID).Scan(&id)
+	err := db.QueryRow(ctx, `SELECT id FROM decisions WHERE message_id=$1`, messageID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrIdempotencyConflict
 	}
@@ -441,7 +453,7 @@ func normalizeDecisionAnswer(kind string, view []byte, command DecisionAnswerCom
 	if utf8.RuneCountInString(command.Comment) > 10000 ||
 		kind != DecisionKindQuestion && len(command.Answers) > 0 ||
 		kind != DecisionKindConnectionAuth && command.ConnectionID != "" ||
-		kind != DecisionKindConnectorWrite && command.Remember ||
+		kind != DecisionKindConnectorWrite && kind != DecisionKindConnectionAuth && command.Remember ||
 		kind != DecisionKindRuntimePermission && kind != DecisionKindWebSiteAuth && command.ApprovalScope != "" ||
 		kind != DecisionKindProfileSetupSources && (len(command.Links) > 0 || len(command.AttachmentUploadIDs) > 0) {
 		return decisionAnswer{}, "", ErrInvalid
@@ -474,10 +486,11 @@ func normalizeDecisionAnswer(kind string, view []byte, command DecisionAnswerCom
 	case DecisionKindConnectionAuth:
 		// The status is the authorization's, which apply works out.
 		if command.Decision != "approve" && command.Decision != "deny" || command.Comment != "" ||
-			(command.Decision == "approve") != (command.ConnectionID != "") || len(command.ConnectionID) > 128 {
+			(command.Decision == "approve") != (command.ConnectionID != "") || len(command.ConnectionID) > 128 ||
+			command.Decision == "deny" && command.Remember {
 			return decisionAnswer{}, "", ErrInvalid
 		}
-		return decisionAnswer{Decision: command.Decision, ConnectionID: command.ConnectionID}, "denied", nil
+		return decisionAnswer{Decision: command.Decision, ConnectionID: command.ConnectionID, Remember: command.Remember}, "denied", nil
 	case DecisionKindBrowserConnection:
 		// Connecting answers the card from the Computer confirmation path.
 		// From the card itself, the owner can decline once ("deny") or skip and
@@ -717,7 +730,7 @@ func (d *decisionAnswerStep) apply(ctx context.Context, tx pgx.Tx, queries *stor
 			}
 		}
 	case authority.Kind == DecisionKindConnectionAuth && answer.Decision == "approve":
-		if status, err = d.service.beginConnectionAuthorization(ctx, tx, authority, answer.ConnectionID, d.accountID); err != nil {
+		if status, err = d.service.beginConnectionAuthorization(ctx, tx, authority, answer.ConnectionID, d.accountID, answer.Remember); err != nil {
 			return decisionOutcome{}, err
 		}
 		if status == "authorizing" {

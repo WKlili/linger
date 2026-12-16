@@ -20,13 +20,22 @@ import (
 	"github.com/riverqueue/river/rivertype"
 )
 
+// QueuedStates are states waiting to start. Uniqueness over QueuedStates lets
+// one follow-up job be queued while an earlier worker is mid-scan, so a
+// mutation committed during a run triggers a rescan.
+var QueuedStates = []rivertype.JobState{
+	rivertype.JobStateAvailable,
+	rivertype.JobStatePending,
+	rivertype.JobStateScheduled,
+}
+
 // UnfinishedStates are the states that still owe work. Uniqueness that uses
 // them lets one job per key run while keeping completed jobs out of the key.
 var UnfinishedStates = []rivertype.JobState{
 	rivertype.JobStateAvailable,
 	rivertype.JobStatePending,
-	rivertype.JobStateRunning,
 	rivertype.JobStateScheduled,
+	rivertype.JobStateRunning,
 }
 
 const (
@@ -144,6 +153,10 @@ func personalWikiConcurrency(configured int) int {
 	}
 	return 4
 }
+
+// UniqueQueued deduplicates jobs waiting to run while still allowing one
+// follow-up job to be queued behind an already-running worker.
+var UniqueQueued = river.UniqueOpts{ByArgs: true, ByState: QueuedStates}
 
 // UniqueUnfinished makes a job unique among its unfinished copies. Completed
 // and retryable jobs do not block a new one, so a finished entity or occurrence

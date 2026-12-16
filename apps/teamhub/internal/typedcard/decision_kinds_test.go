@@ -98,6 +98,8 @@ func TestNormalizeDecisionAnswerForConnectionAndRoomKinds(t *testing.T) {
 		{DecisionKindConnectorWrite, DecisionAnswerCommand{Decision: "approve", ConnectionID: "connection_notion"}, ""},
 		{DecisionKindConnectorWrite, DecisionAnswerCommand{Decision: "approve", Remember: true}, ""},
 		{DecisionKindConnectorWrite, DecisionAnswerCommand{Decision: "deny", Remember: true}, ""},
+		{DecisionKindConnectionAuth, DecisionAnswerCommand{Decision: "approve", ConnectionID: "connection_notion", Remember: true}, "denied"},
+		{DecisionKindConnectionAuth, DecisionAnswerCommand{Decision: "deny", Remember: true}, ""},
 		{DecisionKindAgentChange, DecisionAnswerCommand{Decision: "approve", Remember: true}, ""},
 	} {
 		answer, status, err := normalizeDecisionAnswer(test.kind, nil, test.command)

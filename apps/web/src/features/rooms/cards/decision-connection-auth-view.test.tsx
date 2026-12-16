@@ -119,18 +119,12 @@ describe("Chat connection authorization", () => {
   it("asks explicit consent for the named general Agent and selected connection", async () => {
     const { decision } = await setup();
     expect(await screen.findByText("Notion")).toBeVisible();
-    expect(screen.queryByText("Project Writer")).not.toBeInTheDocument();
     expect(
-      screen.getByRole("heading", {
+      await screen.findByRole("heading", {
         level: 3,
-        name: "Please connect and authorize your Notion account so I can continue.",
+        name: "Allow Project Writer to use your connected Notion account (Alice's Notion)?",
       }),
     ).toBeVisible();
-    expect(
-      screen.getAllByText(
-        "Please connect and authorize your Notion account so I can continue.",
-      ),
-    ).toHaveLength(1);
     expect(document.querySelector(".card-prompt")).toBeNull();
     expect(screen.queryByText(/Asks you|Authorizing/)).not.toBeInTheDocument();
     fireEvent.click(await enabledButton("Allow Project Writer"));
@@ -149,14 +143,18 @@ describe("Chat connection authorization", () => {
   it("shows the long ask as the heading, never on a button", async () => {
     const prompt =
       "Please connect and authorize your Notion account so I can continue.";
-    await setup({
-      ...card,
-      title: prompt,
-      requester: {
-        ...card.requester,
-        display_name: "alex.doe's AnotherMe",
+    await setup(
+      {
+        ...card,
+        title: prompt,
+        requester: {
+          ...card.requester,
+          display_name: "alex.doe's AnotherMe",
+        },
       },
-    });
+      "alice",
+      false,
+    );
     expect(await screen.findByText("Notion")).toBeVisible();
     expect(screen.queryByText("alex.doe's AnotherMe")).not.toBeInTheDocument();
     const heading = screen.getByRole("heading", { level: 3, name: prompt });
@@ -165,7 +163,7 @@ describe("Chat connection authorization", () => {
     expect(document.querySelector(".card-prompt")).toBeNull();
     expect(
       await screen.findByRole("button", {
-        name: "Allow alex.doe's AnotherMe",
+        name: "Connect Notion",
       }),
     ).toBeVisible();
     expect(
@@ -1010,5 +1008,47 @@ describe("Chat connection authorization", () => {
       "linger_composio_oauth",
       expect.any(String),
     );
+  });
+
+  it("shows active-account wording and gates one-step always-allow on server capability", async () => {
+    const activeCard: DecisionMessageCard = {
+      ...card,
+      connection_auth: { app_key: "notion", can_remember_active: true },
+    };
+    const { decision } = await setup(activeCard, "alice", true, "active");
+
+    expect(
+      await screen.findByText(
+        "Allow Project Writer to use your connected Notion account (Alice's Notion)?",
+      ),
+    ).toBeVisible();
+
+    const alwaysBtn = await enabledButton(
+      "Allow Project Writer to use Notion (Alice's Notion) and always allow writes",
+    );
+    fireEvent.click(alwaysBtn);
+
+    await waitFor(() =>
+      expect(decision).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectionId: "notion-1",
+          decision: "approve",
+          remember: true,
+        }),
+      ),
+    );
+  });
+
+  it("hides one-step always-allow when server capability is absent (old TeamHub)", async () => {
+    await setup(card, "alice", true, "active");
+
+    expect(
+      await screen.findByText(
+        "Allow Project Writer to use your connected Notion account (Alice's Notion)?",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /always allow writes/i }),
+    ).toBeNull();
   });
 });

@@ -468,6 +468,9 @@ components:
           maxLength: 240
         connection_id:
           $ref: "./common.yaml#/components/schemas/Id"
+        can_remember_active:
+          type: boolean
+          description: Whether approving an already-active connection on this card may also save "always_allow" for future non-destructive workspace writes.
     ProviderKeyDecisionView:
       type: object
       additionalProperties: false
@@ -896,7 +899,7 @@ components:
           description: The Connection a connection_auth approval chose; only with its approve.
         remember:
           type: boolean
-          description: Save "always_allow" for non-destructive writes on this connection; only valid with approve on a connector_write card with can_remember=true.
+          description: Save "always_allow" for non-destructive writes on this connection; valid with approve on a connector_write card with can_remember=true, or on a connection_auth card with can_remember_active=true when approving an already-active connection.
         approval_scope:
           $ref: "#/components/schemas/DecisionApprovalScope"
         answers:

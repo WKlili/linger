@@ -7411,6 +7411,9 @@ type ConnectionAuthDecisionView struct {
 	Account *string `json:"account,omitempty"`
 	AppKey  string  `json:"app_key"`
 
+	// CanRememberActive Whether approving an already-active connection on this card may also save "always_allow" for future non-destructive workspace writes.
+	CanRememberActive *bool `json:"can_remember_active,omitempty"`
+
 	// ConnectionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ConnectionId *Id `json:"connection_id,omitempty"`
 }
@@ -7616,7 +7619,7 @@ type DecisionRequest struct {
 	ExpectedVersion int64                   `json:"expected_version"`
 	Links           *[]string               `json:"links,omitempty"`
 
-	// Remember Save "always_allow" for non-destructive writes on this connection; only valid with approve on a connector_write card with can_remember=true.
+	// Remember Save "always_allow" for non-destructive writes on this connection; valid with approve on a connector_write card with can_remember=true, or on a connection_auth card with can_remember_active=true when approving an already-active connection.
 	Remember *bool `json:"remember,omitempty"`
 }
 

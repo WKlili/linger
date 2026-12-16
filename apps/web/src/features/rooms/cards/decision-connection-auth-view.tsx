@@ -119,6 +119,7 @@ function ConnectionAuthCard({
   done,
   error,
   guide,
+  heading,
 }: {
   actions?: ReactNode;
   appKey: string;
@@ -129,12 +130,13 @@ function ConnectionAuthCard({
   error?: string;
   /** Steps that replace the error when the Human can fix it themselves. */
   guide?: ReactNode;
+  heading?: string;
 }) {
   const t = useT();
   return (
     <>
       <CardBox
-        heading={decisionCardHeading(card, t, { app: appName })}
+        heading={heading ?? decisionCardHeading(card, t, { app: appName })}
         label={t(cardsMessages.labelAppAuthorization)}
       >
         <CardRow
@@ -286,16 +288,21 @@ function ConnectionAuthorizationActions({
     reauthorizationConnectUrl(bound.data) ||
     usableConnectUrl(bound.data);
 
-  async function decide(decision: "approve" | "deny", connectionId?: string) {
+  async function decide(
+    decision: "approve" | "deny",
+    connectionId?: string,
+    remember?: boolean,
+  ) {
     await onDecision({
       decision,
       connectionId,
       expectedVersion: card.version,
       messageId,
+      ...(remember ? { remember: true } : {}),
       requestId: card.decision_id,
     });
   }
-  async function authorize(newAccount: boolean) {
+  async function authorize(newAccount: boolean, remember = false) {
     setBusy(true);
     setError("");
     setFeishuError(undefined);
@@ -345,7 +352,11 @@ function ConnectionAuthorizationActions({
         connectUrl = (await startReauthorization(client, connection)) ?? "";
       }
       // Consent is durable before OAuth navigation; backend confirmation publishes the completion.
-      await decide("approve", connection.id);
+      await decide(
+        "approve",
+        connection.id,
+        remember && connection.status === "active",
+      );
       if (connectUrl) {
         setFallbackUrl(connectUrl);
         if (openOAuthUrl(connectUrl)) setFallbackUrl("");
@@ -386,6 +397,29 @@ function ConnectionAuthorizationActions({
     !authorizing &&
     available.length > 0 &&
     (canConnectNew || available.length > 1);
+  const activeSelected =
+    !authorizing && selected?.status === "active" ? selected : undefined;
+  const activeAccountLabel = activeSelected
+    ? accountIdentityText(
+        activeSelected.provider,
+        activeSelected.identity_label,
+      )
+    : "";
+  const activeHeading = activeSelected
+    ? activeAccountLabel
+      ? t(cardsMessages.allowConnectedAccountNamed, {
+          account: activeAccountLabel,
+          agent: agentName,
+          app: appName,
+        })
+      : t(cardsMessages.allowConnectedAccount, {
+          agent: agentName,
+          app: appName,
+        })
+    : undefined;
+  const canRememberActive =
+    Boolean(activeSelected) &&
+    Boolean(card.connection_auth?.can_remember_active);
   const primaryAction = resumeUrl ? (
     <Button
       aria-label={t(cardsMessages.openAuthorizationWindow)}
@@ -412,23 +446,40 @@ function ConnectionAuthorizationActions({
       {t(connectorMessages.feishuCheckAgain)}
     </Button>
   ) : selected ? (
-    <Button
-      aria-label={
-        selected.status === "active"
-          ? t(cardsMessages.allowAgent, { name: agentName })
-          : t(cardsMessages.connectApp, { name: appName })
-      }
-      disabled={busy || checkingSetup}
-      onClick={() => void authorize(false)}
-      size="large"
-      tone="primary"
-    >
-      {t(
-        selected.status === "active"
-          ? cardsMessages.allow
-          : cardsMessages.connect,
-      )}
-    </Button>
+    <>
+      <Button
+        aria-label={
+          selected.status === "active"
+            ? t(cardsMessages.allowAgent, { name: agentName })
+            : t(cardsMessages.connectApp, { name: appName })
+        }
+        disabled={busy || checkingSetup}
+        onClick={() => void authorize(false)}
+        size="large"
+        tone="primary"
+      >
+        {t(
+          selected.status === "active"
+            ? cardsMessages.allow
+            : cardsMessages.connect,
+        )}
+      </Button>
+      {canRememberActive ? (
+        <Button
+          aria-label={t(cardsMessages.allowAndAlwaysAllowAccount, {
+            account: activeAccountLabel || appName,
+            agent: agentName,
+            app: appName,
+          })}
+          disabled={busy || checkingSetup}
+          onClick={() => void authorize(false, true)}
+          size="large"
+          tone="secondary"
+        >
+          {t(cardsMessages.allowAndAlwaysAllow)}
+        </Button>
+      ) : null}
+    </>
   ) : loading || canConnectNew ? (
     <Button
       aria-label={t(cardsMessages.connectApp, { name: appName })}
@@ -459,6 +510,7 @@ function ConnectionAuthorizationActions({
       appKey={appKey}
       appName={appName}
       card={card}
+      heading={activeHeading}
       guide={
         guideError ? (
           <FeishuConnectGuide className="mt-3" error={guideError} />

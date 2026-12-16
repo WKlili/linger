@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -92,14 +93,20 @@ func (a *App) executeAgentConnectedAppTool(c *gin.Context) {
 	if !a.decodeConnectedAppsRequest(c, &request) {
 		return
 	}
-	result, err := a.agentConnectedApps.Execute(connectorCallContext(c), token, agentconnectedapps.ExecuteInput{
+	input := agentconnectedapps.ExecuteInput{
 		ConnectionID: request.ConnectionId, ToolSlug: request.ToolSlug,
 		ToolVersion: request.ToolVersion, Arguments: request.Arguments,
-	})
+	}
+	if operationID := strings.TrimSpace(c.GetHeader("X-TeamHub-Operation-Id")); operationID != "" {
+		if a.replayConnectorOperation(c, token, operationID, input) {
+			return
+		}
+	}
+	result, err := a.agentConnectedApps.Execute(connectorCallContext(c), token, input)
 	if a.askForProviderKey(c, token, "", err) || a.writeAgentConnectedAppsError(c, "execute_app_tool", err) {
 		return
 	}
-	a.writeConnectedAppResult(c, token, result)
+	a.writeConnectedAppResult(c, token, input, result)
 }
 
 func (a *App) decodeConnectedAppsRequest(c *gin.Context, target any) bool {

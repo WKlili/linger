@@ -7451,6 +7451,8 @@ export interface components {
       app_key: string;
       account?: string;
       connection_id?: components["schemas"]["Id"];
+      /** @description Whether approving an already-active connection on this card may also save "always_allow" for future non-destructive workspace writes. */
+      can_remember_active?: boolean;
     };
     /** @description The view of a provider_key decision: the deployment has no Composio API key, which every Connected App needs. app_key names the app the Agent wanted, when its command said. Saving a key answers it configured. */
     ProviderKeyDecisionView: {
@@ -8100,7 +8102,7 @@ export interface components {
       comment?: string;
       /** @description The Connection a connection_auth approval chose; only with its approve. */
       connection_id?: components["schemas"]["Id"];
-      /** @description Save "always_allow" for non-destructive writes on this connection; only valid with approve on a connector_write card with can_remember=true. */
+      /** @description Save "always_allow" for non-destructive writes on this connection; valid with approve on a connector_write card with can_remember=true, or on a connection_auth card with can_remember_active=true when approving an already-active connection. */
       remember?: boolean;
       approval_scope?: components["schemas"]["DecisionApprovalScope"];
       answers?: {

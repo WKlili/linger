@@ -105,6 +105,7 @@ func (command BrowserConnectionDecision) draft() (decisionDraft, error) {
 type ConnectionAuthorizer interface {
 	SupportsAgentTools(string) bool
 	GrantAgentConnectionInTx(context.Context, pgx.Tx, string, string, string) error
+	GrantAgentConnectionWithPolicyInTx(context.Context, pgx.Tx, string, string, string, string) error
 	SetAgentConnectionWritePolicyInTx(context.Context, pgx.Tx, string, string, string, string) error
 }
 
@@ -237,7 +238,7 @@ func (s *Service) reusePendingConnectionAuth(
 	}
 	return pendingConnectionCard(ctx, tx, `SELECT message_id,id FROM decisions
  WHERE tenant_id=$1 AND room_id=$2 AND requested_by_actor_id=$3 AND decider_actor_id=$4
- AND kind='connection_auth' AND view->>'app_key'=$5 AND coalesce(view->>'account','')=$7
+ AND kind='connection_auth' AND view->>'app_key'=$5 AND lower(coalesce(view->>'account',''))=lower($7)
  AND status IN ('pending','authorizing')
  AND expires_at>clock_timestamp() AND alter_ego_task_id IS NOT DISTINCT FROM $6
  ORDER BY created_at DESC LIMIT 1`, tenantID, roomID, agentID, humanID, appKey, optionalText(alterEgoTaskID), strings.TrimSpace(command.Account))
@@ -292,7 +293,10 @@ func pendingConnectionCard(ctx context.Context, tx pgx.Tx, query string, args ..
 // beginConnectionAuthorization records the Human's consent to the Connection
 // they chose before OAuth completes, and grants it at once when it is
 // already active. It never accepts a client-provided "authorized" result.
-func (s *Service) beginConnectionAuthorization(ctx context.Context, tx pgx.Tx, authority store.GetDecisionAuthorityRow, connectionID, accountID string) (string, error) {
+// One-step write_policy="always_allow" (remember=true) is only allowed when
+// approving an already-active connection so OAuth canonical rebinding cannot
+// silently overwrite an existing always_ask policy.
+func (s *Service) beginConnectionAuthorization(ctx context.Context, tx pgx.Tx, authority store.GetDecisionAuthorityRow, connectionID, accountID string, remember bool) (string, error) {
 	var view connectionView
 	if err := json.Unmarshal(authority.View, &view); err != nil {
 		return "", err
@@ -319,11 +323,18 @@ func (s *Service) beginConnectionAuthorization(ctx context.Context, tx pgx.Tx, a
 	}
 	switch {
 	case connectionStatus == "active":
-		if err := s.connections.GrantAgentConnectionInTx(ctx, tx, accountID, connectionID, authority.RequestedByActorID); err != nil {
+		writePolicy := ""
+		if remember {
+			writePolicy = "always_allow"
+		}
+		if err := s.connections.GrantAgentConnectionWithPolicyInTx(ctx, tx, accountID, connectionID, authority.RequestedByActorID, writePolicy); err != nil {
 			return "", err
 		}
 		return "succeeded", nil
 	case connectionStatus == "pending" || reauthorizing:
+		if remember {
+			return "", ErrInvalid
+		}
 		return "authorizing", nil
 	default:
 		return "", ErrConflict
@@ -518,7 +529,7 @@ func (s *Service) settleConnectionAuthorization(ctx context.Context, id string) 
    AND ($3='' OR lower(coalesce(conn.identity_label,''))=lower($3))
  ORDER BY conn.active_since DESC NULLS LAST,conn.id
  LIMIT 1
- FOR SHARE OF conn`, accountID, view.AppKey, strings.TrimSpace(view.Account), agentID).Scan(&grantedConnectionID)
+ FOR SHARE OF conn, g`, accountID, view.AppKey, strings.TrimSpace(view.Account), agentID).Scan(&grantedConnectionID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			break
 		}
@@ -680,10 +691,11 @@ func connectionCardView(kind string, view connectionView, rawAnswer []byte) (jso
 		}
 	}
 	encoded, err := json.Marshal(struct {
-		AppKey       string `json:"app_key"`
-		Account      string `json:"account,omitempty"`
-		ConnectionID string `json:"connection_id,omitempty"`
-	}{view.AppKey, view.Account, answer.ConnectionID})
+		AppKey            string `json:"app_key"`
+		Account           string `json:"account,omitempty"`
+		ConnectionID      string `json:"connection_id,omitempty"`
+		CanRememberActive bool   `json:"can_remember_active,omitempty"`
+	}{view.AppKey, view.Account, answer.ConnectionID, kind == DecisionKindConnectionAuth})
 	return encoded, nil, err
 }
 

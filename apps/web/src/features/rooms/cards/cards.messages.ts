@@ -192,6 +192,12 @@ export const cardsMessages = defineMessages("cards", {
     "Your browser blocked the authorization popup. Allow popups and try again.",
   allowAgent: "Allow {name}",
   allow: "Allow",
+  allowConnectedAccount: "Allow {agent} to use your connected {app} account?",
+  allowConnectedAccountNamed:
+    "Allow {agent} to use your connected {app} account ({account})?",
+  allowAndAlwaysAllow: "Allow & Always allow writes",
+  allowAndAlwaysAllowAccount:
+    "Allow {agent} to use {app} ({account}) and always allow writes",
   accountsNotLoaded: "Accounts could not be loaded.",
   appAccount: "{app} account",
   accountPending: "{account} (pending)",
