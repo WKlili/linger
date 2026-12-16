@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/riverqueue/river"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/jobs"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/taskdelegation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/typedcard"
 )
@@ -30,4 +31,15 @@ type stoppedTaskApprovalsWorker struct {
 
 func (w *stoppedTaskApprovalsWorker) Work(ctx context.Context, job *river.Job[typedcard.StoppedTaskApprovalsArgs]) error {
 	return w.app.typedCards.ExpireStoppedTaskApprovals(ctx, job.Args.TenantID, job.Args.TaskID)
+}
+
+// stoppedRunApprovalsWorker expires pending connector_write cards created by a
+// Room Run that received an explicit user Stop, without waking the Run.
+type stoppedRunApprovalsWorker struct {
+	river.WorkerDefaults[jobs.StoppedRunApprovalsArgs]
+	app *App
+}
+
+func (w *stoppedRunApprovalsWorker) Work(ctx context.Context, job *river.Job[jobs.StoppedRunApprovalsArgs]) error {
+	return w.app.typedCards.ExpireStoppedRunApprovals(ctx, job.Args.RunID)
 }

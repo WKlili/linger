@@ -609,6 +609,8 @@
     "cardUpdateFailed": "无法更新卡片。",
     "decisionMismatch": "卡片操作的返回结果与当前 Room 的请求不一致。",
     "expired": "已过期",
+    "withdrawn": "已撤回",
+    "stopped": "已停止",
     "connected": "已连接",
     "notConnected": "未连接",
     "connect": "连接",

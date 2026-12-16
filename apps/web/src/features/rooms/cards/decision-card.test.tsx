@@ -973,4 +973,45 @@ describe("DecisionCard", () => {
       screen.queryByRole("button", { name: "Add a reason" }),
     ).not.toBeInTheDocument();
   });
+
+  it("renders withdrawn and stopped badges for expired cards with structured outcome_code", () => {
+    const base: DecisionMessageCard = {
+      card_type: "personal_notice",
+      decision_id: "decision_w1",
+      decision_owner: { display_name: "Alice", id: "alice", kind: "human" },
+      intent: "decision_requested",
+      kind: "connector_write",
+      requester: { display_name: "Nova", id: "nova", kind: "agent" },
+      status: "expired",
+      title: "Create a pull request in acme/api",
+      version: 2,
+      connector_write: {
+        account: "@alice",
+        app: "github",
+        input: "{}",
+        kind: "change",
+        title: "Create a pull request in acme/api",
+        tool: "GITHUB_CREATE_A_PULL_REQUEST",
+      },
+    };
+
+    const { unmount: unmountWithdrawn } = renderCard({
+      ...base,
+      outcome_code: "withdrawn_by_agent",
+    });
+    expect(screen.getByText("Withdrawn")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Approve" }),
+    ).not.toBeInTheDocument();
+    unmountWithdrawn();
+
+    renderCard({
+      ...base,
+      outcome_code: "stopped_by_user",
+    });
+    expect(screen.getByText("Stopped")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Approve" }),
+    ).not.toBeInTheDocument();
+  });
 });

@@ -11,6 +11,7 @@ components:
         - unauthenticated
         - forbidden
         - not_found
+        - conflict
         - version_conflict
         - artifact_path_conflict
         - artifact_version_conflict

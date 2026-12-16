@@ -87,6 +87,47 @@ uploadRequest:
       "404": { description: Exact file accepting tool unavailable }
       "409": { description: Connection is not active }
       "503": { description: Upload staging unavailable }
+withdrawConfirmation:
+  post:
+    operationId: withdrawConnectorConfirmation
+    tags: [Agent Business API]
+    security: [{ agentBearer: [] }]
+    summary: Withdraw a pending connected-app confirmation or authorization card created by this Agent context.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [interaction_id]
+            properties:
+              interaction_id:
+                type: string
+                minLength: 1
+                maxLength: 128
+    responses:
+      "200":
+        description: The pending card was withdrawn (or was already withdrawn by the Agent).
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status, interaction_id]
+              properties:
+                status:
+                  type: string
+                  enum: [withdrawn]
+                interaction_id:
+                  type: string
+                  minLength: 1
+      "400": { description: Invalid withdrawal request }
+      "401": { description: Invalid Agent identity }
+      "403":
+        { description: Card belongs to another Agent, Room, or Task context }
+      "404": { description: Interaction not found }
+      "409": { description: Interaction is no longer pending }
 account:
   post:
     operationId: resolveConnectorAccount

@@ -21,3 +21,18 @@ func (DecisionRunArgs) Kind() string { return "decision.run" }
 func (DecisionRunArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: QueueDefault, MaxAttempts: 5}
 }
+
+// StoppedRunApprovalsArgs expires pending connector_write confirmation cards
+// created by a Room Run that was explicitly stopped by a Human, refreshing the
+// Room cards without waking the stopped Run.
+type StoppedRunApprovalsArgs struct {
+	RunID string `json:"run_id"`
+}
+
+// Kind names the job.
+func (StoppedRunApprovalsArgs) Kind() string { return "room_run.expire_stopped_approvals" }
+
+// InsertOpts keeps one queued cleanup per stopped Run.
+func (StoppedRunApprovalsArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: QueueDefault, MaxAttempts: 5, UniqueOpts: UniqueQueued}
+}

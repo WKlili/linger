@@ -825,6 +825,12 @@ components:
           type: string
           maxLength: 2000
           description: What the run returned or why it did not run, after it finished.
+        outcome_code:
+          type: string
+          maxLength: 64
+          description: >-
+            Optional structured terminal reason code when status is expired
+            (for example withdrawn_by_agent or stopped_by_user).
         expires_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
           description: >-

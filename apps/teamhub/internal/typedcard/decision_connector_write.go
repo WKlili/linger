@@ -56,10 +56,14 @@ type ConnectorWriteField struct {
 }
 
 // ConnectorWriteRequest is the exact call a connector write decision runs.
+// SourceRoomID records the trusted source Room from which the Agent submitted
+// the call (distinct from decisions.room_id when redirected to a sponsor's
+// direct chat).
 type ConnectorWriteRequest struct {
 	ConnectionID string          `json:"connection_id"`
 	ActionDigest string          `json:"action_digest"`
 	Action       json.RawMessage `json:"action"`
+	SourceRoomID string          `json:"source_room_id,omitempty"`
 }
 
 // ConnectorWriteDecision binds a decision card to the exact call it runs.

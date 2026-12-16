@@ -115,6 +115,7 @@ func (a *App) writeConnectedAppResult(c *gin.Context, token string, input agentc
 		ConnectorWrite: &typedcard.ConnectorWriteDecision{
 			Request: typedcard.ConnectorWriteRequest{
 				ConnectionID: prepared.Connection.ID, ActionDigest: prepared.Digest, Action: prepared.Action,
+				SourceRoomID: auth.RoomID,
 			},
 			View: prepared.Card,
 		},
@@ -125,6 +126,59 @@ func (a *App) writeConnectedAppResult(c *gin.Context, token string, input agentc
 	c.JSON(http.StatusOK, gin.H{"status": "confirmation_pending", "room_id": roomID, "message_id": card.MessageID, "interaction_id": card.DecisionID})
 }
 
+// withdrawConnectorConfirmation withdraws a pending connector_write or
+// connection_auth card that this Agent context no longer needs.
+func (a *App) withdrawConnectorConfirmation(c *gin.Context) {
+	token, ok := a.agentCommandBearer(c)
+	if !ok {
+		return
+	}
+	var input struct {
+		InteractionID string `json:"interaction_id"`
+	}
+	if err := decodeStrictJSON(http.MaxBytesReader(c.Writer, c.Request.Body, 4096), &input, "invalid withdrawal request"); err != nil {
+		a.writeAgentAPIError(c, http.StatusBadRequest, api.AgentApiErrorCodeInvalidInput, "Invalid withdrawal request")
+		return
+	}
+	interactionID := strings.TrimSpace(input.InteractionID)
+	if interactionID == "" || len(interactionID) > 128 || strings.ContainsAny(interactionID, "\r\n\x00") {
+		a.writeAgentAPIError(c, http.StatusBadRequest, api.AgentApiErrorCodeInvalidInput, "Invalid interaction ID")
+		return
+	}
+	ctx := c.Request.Context()
+	auth, err := a.agentAuth.Authorize(ctx, token, "execute_app_tool")
+	if a.writeAgentAuthError(c, "withdraw connector confirmation", err) {
+		return
+	}
+	if auth.Principal == nil {
+		a.writeAgentAPIError(c, http.StatusForbidden, api.AgentApiErrorCodeForbidden, "Confirmation withdrawal requires an Agent credential")
+		return
+	}
+	err = a.typedCards.WithdrawDecision(ctx, typedcard.WithdrawDecisionCommand{
+		Principal:      auth.Principal,
+		AgentActorID:   auth.AgentActorID,
+		TenantID:       auth.TenantID,
+		SourceRoomID:   auth.RoomID,
+		AlterEgoTaskID: auth.ParticipantTaskID,
+		DecisionID:     interactionID,
+	})
+	c.Header("Cache-Control", "no-store")
+	switch {
+	case err == nil:
+		c.JSON(http.StatusOK, gin.H{"status": "withdrawn", "interaction_id": interactionID})
+	case errors.Is(err, typedcard.ErrInvalid):
+		a.writeAgentAPIError(c, http.StatusBadRequest, api.AgentApiErrorCodeInvalidInput, "Invalid withdrawal request")
+	case errors.Is(err, typedcard.ErrNotFound):
+		a.writeAgentAPIError(c, http.StatusNotFound, api.AgentApiErrorCodeNotFound, "Confirmation interaction was not found")
+	case errors.Is(err, typedcard.ErrForbidden):
+		a.writeAgentAPIError(c, http.StatusForbidden, api.AgentApiErrorCodeForbidden, "Confirmation interaction cannot be withdrawn from this context")
+	case errors.Is(err, typedcard.ErrConflict):
+		a.writeAgentAPIError(c, http.StatusConflict, api.AgentApiErrorCodeConflict, "Confirmation interaction is no longer pending")
+	default:
+		a.writeAgentAPIError(c, http.StatusServiceUnavailable, api.AgentApiErrorCodeDependencyUnavailable, "Confirmation withdrawal is temporarily unavailable")
+	}
+}
+
 // writeDecisionRequestError answers a decision card that could not be posted.
 func (a *App) writeDecisionRequestError(c *gin.Context, err error) bool {
 	switch {
@@ -132,6 +186,8 @@ func (a *App) writeDecisionRequestError(c *gin.Context, err error) bool {
 		return false
 	case errors.Is(err, typedcard.ErrIdempotencyConflict):
 		a.writeAgentAPIError(c, http.StatusConflict, api.AgentApiErrorCodeIdempotencyConflict, "This operation already requested a different confirmation")
+	case errors.Is(err, typedcard.ErrRunStopped):
+		a.writeAgentAPIError(c, http.StatusConflict, api.AgentApiErrorCodeConflict, "This Run was stopped before the confirmation card was created")
 	case errors.Is(err, typedcard.ErrForbidden), errors.Is(err, typedcard.ErrNotFound), errors.Is(err, typedcard.ErrInvalid):
 		a.writeAgentAPIError(c, http.StatusForbidden, api.AgentApiErrorCodeForbidden, "Confirmation is unavailable in this chat")
 	default:

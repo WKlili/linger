@@ -1103,6 +1103,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/agent/v1/apps/confirmations/withdraw": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Withdraw a pending connected-app confirmation or authorization card created by this Agent context. */
+    post: operations["withdrawConnectorConfirmation"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/agent/v1/apps/auto-reminders/list": {
     parameters: {
       query?: never;
@@ -1780,6 +1797,7 @@ export interface components {
       | "unauthenticated"
       | "forbidden"
       | "not_found"
+      | "conflict"
       | "version_conflict"
       | "artifact_path_conflict"
       | "artifact_version_conflict"
@@ -5304,6 +5322,71 @@ export interface operations {
       };
       /** @description An authorization dependency is unavailable */
       503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  withdrawConnectorConfirmation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          interaction_id: string;
+        };
+      };
+    };
+    responses: {
+      /** @description The pending card was withdrawn (or was already withdrawn by the Agent). */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** @enum {string} */
+            status: "withdrawn";
+            interaction_id: string;
+          };
+        };
+      };
+      /** @description Invalid withdrawal request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Invalid Agent identity */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Card belongs to another Agent */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Interaction not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Interaction is no longer pending */
+      409: {
         headers: {
           [name: string]: unknown;
         };

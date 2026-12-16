@@ -176,6 +176,9 @@ func (a *App) postConnectorCard(c *gin.Context, token, action, prompt string, co
 	// pending cards under the same membership lock used by grant decisions.
 	key := "connector-auth-" + idgen.New("request")
 	command.Principal, command.DeciderActorID, command.AlterEgoTaskID = auth.Principal, auth.SponsorActorID, auth.ParticipantTaskID
+	if command.ConnectionAuth != nil {
+		command.ConnectionAuth.SourceRoomID = auth.RoomID
+	}
 	result, err := a.typedCards.CreateDecision(c.Request.Context(), roomID, auth.AgentID, key, digest[:], command)
 	if err != nil {
 		if errors.Is(err, typedcard.ErrForbidden) || errors.Is(err, typedcard.ErrNotFound) || errors.Is(err, typedcard.ErrInvalid) {

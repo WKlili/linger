@@ -44,6 +44,7 @@ const (
 	AgentApiErrorCodeArtifactPathConflict       AgentApiErrorCode = "artifact_path_conflict"
 	AgentApiErrorCodeArtifactReferenceInvalid   AgentApiErrorCode = "artifact_reference_invalid"
 	AgentApiErrorCodeArtifactVersionConflict    AgentApiErrorCode = "artifact_version_conflict"
+	AgentApiErrorCodeConflict                   AgentApiErrorCode = "conflict"
 	AgentApiErrorCodeConnectionNotActive        AgentApiErrorCode = "connection_not_active"
 	AgentApiErrorCodeConnectionNotFound         AgentApiErrorCode = "connection_not_found"
 	AgentApiErrorCodeContextIdentityInvalid     AgentApiErrorCode = "context_identity_invalid"
@@ -95,6 +96,8 @@ func (e AgentApiErrorCode) Valid() bool {
 	case AgentApiErrorCodeArtifactReferenceInvalid:
 		return true
 	case AgentApiErrorCodeArtifactVersionConflict:
+		return true
+	case AgentApiErrorCodeConflict:
 		return true
 	case AgentApiErrorCodeConnectionNotActive:
 		return true
@@ -1610,6 +1613,21 @@ func (e ResolveConnectorAccount200JSONResponseBodyStatus) Valid() bool {
 	case ResolveConnectorAccount200JSONResponseBodyStatusAuthorizationRequired:
 		return true
 	case ResolveConnectorAccount200JSONResponseBodyStatusReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WithdrawConnectorConfirmation200JSONResponseBodyStatus.
+const (
+	Withdrawn WithdrawConnectorConfirmation200JSONResponseBodyStatus = "withdrawn"
+)
+
+// Valid indicates whether the value is a known member of the WithdrawConnectorConfirmation200JSONResponseBodyStatus enum.
+func (e WithdrawConnectorConfirmation200JSONResponseBodyStatus) Valid() bool {
+	switch e {
+	case Withdrawn:
 		return true
 	default:
 		return false
@@ -3938,6 +3956,14 @@ type SetConnectorAutoRemindersJSONBody struct {
 	Enabled      bool   `json:"enabled"`
 }
 
+// WithdrawConnectorConfirmationJSONBody defines parameters for WithdrawConnectorConfirmation.
+type WithdrawConnectorConfirmationJSONBody struct {
+	InteractionId string `json:"interaction_id"`
+}
+
+// WithdrawConnectorConfirmation200JSONResponseBodyStatus defines parameters for WithdrawConnectorConfirmation.
+type WithdrawConnectorConfirmation200JSONResponseBodyStatus string
+
 // PrepareConnectorFileUploadJSONBody defines parameters for PrepareConnectorFileUpload.
 type PrepareConnectorFileUploadJSONBody struct {
 	ConnectionId string `json:"connection_id"`
@@ -4065,6 +4091,9 @@ type ListConnectorAutoRemindersJSONRequestBody = ListConnectorAutoRemindersJSONB
 
 // SetConnectorAutoRemindersJSONRequestBody defines body for SetConnectorAutoReminders for application/json ContentType.
 type SetConnectorAutoRemindersJSONRequestBody SetConnectorAutoRemindersJSONBody
+
+// WithdrawConnectorConfirmationJSONRequestBody defines body for WithdrawConnectorConfirmation for application/json ContentType.
+type WithdrawConnectorConfirmationJSONRequestBody WithdrawConnectorConfirmationJSONBody
 
 // ListAgentConnectedAppsJSONRequestBody defines body for ListAgentConnectedApps for application/json ContentType.
 type ListAgentConnectedAppsJSONRequestBody = AgentListConnectedAppsRequest

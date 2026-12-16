@@ -1141,6 +1141,8 @@ paths:
     $ref: ../paths/agent-connector-cli.yaml#/bindings
   /api/agent/v1/apps/account:
     $ref: "../paths/agent-connector-cli.yaml#/account"
+  /api/agent/v1/apps/confirmations/withdraw:
+    $ref: "../paths/agent-connector-cli.yaml#/withdrawConfirmation"
   /api/agent/v1/apps/auto-reminders/list:
     $ref: "../paths/agent-connector-cli.yaml#/autoRemindersList"
   /api/agent/v1/apps/auto-reminders/set:

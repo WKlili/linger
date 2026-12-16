@@ -48,7 +48,18 @@ const (
 	DecisionKindComputerPermission    = "computer_permission"
 	DecisionKindSearchKey             = "search_key"
 	DecisionKindWebSiteAuth           = "web_site_auth"
+
+	// OutcomeCodeWithdrawnByAgent marks an expired decision card that its
+	// requesting Agent explicitly withdrew before a Human decided it.
+	OutcomeCodeWithdrawnByAgent = "withdrawn_by_agent"
+	// OutcomeCodeStoppedByUser marks an expired decision card invalidated by
+	// an explicit user Stop on the originating Run.
+	OutcomeCodeStoppedByUser = "stopped_by_user"
 )
+
+// ErrRunStopped is returned when a connected-app confirmation cannot be
+// created because its originating Run received an explicit user Stop.
+var ErrRunStopped = errors.New("source run was stopped")
 
 // decisionTTL bounds how long a Connector write or Agent change waits for its
 // Human; an undecided card then expires without running. A delegated Task's
@@ -249,6 +260,17 @@ func (s *Service) CreateDecision(
 		return CreateResult{}, err
 	}
 	defer tx.Rollback(ctx)
+	// Enforce Run-before-Room lock order: verify the originating Run has not
+	// received an explicit user Stop before taking the Room membership lock.
+	if command.ConnectorWrite != nil && command.RunID != "" {
+		stopped, err := isRunExplicitlyStopped(ctx, tx, command.RunID)
+		if err != nil {
+			return CreateResult{}, err
+		}
+		if stopped {
+			return CreateResult{}, ErrRunStopped
+		}
+	}
 	// A pending connection card is reused, so its lookup and insert run under
 	// the Room membership lock. Non-blocking search_key tips take their wider
 	// Human-level cooldown lock first so lock order stays Human -> Room -> rows.
@@ -1009,8 +1031,9 @@ func decisionEnded(status string) bool {
 }
 
 type decisionStoredResult struct {
-	Outcome string          `json:"outcome"`
-	Data    json.RawMessage `json:"data,omitempty"`
+	Outcome     string          `json:"outcome"`
+	OutcomeCode string          `json:"outcome_code,omitempty"`
+	Data        json.RawMessage `json:"data,omitempty"`
 }
 
 // decisionNoticeText tells the requesting Agent how its decision ended; a
@@ -1114,6 +1137,7 @@ type decisionCard struct {
 	Title         string          `json:"title"`
 	Status        string          `json:"status"`
 	Outcome       string          `json:"outcome,omitempty"`
+	OutcomeCode   string          `json:"outcome_code,omitempty"`
 	ExpiresAt     *time.Time      `json:"expires_at,omitempty"`
 	Answer        *decisionAnswer `json:"answer,omitempty"`
 	DecidedBy     *cardActor      `json:"decided_by,omitempty"`
@@ -1245,6 +1269,7 @@ func encodeDecisionCard(
 			return nil, err
 		}
 		card.Outcome = result.Outcome
+		card.OutcomeCode = result.OutcomeCode
 	}
 	if len(decision.Answer) > 0 {
 		card.Answer = &decisionAnswer{}

@@ -7516,6 +7516,8 @@ export interface components {
       status: components["schemas"]["DecisionStatus"];
       /** @description What the run returned or why it did not run, after it finished. */
       outcome?: string;
+      /** @description Optional structured terminal reason code when status is expired (for example withdrawn_by_agent or stopped_by_user). */
+      outcome_code?: string;
       /** @description When a pending card expires; absent for a card that waits until it is answered. For an approved runtime_permission, when the approval lapses. */
       expires_at?: components["schemas"]["Timestamp"];
       answer?: components["schemas"]["DecisionAnswer"];

@@ -186,7 +186,17 @@ function authorizationResult(card: DecisionMessageCard): {
         tone: "muted",
       };
     case "expired":
-      return { icon: Clock01Icon, text: cardsMessages.expired, tone: "muted" };
+      return {
+        icon:
+          card.outcome_code === "withdrawn_by_agent"
+            ? Cancel01Icon
+            : Clock01Icon,
+        text:
+          card.outcome_code === "withdrawn_by_agent"
+            ? cardsMessages.withdrawn
+            : cardsMessages.expired,
+        tone: "muted",
+      };
     default:
       return {
         icon: AlertCircleIcon,

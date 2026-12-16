@@ -36,6 +36,21 @@ func (s *Service) decideCard(ctx context.Context, step *decisionAnswerStep) (Cre
 	if err != nil {
 		return CreateResult{}, err
 	}
+	// Check explicit user Stop on the originating Run before taking the Room
+	// membership lock so Run-before-Room lock order never inverts.
+	var stoppedRun bool
+	if step.command.Decision == "approve" {
+		runID, err := connectorWriteDecisionRunID(ctx, tx, step.id)
+		if err != nil {
+			return CreateResult{}, err
+		}
+		if runID != "" {
+			stoppedRun, err = isRunExplicitlyStopped(ctx, tx, runID)
+			if err != nil {
+				return CreateResult{}, err
+			}
+		}
+	}
 	if err := queries.AcquireAdvisoryTransactionLock(ctx, "room-membership|"+location.RoomID); err != nil {
 		return CreateResult{}, err
 	}
@@ -46,6 +61,15 @@ func (s *Service) decideCard(ctx context.Context, step *decisionAnswerStep) (Cre
 		TenantID: location.TenantID, RoomIds: []string{location.RoomID},
 	}); err != nil {
 		return CreateResult{}, err
+	}
+	if stoppedRun && step.authority.Kind == DecisionKindConnectorWrite && step.authority.Status == "pending" {
+		if err := expireDecisionWithOutcomeCode(ctx, tx, queries, location.TenantID, step.authority.CallerActorID, step.id, step.authority.MessageID, OutcomeCodeStoppedByUser); err != nil {
+			return CreateResult{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return CreateResult{}, err
+		}
+		return CreateResult{}, ErrConflict
 	}
 	outcome, err := step.apply(ctx, tx, queries)
 	if err != nil {

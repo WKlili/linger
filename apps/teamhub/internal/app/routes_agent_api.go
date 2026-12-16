@@ -16,6 +16,7 @@ func (a *App) agentAPIRoutes() []contractRoute {
 		route(http.MethodPost, "/api/agent/v1/agents/get", nil, a.getAgent),
 		route(http.MethodPost, "/api/agent/v1/agents/updates", nil, a.updateAgent),
 		route(http.MethodPost, "/api/agent/v1/apps/account", nil, a.resolveConnectorAccount),
+		route(http.MethodPost, "/api/agent/v1/apps/confirmations/withdraw", nil, a.withdrawConnectorConfirmation),
 		route(http.MethodPost, "/api/agent/v1/apps/auto-reminders/list", nil, a.listConnectorAutoReminders),
 		route(http.MethodPost, "/api/agent/v1/apps/auto-reminders/set", nil, a.setConnectorAutoReminders),
 		route(http.MethodPost, "/api/agent/v1/apps/connections", nil, a.listAgentConnectedApps),

@@ -157,6 +157,29 @@ teamhub apps auto-reminders set <connection-id> --off
 {"command":["apps","auto-reminders","set"],"description":"Turn auto reminders on or off for one of your Human's connections when they ask.","read_only":false,"input_schema":{"type":"object","required":["connectionId","enabled"],"properties":{"connectionId":{"type":"string","minLength":1,"maxLength":128},"enabled":{"type":"boolean"}},"additionalProperties":false},"output_schema":{"type":"object","required":["connection_id","app_key","identity_label","status","enabled"],"properties":{"connection_id":{"type":"string"},"app_key":{"type":"string"},"identity_label":{"type":"string"},"status":{"type":"string"},"enabled":{"type":"boolean"}}},"cli":{"usage":["teamhub apps auto-reminders set <connection-id> --on|--off"],"arguments":["<connection-id>"],"options":{"--on":{"description":"Turn auto reminders on.","boolean":true},"--off":{"description":"Turn auto reminders off.","boolean":true},"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true},"--operation-id":{"description":"Stable operation identity for recovery."}},"notes":["Auto reminders let AnotherMe watch the Human's Gmail, Outlook, Google Calendar or Slack and remind them of things that need attention. Only Another Me can use it, and only for connections its own Human owns.","Find the connection ID with teamhub apps auto-reminders list. Repeating the same switch is harmless, so replaying after an unknown outcome is safe."]}}
 ",
   },
+  "apps cancel-confirmation": {
+    "help": "exit 0
+teamhub apps cancel-confirmation <interaction-id>
+Withdraw a pending connected-app confirmation or authorization card you no longer need the sponsor to approve.
+
+Arguments:
+  <interaction-id>
+
+Options:
+  --json  Return machine-readable JSON.
+  --help  Show this offline command reference.
+  -h  Show help.
+  --schema  Show offline input and output schemas.
+  --operation-id <value>  Stable operation identity for recovery.
+Pass the interaction ID returned by a pending confirmation or authorization card.
+Call this whenever you worked around a held action instead of telling the user to ignore the card.
+Examples:
+teamhub apps cancel-confirmation decision_01abc...
+",
+    "schema": "exit 0
+{"command":["apps","cancel-confirmation"],"description":"Withdraw a pending connected-app confirmation or authorization card you no longer need the sponsor to approve.","read_only":false,"input_schema":{"type":"object","required":["interactionId"],"properties":{"interactionId":{"type":"string","minLength":1,"maxLength":128}},"additionalProperties":false},"output_schema":{"type":"object","required":["status","interaction_id"],"properties":{"status":{"type":"string","enum":["withdrawn"]},"interaction_id":{"type":"string","minLength":1}},"additionalProperties":false},"cli":{"usage":["teamhub apps cancel-confirmation <interaction-id>"],"arguments":["<interaction-id>"],"options":{"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true},"--operation-id":{"description":"Stable operation identity for recovery."}},"notes":["Pass the interaction ID returned by a pending confirmation or authorization card.","Call this whenever you worked around a held action instead of telling the user to ignore the card."]}}
+",
+  },
   "apps connect": {
     "help": "exit 0
 teamhub apps connect <app-key> [--account <connection-id|label>]
@@ -4133,6 +4156,23 @@ Auto reminders let AnotherMe watch the Human's Gmail, Outlook, Google Calendar o
 Find the connection ID with teamhub apps auto-reminders list. Repeating the same switch is harmless, so replaying after an unknown outcome is safe.
 Examples:
 teamhub apps auto-reminders set <connection-id> --off
+
+teamhub apps cancel-confirmation <interaction-id>
+Withdraw a pending connected-app confirmation or authorization card you no longer need the sponsor to approve.
+
+Arguments:
+  <interaction-id>
+
+Options:
+  --json  Return machine-readable JSON.
+  --help  Show this offline command reference.
+  -h  Show help.
+  --schema  Show offline input and output schemas.
+  --operation-id <value>  Stable operation identity for recovery.
+Pass the interaction ID returned by a pending confirmation or authorization card.
+Call this whenever you worked around a held action instead of telling the user to ignore the card.
+Examples:
+teamhub apps cancel-confirmation decision_01abc...
 
 teamhub apps search [flags]
 Discover versioned tools for one concrete app action.

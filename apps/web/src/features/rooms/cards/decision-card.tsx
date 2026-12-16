@@ -714,8 +714,18 @@ function doneLine(
     }
     case "expired":
       return {
-        icon: Clock01Icon,
-        text: t(cardsMessages.expired),
+        icon:
+          card.outcome_code === "withdrawn_by_agent" ||
+          card.outcome_code === "stopped_by_user"
+            ? Cancel01Icon
+            : Clock01Icon,
+        text: t(
+          card.outcome_code === "withdrawn_by_agent"
+            ? cardsMessages.withdrawn
+            : card.outcome_code === "stopped_by_user"
+              ? cardsMessages.stopped
+              : cardsMessages.expired,
+        ),
         tone: "muted",
       };
     default:

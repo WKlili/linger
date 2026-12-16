@@ -14,6 +14,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/jobs"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
@@ -425,7 +426,7 @@ func observeRunTerminalCommit(ctx context.Context, runID, status, result string,
 }
 
 func (s *Service) CancelLocalRun(ctx context.Context, input CancelLocalRunInput) (CancelLocalRunResult, error) {
-	result, err := executeEpochTx(ctx, s, input.Epoch, func(ctx context.Context, _ pgx.Tx, queries *store.Queries) (CancelLocalRunResult, error) {
+	result, err := executeEpochTx(ctx, s, input.Epoch, func(ctx context.Context, tx pgx.Tx, queries *store.Queries) (CancelLocalRunResult, error) {
 		if _, err := lockContext(ctx, queries, input.ContextKey); err != nil {
 			return CancelLocalRunResult{}, err
 		}
@@ -440,12 +441,18 @@ func (s *Service) CancelLocalRun(ctx context.Context, input CancelLocalRunInput)
 			if err := queries.RequestAgentLocalRunCancellation(ctx, store.RequestAgentLocalRunCancellationParams{ContextKey: input.ContextKey, RunID: input.RunID}); err != nil {
 				return CancelLocalRunResult{}, err
 			}
+			if err := jobs.InsertTx(ctx, tx, jobs.StoppedRunApprovalsArgs{RunID: input.RunID}, nil); err != nil {
+				return CancelLocalRunResult{}, err
+			}
 			return CancelLocalRunResult{Status: "cancel_requested"}, nil
 		}
 		if run.Status != "queued" {
 			return CancelLocalRunResult{Status: "already_terminal"}, nil
 		}
 		if err := cancelQueuedRun(ctx, queries, input.RunID); err != nil {
+			return CancelLocalRunResult{}, err
+		}
+		if err := jobs.InsertTx(ctx, tx, jobs.StoppedRunApprovalsArgs{RunID: input.RunID}, nil); err != nil {
 			return CancelLocalRunResult{}, err
 		}
 		return CancelLocalRunResult{Status: "canceled"}, nil

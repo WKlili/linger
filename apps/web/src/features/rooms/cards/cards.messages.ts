@@ -12,6 +12,8 @@ export const cardsMessages = defineMessages("cards", {
   decisionMismatch:
     "Card decision response does not match the active Room command.",
   expired: "Expired",
+  withdrawn: "Withdrawn",
+  stopped: "Stopped",
   connected: "Connected",
   notConnected: "Not connected",
   connect: "Connect",

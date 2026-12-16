@@ -25,13 +25,20 @@ var browserConnectionComputerPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-
 
 // ConnectionAuthDecision asks a Human to connect a Connected App for the
 // requesting Agent. Account is the identity the Agent asked for, never a
-// connection ID, and empty when it named none. ReusePending answers a repeated
-// request for the same app and account with the card still waiting for it.
+// connection ID, and empty when it named none. SourceRoomID records the
+// trusted source Room where the command originated. ReusePending answers a
+// repeated request for the same app and account with the card still waiting
+// for it.
 type ConnectionAuthDecision struct {
 	Prompt       string
 	AppKey       string
 	Account      string
+	SourceRoomID string
 	ReusePending bool
+}
+
+type connectionAuthRequest struct {
+	SourceRoomID string `json:"source_room_id,omitempty"`
 }
 
 // ProviderKeyDecision asks a Human for the deployment's Composio API key,
@@ -74,7 +81,7 @@ func (command ConnectionAuthDecision) draft() (decisionDraft, error) {
 	if err != nil || appKey == "" || utf8.RuneCountInString(appKey) > 120 || utf8.RuneCountInString(account) > 240 {
 		return decisionDraft{}, ErrInvalid
 	}
-	return decisionDraft{kind: DecisionKindConnectionAuth, text: prompt, request: struct{}{},
+	return decisionDraft{kind: DecisionKindConnectionAuth, text: prompt, request: connectionAuthRequest{SourceRoomID: strings.TrimSpace(command.SourceRoomID)},
 		view: connectionView{Prompt: prompt, AppKey: appKey, Account: account}, lifetime: connectionAuthorizationTTL, connection: true}, nil
 }
 
