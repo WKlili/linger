@@ -1,0 +1,11 @@
+{
+  "channel": "canary",
+  "version": "0.1.0",
+  "iosBuild": "33",
+  "androidBuild": "17",
+  "commit": "bb9411437cebf61d21953f709203efd2f336593f",
+  "apkUrl": "https://expo.dev/artifacts/eas/vq61cWfbvUJKFxdEaAc1-u4aTBXUadBpo6h6rAWyOz8.apk",
+  "easIosBuildId": "b1dfbf0e-865d-4f5f-b7e1-50da2128c524",
+  "easAndroidBuildId": "c5ebd3bb-abb7-49b9-a5c5-1c167bd02b03",
+  "notes": "Canary internal preview: remote browser tab takeover (WHI-1576), WYSIWYG editors & PC avatar picker (WHI-1596), smoother live voice & meeting recording (WHI-1597), v5-A floating islands drawer, isolated Canary channel (WHI-1653)."
+}
