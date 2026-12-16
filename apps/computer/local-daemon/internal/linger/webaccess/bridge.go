@@ -82,6 +82,7 @@ type Bridge struct {
 	window      AnonymousWindowRunner
 	loginWindow *LoginWindowRunner
 	freeSearch  *FreeSearchRunner
+	funnel      *searchFunnel
 	closeOnce   sync.Once
 }
 
@@ -152,6 +153,7 @@ func StartBridge(opts BridgeOptions) (*Bridge, error) {
 		window:      window,
 		loginWindow: loginWindow,
 		freeSearch:  freeSearch,
+		funnel:      newSearchFunnel(baseCtx),
 	}
 
 	mux := http.NewServeMux()
@@ -342,7 +344,7 @@ func (b *Bridge) handleSearch(w http.ResponseWriter, r *http.Request) {
 	switch channel {
 	case ChannelAnonymousHeadless:
 		if multi {
-			resp, err = SearchMulti(r.Context(), b.headless, b.freeSearch, req)
+			resp, err = b.funnel.Search(r.Context(), b.headless, b.freeSearch, req)
 		} else {
 			resp, err = b.headless.Search(r.Context(), req)
 		}
@@ -354,7 +356,7 @@ func (b *Bridge) handleSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	case "auto":
 		if multi {
-			resp, err = SearchMulti(r.Context(), b.headless, b.freeSearch, req)
+			resp, err = b.funnel.Search(r.Context(), b.headless, b.freeSearch, req)
 		} else {
 			resp, err = b.headless.Search(r.Context(), req)
 		}

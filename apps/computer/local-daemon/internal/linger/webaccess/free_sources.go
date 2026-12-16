@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	defaultDuckDuckGoEndpoint = "https://html.duckduckgo.com"
-	defaultYouMCPEndpoint     = "https://api.you.com/mcp/free"
-	youMCPProtocolVersion     = "2025-06-18"
-	maxFreeSearchResponseSize = 2 << 20
+	defaultDuckDuckGoEndpoint   = "https://html.duckduckgo.com"
+	defaultYouMCPEndpoint       = "https://api.you.com/mcp/free"
+	youMCPProtocolVersion       = "2025-06-18"
+	maxFreeSearchResponseSize   = 2 << 20
+	maxConcurrentDuckDuckGoReqs = 3
 )
 
 var duckDuckGoRecencyMap = map[string]string{
@@ -46,14 +47,20 @@ type FreeSearchRunner struct {
 	duckDuckGoEndpoint string
 	youMCPEndpoint     string
 	timeout            time.Duration
+	ddgSem             chan struct{}
 }
 
 // NewFreeSearchRunner builds a FreeSearchRunner with safe defaults.
 func NewFreeSearchRunner(opts FreeSearchOptions) *FreeSearchRunner {
 	client := opts.Client
 	if client == nil {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.MaxIdleConns = 64
+		transport.MaxIdleConnsPerHost = 16
+		transport.IdleConnTimeout = 90 * time.Second
 		client = &http.Client{
-			Timeout: 10 * time.Second,
+			Transport: transport,
+			Timeout:   10 * time.Second,
 			CheckRedirect: func(_ *http.Request, via []*http.Request) error {
 				if len(via) >= 5 {
 					return errors.New("too many redirects")
@@ -79,6 +86,7 @@ func NewFreeSearchRunner(opts FreeSearchOptions) *FreeSearchRunner {
 		duckDuckGoEndpoint: ddg,
 		youMCPEndpoint:     you,
 		timeout:            timeout,
+		ddgSem:             make(chan struct{}, maxConcurrentDuckDuckGoReqs),
 	}
 }
 
@@ -97,6 +105,16 @@ func (r *FreeSearchRunner) Search(ctx context.Context, source string, req Search
 }
 
 func (r *FreeSearchRunner) searchDuckDuckGo(ctx context.Context, req SearchRequest) EngineSearchOutcome {
+	// Pace concurrent DuckDuckGo HTML calls per host IP so burst workloads
+	// queue gently instead of tripping instant anti-bot CAPTCHA walls.
+	if r.ddgSem != nil {
+		select {
+		case r.ddgSem <- struct{}{}:
+			defer func() { <-r.ddgSem }()
+		case <-ctx.Done():
+			return EngineSearchOutcome{Engine: "duckduckgo", Signal: SignalError, Error: ctx.Err().Error(), LocalOnly: true}
+		}
+	}
 	query := formatScopedQuery(req.Query, req.Sites)
 	form := url.Values{"q": {query}, "kl": {"wt-wt"}}
 	if df := duckDuckGoRecencyMap[req.Recency]; df != "" {

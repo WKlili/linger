@@ -597,16 +597,21 @@
     system Chrome/Edge/Chromium in `--headless=new --incognito` on a throwaway
     Snap-safe profile deleted on idle exit or shutdown, serves per-request
     isolated CDP BrowserContexts with separate open (`openSem`) and search
-    (`searchSem`, max 3 concurrent pages) semaphore lanes so multi-engine
-    searches never starve page-open requests, routes all browser traffic
-    through a shared loopback HTTP/CONNECT proxy (`publicProxy`) backed by
-    `publicOnlyDialContext` (`--proxy-bypass-list=<-loopback>`, `--disable-quic`,
-    non-proxied WebRTC UDP disabled), and supports parallel multi-engine local
-    search (up to 7 engines: `google`, `bing`, `baidu`, `brave_web`, `sogou`,
-    `yahoo`, `yandex`) merged concurrently with local HTTP keyless free sources
-    (`duckduckgo`, `you`) run directly from the user's own IP (zero browser
-    slots, zero TeamHub egress), with consensus + RRF ranking and
-    opaque-redirect-safe deduplication.
+    (`searchSem`, `maxConcurrentSearchPages = 3`) semaphore lanes so
+    multi-engine searches never starve page-open requests, routes all browser
+    traffic through a shared loopback HTTP/CONNECT proxy (`publicProxy`) backed
+    by `publicOnlyDialContext` (`--proxy-bypass-list=<-loopback>`,
+    `--disable-quic`, non-proxied WebRTC UDP disabled), and runs a 2-phase
+    HTTP-first `searchFunnel` (L1 SWR cache 3m/15m + singleflight coalescing +
+    per-engine CAPTCHA/error circuit breakers with single half-open probes and
+    paced DuckDuckGo concurrency): Phase 1 executes local HTTP keyless free
+    sources (`duckduckgo`, `you`) from the user's own IP and returns immediately
+    when the quality gate passes (zero browser slots); Phase 2 escalates to
+    parallel multi-engine headless search (`google`, `bing`, `baidu`,
+    `brave_web`, `sogou`, `yahoo`, `yandex`) only when HTTP-first fails or
+    returns insufficient results, merging with consensus + RRF ranking,
+    opaque-redirect-safe deduplication, and per-host diversity capping (bypassed
+    on `--site`).
   - **CH3 (`anonymous_window`)**: opens a single throwaway zero-CDP real
     desktop browser window (never passing `--remote-debugging-port` or
     `--remote-debugging-pipe`), routes all traffic through the same loopback
