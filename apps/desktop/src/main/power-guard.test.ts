@@ -1,11 +1,20 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  closedLidHelper,
   MODEL_ACTIVITY_TAIL_MS,
   PowerGuardModule,
   type PowerApi,
 } from "./power-guard.js";
-import { stubModule, testHost } from "./test-support.js";
+import {
+  stubModule,
+  tempDirectory,
+  testHost,
+  waitForInstaller,
+} from "./test-support.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -13,12 +22,17 @@ afterEach(() => {
 
 const setup = async (
   preventSleep = false,
-  initial: { readonly running?: number; readonly modelInvokes?: number } = {},
+  initial: {
+    readonly running?: number;
+    readonly modelInvokes?: number;
+    readonly helper?: PowerApi["closedLidHelper"];
+  } = {},
 ) => {
   const blocks: number[] = [];
-  let powerListener: ((kind: "suspend" | "resume") => void) | undefined;
+  let powerListener: Parameters<PowerApi["onPowerEvent"]>[0] | undefined;
   let next = 0;
   const power: PowerApi = {
+    closedLidHelper: initial.helper,
     block: () => {
       next += 1;
       blocks.push(next);
@@ -181,5 +195,279 @@ describe("PowerGuard module", () => {
     expect(power()).toBeDefined();
     await host.stop("quit");
     expect(power()).toBeUndefined();
+  });
+});
+
+// Exercise the real pipe lifetime without changing the test machine's power policy.
+describe("closed-lid helper", () => {
+  function fixture(body: string, platform: "win32" | "darwin" = "darwin") {
+    const directory = tempDirectory();
+    const file = path.join(directory, "helper.cjs");
+    const native = closedLidHelper(platform, directory)!;
+    writeFileSync(
+      file,
+      `if (process.argv[2] !== "--keep-online" && process.argv[2] !== "--restore-power") process.exit(64);
+require("node:fs").appendFileSync(__filename + ".log", process.argv[2] + "\\n");
+${body}`,
+    );
+    const helper = {
+      ...native,
+      command: process.execPath,
+      args: [file, ...native.args],
+      restoreArgs: native.restoreArgs && [file, ...native.restoreArgs],
+    };
+    return { helper, file, log: () => readFileSync(file + ".log", "utf8") };
+  }
+
+  const hold = `process.stdout.write(Buffer.from([1]));
+process.stdin.resume();
+process.stdin.on("end", () => require("node:fs").appendFileSync(__filename + ".log","stop\\n"));`;
+
+  it.skipIf(process.platform === "win32")(
+    "takes Linux sleep and lid locks before acknowledging and releases both on EOF",
+    async () => {
+      const linux = closedLidHelper("linux", "/unused")!;
+      expect(path.basename(linux.command)).toMatch(
+        /^(systemd|elogind)-inhibit$/,
+      );
+      expect(linux.args.slice(2, 4)).toEqual([
+        "--what=handle-lid-switch:sleep",
+        "--mode=block",
+      ]);
+      const [command, ...args] = linux.args.slice(4);
+      const { host, guard } = await setup(true, {
+        helper: { ...linux, command: command!, args },
+      });
+      await waitForInstaller(() => expect(guard.closedLid).toBe("active"));
+      guard.setAlwaysOn(false);
+      await host.stop("quit");
+      expect(guard.closedLid).toBe("off");
+    },
+  );
+
+  it("does not report Linux protection if the inhibitor exits without a lock", async () => {
+    const { host, guard } = await setup(true, {
+      helper: {
+        ...closedLidHelper("linux", "")!,
+        command: process.execPath,
+        args: ["-e", "process.exit(0)"],
+      },
+    });
+    await waitForInstaller(() => expect(guard.closedLid).toBe("failed"));
+    expect(guard.active()).toBe(true);
+    await host.stop("quit");
+  });
+
+  it("recovers a stale Windows plan with the switch off and retries a failed release", async () => {
+    const { helper, log } = fixture(
+      `if (process.argv[2] === "--restore-power") process.exit(0);
+${hold}
+process.exitCode=1;`,
+      "win32",
+    );
+    expect(path.basename(closedLidHelper("win32", "")!.command)).toBe(
+      "linger-computer-daemon.exe",
+    );
+    const { host, guard } = await setup(false, { helper });
+    await waitForInstaller(() => expect(log()).toBe("--restore-power\n"));
+    expect(guard.active()).toBe(false);
+    guard.setAlwaysOn(true);
+    await waitForInstaller(() => expect(guard.closedLid).toBe("active"));
+    guard.setAlwaysOn(false);
+    await host.stop("quit");
+    expect(log()).toBe(
+      "--restore-power\n--keep-online\nstop\n--restore-power\n",
+    );
+  });
+
+  it("shows a failed Windows recovery even with the switch off", async () => {
+    const { helper } = fixture("process.exit(1)", "win32");
+    const { host, guard } = await setup(false, { helper });
+    await waitForInstaller(() => expect(guard.closedLid).toBe("failed"));
+    host.ctx.bus.emit("runtime.activity", 1);
+    expect(guard.closedLid).toBe("failed");
+    expect(guard.alwaysOn()).toBe(false);
+    await host.stop("quit");
+  });
+
+  it("refreshes the Mac hold in place on wake and power source changes", async () => {
+    const { helper, log } = fixture(`${hold}
+process.stdin.on("data", chunk => require("node:fs").appendFileSync(__filename + ".log", "x".repeat(chunk.length)));`);
+    const { guard, host, power } = await setup(true, { helper });
+    // The initial hold already covers events before acknowledgement. Input
+    // at startup would make the native helper mistake it for a closed pipe.
+    power()?.("on-battery");
+    await waitForInstaller(() => expect(guard.closedLid).toBe("active"));
+    for (const event of [
+      "lock-screen",
+      "suspend",
+      "resume",
+      "on-battery",
+      "on-ac",
+      "unlock-screen",
+    ] as const)
+      power()?.(event);
+    await host.stop("quit");
+    expect(log()).toBe("--keep-online\nxxxstop\n");
+  });
+
+  it("reports a failed Mac release and retries cleanup with the switch off", async () => {
+    const { helper, log } = fixture(`
+if (process.argv[2] === "--restore-power") process.exit(74);
+${hold}
+process.exitCode = 74;`);
+    const { guard, host } = await setup(true, { helper });
+    await waitForInstaller(() => expect(guard.closedLid).toBe("active"));
+    guard.setAlwaysOn(false);
+    await host.stop("quit");
+    expect(guard.closedLid).toBe("failed");
+    expect(log()).toBe("--keep-online\nstop\n--restore-power\n");
+    const restart = await setup(false, { helper });
+    await restart.host.stop("quit");
+    expect(restart.guard.closedLid).toBe("failed");
+  });
+
+  it("warns if release fails without a restore command, without overwriting a new hold", async () => {
+    const f = fixture(`${hold}
+process.exitCode = 74;`);
+    const { guard, host } = await setup(true, {
+      helper: { ...f.helper, restoreArgs: undefined },
+    });
+    await waitForInstaller(() => expect(guard.closedLid).toBe("active"));
+    guard.setAlwaysOn(false);
+    guard.setAlwaysOn(true);
+    await waitForInstaller(() => expect(guard.closedLid).toBe("active"));
+    guard.setAlwaysOn(false);
+    await host.stop("quit");
+    expect(guard.closedLid).toBe("failed");
+  });
+
+  it("bounds diagnostics and finishes fallback recovery before the host quit deadline", async () => {
+    const { helper, log } = fixture(
+      `
+if (process.argv[2] === "--restore-power") process.exit(0);
+process.stderr.write("x".repeat(8192));
+${hold}
+setInterval(() => {}, 1000);`,
+      "win32",
+    );
+    const { host, guard } = await setup(true, { helper });
+    const warn = vi.spyOn(host.ctx.log, "warn");
+    try {
+      await waitForInstaller(() => expect(guard.closedLid).toBe("active"));
+      await host.stop("quit");
+      expect(log()).toBe("--keep-online\nstop\n--restore-power\n");
+      expect(warn).toHaveBeenCalledWith(
+        "power.lid_release_failed",
+        expect.objectContaining({ stderr: "x".repeat(2048) }),
+      );
+      expect(warn).not.toHaveBeenCalledWith(
+        "module.stop_timeout",
+        expect.anything(),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  }, 10000);
+
+  it("does not reacquire a Windows plan on a clean session-end exit", async () => {
+    const { helper, log } = fixture(
+      `if(process.argv[2] === "--keep-online")process.stdout.write(Buffer.from([1]));`,
+      "win32",
+    );
+    const { guard, host } = await setup(true, { helper });
+    await waitForInstaller(() => expect(guard.closedLid).toBe("failed"));
+    await host.stop("quit");
+    expect(log().match(/--keep-online/g)).toHaveLength(1);
+  });
+
+  it("holds only for explicit Keep online and stops while a task still runs", async () => {
+    const { helper, log } =
+      fixture(`if (process.argv[2] === "--restore-power") process.exit(0);
+${hold}`);
+    const { host, guard, blocks, power } = await setup(false, {
+      running: 1,
+      helper,
+    });
+    expect(guard.closedLid).toBe("off");
+    await waitForInstaller(() => expect(log()).toBe("--restore-power\n"));
+    guard.setAlwaysOn(true);
+    expect(guard.closedLid).toBe("starting");
+    await waitForInstaller(() => expect(guard.closedLid).toBe("active"));
+    guard.setAlwaysOn(true);
+    power()?.("resume");
+    host.ctx.bus.emit("runtime.activity", 2);
+    guard.setAlwaysOn(false);
+    expect(guard.closedLid).toBe("off");
+    expect(blocks).toEqual([1]);
+    await waitForInstaller(() =>
+      expect(log()).toBe("--restore-power\n--keep-online\nstop\n"),
+    );
+    await host.stop("quit");
+  });
+
+  it("restores the preference at start and ignores stale exits after rapid toggles", async () => {
+    const { helper, log } = fixture(hold);
+    const { host, guard } = await setup(true, { helper });
+    await waitForInstaller(() => expect(guard.closedLid).toBe("active"));
+    guard.setAlwaysOn(false);
+    guard.setAlwaysOn(true);
+    await waitForInstaller(() => expect(guard.closedLid).toBe("active"));
+    await host.stop("quit");
+    expect(log().match(/stop/g)).toHaveLength(2);
+    expect(host.ctx.config.get().preventSleep).toBe(true);
+  });
+
+  it("restarts a crashed helper once and exposes failure without losing idle protection", async () => {
+    const { helper, log } = fixture(
+      "process.stdout.write(Buffer.from([1]), () => process.exit(2));",
+    );
+    const { host, guard } = await setup(true, { helper });
+    await waitForInstaller(() => expect(guard.closedLid).toBe("failed"));
+    host.ctx.bus.emit("runtime.activity", 0);
+    await waitForInstaller(() =>
+      expect(log()).toBe("--keep-online\n--keep-online\n--restore-power\n"),
+    );
+    expect(guard.active()).toBe(true);
+    await host.stop("quit");
+  });
+
+  it("times out a missing acknowledgement and allows an explicit retry", async () => {
+    const { helper, file } = fixture(
+      'if (process.argv[2] === "--keep-online") process.stdin.resume()',
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { host, guard } = await setup(true, { helper });
+    vi.advanceTimersByTime(5_000);
+    vi.useRealTimers();
+    await waitForInstaller(() => expect(guard.closedLid).toBe("failed"));
+    expect(guard.active()).toBe(true);
+    guard.setAlwaysOn(false);
+    writeFileSync(
+      file,
+      `if (process.argv[2] === "--restore-power") process.exit(0);
+${hold}`,
+    );
+    guard.setAlwaysOn(true);
+    await waitForInstaller(() => expect(guard.closedLid).toBe("active"));
+    await host.stop("quit");
+  });
+
+  it("handles a missing binary and a Mac without a lid", async () => {
+    const { helper } = fixture("process.exit(0)");
+    const missing = await setup(true, {
+      helper: { ...helper, command: helper.command + ".missing" },
+    });
+    await waitForInstaller(() =>
+      expect(missing.guard.closedLid).toBe("failed"),
+    );
+    expect(missing.guard.active()).toBe(true);
+    await missing.host.stop("quit");
+    const desktop = await setup(true, { helper });
+    await waitForInstaller(() =>
+      expect(desktop.guard.closedLid).toBeUndefined(),
+    );
+    expect(desktop.guard.active()).toBe(true);
+    await desktop.host.stop("quit");
   });
 });

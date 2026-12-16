@@ -2144,6 +2144,18 @@ describe("setup page sign-in account", () => {
 });
 
 describe("setup page permissions", () => {
+  it("shows the lid result separately from the saved Keep online switch", async () => {
+    const current = { ...welcome(capable), preventSleep: true };
+    const { push } = await openPage(current, "welcome");
+    push({ ...current, closedLid: "active" });
+    expect($("sleep-hint").textContent).toContain("lid closed");
+    push({ ...current, closedLid: "failed" });
+    expect($("sleep-hint").textContent).toContain("Keep the lid open");
+    expect($("sleep").getAttribute("aria-checked")).toBe("true");
+    push({ ...current, preventSleep: false, closedLid: "failed" });
+    expect($("sleep-hint").textContent).toContain("restore power settings");
+  });
+
   it("names the menu bar on macOS and the system tray elsewhere", async () => {
     const permissions = () =>
       document.querySelector('[data-step="permissions"]')!.textContent!;

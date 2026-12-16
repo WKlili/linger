@@ -9,6 +9,7 @@ import io
 import json
 import os
 import plistlib
+import select
 import shutil
 import subprocess
 import sys
@@ -300,6 +301,93 @@ class MacSigningTest(unittest.TestCase):
         if start < 0 or end < 0 or end <= start:
             raise AssertionError(f"{name} missing shared query markers")
         return src[start : end + len(end_marker)]
+
+    def test_closed_lid_refresh_and_crash_recovery(self):
+        toolchain = self._macos_swift_toolchain()
+        if toolchain is None:
+            self.skipTest("requires the macOS Swift toolchain")
+        swiftc, sdk = toolchain
+        with open(os.path.join(HERE, "mac", "linger-window-share.swift"), encoding="utf-8") as source:
+            text = source.read()
+        # Run the real pipe and locking code without changing this Mac's power state.
+        block = text[text.index("private func runLidHold("):text.index("@main\nenum LingerWindowShareMain")]
+        with tempfile.TemporaryDirectory() as directory:
+            script = os.path.join(directory, "main.swift")
+            binary = os.path.join(directory, "lid-test")
+            with open(script, "w", encoding="utf-8") as dest:
+                dest.write("import Foundation\nimport Darwin\n" + block + """
+let mode = CommandLine.arguments[1]
+var interrupt = mode == "interrupt"
+func read(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int {
+    if mode == "read-error" { errno = EIO; return -1 }
+    if interrupt {
+        interrupt = false
+        FileHandle.standardError.write(Data([2]))
+        errno = EINTR
+        return -1
+    }
+    return Darwin.read(fd, buffer, count)
+}
+exit(runLidHold(path: "lock", restoreOnly: mode == "restore", docked: { false }) { on in
+    FileHandle.standardError.write(Data([on ? 1 : 0]))
+    if mode == "crash" { kill(getpid(), SIGKILL) }
+    return on ? mode != "deny" : mode != "fail"
+})
+""")
+            subprocess.run([swiftc, "-sdk", sdk, script, "-o", binary], check=True)
+
+            def start(mode):
+                return subprocess.Popen([binary, mode], cwd=directory, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+
+            def read_byte(pipe):
+                self.assertTrue(select.select([pipe], [], [], 5)[0])
+                return pipe.read(1)
+
+            def restore(expected):
+                result = subprocess.run([binary, "restore"], cwd=directory, capture_output=True, timeout=5, check=True)
+                self.assertEqual(result.stderr, expected)
+
+            def deny():
+                with start("deny") as denied:
+                    self.assertEqual(denied.wait(timeout=5), os.EX_UNAVAILABLE)
+                    self.assertEqual(denied.stderr.read(), b"\x01")
+
+            restore(b"")
+            with self.subTest("first request denied"):
+                deny()
+                restore(b"")
+            with self.subTest("crash during acquisition followed by denial"):
+                with start("crash") as crashed:
+                    self.assertLess(crashed.wait(timeout=5), 0)
+                deny()
+                restore(b"\x00")
+            with start("interrupt") as holder:
+                self.assertEqual(read_byte(holder.stdout), b"\x01")
+                self.assertEqual(read_byte(holder.stderr), b"\x01")
+                holder.stdin.write(b"1")
+                self.assertEqual(read_byte(holder.stderr), b"\x02")
+                self.assertEqual(read_byte(holder.stderr), b"\x01")
+                deny()
+                with start("hold") as peer:
+                    self.assertEqual(read_byte(peer.stdout), b"\x01")
+                    self.assertNotIn(b"\x00", peer.communicate(timeout=5)[1])
+                restore(b"")
+                holder.kill()
+                holder.wait(timeout=5)
+            restore(b"\x00")
+            restore(b"")
+            with start("read-error") as holder:
+                self.assertEqual(read_byte(holder.stdout), b"\x01")
+                holder.stdin.write(b"1")
+                self.assertEqual(holder.wait(timeout=5), os.EX_IOERR)
+                self.assertTrue(holder.stderr.read().endswith(b"\x00"))
+            restore(b"")
+            with start("fail") as holder:
+                self.assertEqual(read_byte(holder.stdout), b"\x01")
+                holder.communicate(timeout=5)
+                self.assertEqual(holder.returncode, os.EX_IOERR)
+            restore(b"\x00")
 
     def test_window_share_swift_supports_query_daemon_mode(self):
         swift_path = os.path.join(HERE, "mac", "linger-window-share.swift")

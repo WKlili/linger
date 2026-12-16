@@ -9,6 +9,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DesktopPreventSleep } from "./desktop-prevent-sleep";
+import type { DesktopSettingsSnapshot } from "./use-desktop-prevent-sleep";
 
 function setDesktop(lingerDesktop: unknown) {
   Object.assign(window, { lingerDesktop });
@@ -56,12 +57,13 @@ describe("DesktopPreventSleep", () => {
     setDesktop({ settings: { get, set, onChange } });
 
     const { rerender, unmount } = render(<DesktopPreventSleep />);
-    const toggle = await screen.findByRole("switch", { name: "Prevent sleep" });
+    const toggle = await screen.findByRole("switch", { name: "Keep online" });
+    expect(screen.queryByText(/lid closed/)).toBeNull();
     expect(toggle).not.toBeChecked();
     expect(onChange).toHaveBeenCalledOnce();
 
     // Unrelated rerenders must not resubscribe or re-fetch.
-    rerender(<DesktopPreventSleep hint={null} />);
+    rerender(<DesktopPreventSleep className="settings" />);
     expect(get).toHaveBeenCalledOnce();
     expect(onChange).toHaveBeenCalledOnce();
 
@@ -86,6 +88,41 @@ describe("DesktopPreventSleep", () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
+  it("keeps a lid failure visible when the starting response arrives late", async () => {
+    let push!: (value: DesktopSettingsSnapshot) => void;
+    let finish!: (value: DesktopSettingsSnapshot) => void;
+    setDesktop({
+      settings: {
+        get: async () => ({ preventSleep: false, closedLid: "off" }),
+        set: () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+        onChange: (listener: typeof push) => {
+          push = listener;
+        },
+      },
+    });
+    render(<DesktopPreventSleep />);
+    const toggle = await screen.findByRole("switch", { name: "Keep online" });
+    expect(screen.getByText(/lid closed/)).toBeVisible();
+    fireEvent.click(toggle);
+    await act(async () => {
+      push({ preventSleep: true, closedLid: "failed" });
+      finish({ preventSleep: true, closedLid: "starting" });
+    });
+    expect(toggle).toBeChecked();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Leave it open/);
+    act(() => push({ preventSleep: true, closedLid: "active" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(/lid closed/)).toBeVisible();
+    act(() => push({ preventSleep: false, closedLid: "failed" }));
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /restore power settings/,
+    );
+  });
+
   it("ignores a stale initial get response after a newer onChange update", async () => {
     let resolveGet!: (value: { preventSleep: boolean }) => void;
     let listener: ((settings: { preventSleep?: boolean }) => void) | undefined;
@@ -106,7 +143,7 @@ describe("DesktopPreventSleep", () => {
 
     render(<DesktopPreventSleep />);
     act(() => listener?.({ preventSleep: true }));
-    const toggle = await screen.findByRole("switch", { name: "Prevent sleep" });
+    const toggle = await screen.findByRole("switch", { name: "Keep online" });
     expect(toggle).toBeChecked();
 
     await act(async () => {

@@ -416,8 +416,15 @@ export const setupMessages = defineMessages("setup", {
   allowed: "Allowed",
   openSettings: "Open Settings",
   allow: "Allow…",
-  preventSleep: "Prevent sleep",
-  preventSleepHint: "Keep this computer awake for incoming tasks.",
+  preventSleep: "Keep online",
+  preventSleepHint: "Stay awake even when locked or on battery.",
+  closedLidHint:
+    "Request to stay awake when locked or on battery, even with the lid closed. Keep the computer well ventilated.",
+  closedLidStarting:
+    "Preparing to keep the computer awake with the lid closed…",
+  powerRestoreFailed:
+    "Couldn't restore power settings. Restart Linger to retry or check your system settings.",
+  closedLidFailed: "Keep the lid open. Turn Keep online off and on to retry.",
   openAtLogin: "Open at login",
   openAtLoginMenuBar: "Start in the menu bar when you log in.",
   openAtLoginTray: "Start in the system tray when you log in.",

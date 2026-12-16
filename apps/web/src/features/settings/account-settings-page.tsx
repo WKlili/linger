@@ -130,7 +130,7 @@ function GeneralPreferencesSection() {
             ))}
           </div>
         </SettingRow>
-        <DesktopPreventSleep hint={null} />
+        <DesktopPreventSleep />
       </SettingsCard>
     </SettingsSection>
   );

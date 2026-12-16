@@ -209,7 +209,7 @@ elsewhere.
 | Yours                         | 你的                       | The tag on an Agent you created.                  |
 | Reconnect This Computer       | 重新连接这台电脑           | A desktop menu item; quote it as shown.           |
 | Diagnostics                   | 诊断信息                   | Logs and settings sent to support.                |
-| Prevent Sleep                 | 防止休眠                   | A desktop setting.                                |
+| Keep online                   | 保持在线                   | A desktop setting.                                |
 | Menu bar / System tray        | 菜单栏 / 系统托盘          | Where the desktop app lives.                      |
 | Comment                       | 评论                       |                                                   |
 | Collaborator                  | 协作者                     | A person editing the same Document.               |

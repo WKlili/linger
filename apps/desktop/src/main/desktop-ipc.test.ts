@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { IPC, type DesktopChangelogFeed } from "../shared/api.js";
+import {
+  IPC,
+  type DesktopChangelogFeed,
+  type DesktopSettings,
+} from "../shared/api.js";
 import type { BundleUpdaterState } from "./bundle-updater.js";
 import type { ChangelogReader } from "./changelog.js";
 import type { DesktopConfig } from "./config.js";
@@ -124,6 +128,7 @@ const fixture = async (
   let alwaysOn = false;
   const power = {
     ...stubModule("PowerGuard"),
+    closedLid: undefined as DesktopSettings["closedLid"],
     alwaysOn: () => alwaysOn,
     active: () => alwaysOn,
     setAlwaysOn: vi.fn((on: boolean) => {
@@ -739,6 +744,26 @@ describe("DesktopIpcModule language", () => {
 });
 
 describe("DesktopIpcModule settings", () => {
+  it("publishes the native lid result without accepting it as a preference", async () => {
+    const f = await fixture();
+    f.power.closedLid = "starting";
+    expect(
+      await f.invoke(IPC.settingsSet, SERVER, { preventSleep: true }),
+    ).toMatchObject({
+      preventSleep: true,
+      closedLid: "starting",
+    });
+    f.power.closedLid = "failed";
+    f.bus.emit("power.changed");
+    const state = await f.invoke(IPC.settingsGet);
+    expect(state).toMatchObject({ preventSleep: true, closedLid: "failed" });
+    expect(f.send).toHaveBeenCalledWith(IPC.settingsEvent, state);
+    expect(() =>
+      f.invoke(IPC.settingsSet, SERVER, { closedLid: "active" }),
+    ).toThrow();
+    await f.host.stop("quit");
+  });
+
   it("reads, updates, and pushes preventSleep in sync with PowerGuard", async () => {
     const f = await fixture();
     expect(await f.invoke(IPC.settingsGet)).toEqual({

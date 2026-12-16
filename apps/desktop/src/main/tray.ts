@@ -291,6 +291,7 @@ export class TrayModule implements Module {
       {
         status,
         preventSleep: power.alwaysOn(),
+        closedLid: power.closedLid,
         enrolled: !!this.#ctx!.config.get().computerId,
         computerUseApps: this.#computerUseApps(),
         update,

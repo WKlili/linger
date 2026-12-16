@@ -32,3 +32,8 @@ func TryLock(file *os.File) (bool, error) {
 
 // Unlock releases the lock held on an open lock file.
 func Unlock(file *os.File) error { return unix.Flock(int(file.Fd()), unix.LOCK_UN) }
+
+// LockShared keeps an exclusive lock unavailable until every reader releases its file.
+func LockShared(file *os.File) error {
+	return unix.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB)
+}

@@ -21,6 +21,32 @@ Decision records: `docs/adr/0001`, `docs/adr/0003`, `docs/adr/0004`, and
 | Relay and Push Service | `apps/relay`                                                                            | Host control links, splices, rate limits; push grants and delivery through Expo.                                                                |
 | Voice Bridge           | `apps/voice-runtime` (`start --bridge`), proxied by node-services at `/v1/voice-bridge` | Joins the local LiveKit Room in the phone's place and moves audio and Live events both ways.                                                    |
 
+## Keeping the computer reachable
+
+In Linger Desktop, turn on **Keep online** in Settings > General or, for the
+local server, Settings > Phones before leaving. Keep Linger running. Desktop
+requests that the computer stay awake on battery and external power, including
+while locked. Wait for setup to finish, lock the screen before closing the
+lid and leave it open if Desktop reports a failure. Keep the computer well
+ventilated and out of a bag. Running on battery will use more power.
+
+- On MacBooks, Desktop renews the closed-lid request on wake and power
+  changes. macOS can override it during a transition.
+- On Windows, Desktop temporarily sets both lid actions to Do nothing and
+  both idle sleep timers to Never. Turning off Keep online or quitting the
+  last active Linger instance restores the original settings. The helper also
+  attempts restoration at sign-out and shutdown. If recovery fails, restart
+  Desktop to retry. If the warning persists, check the power plan manually.
+- Linux requires logind and `systemd-inhibit` or `elogind-inhibit` for lid
+  protection. These locks go away when the helper exits.
+
+Hardware, managed power policies and desktop environments can limit these
+requests. Test the actual computer on battery as well as external power.
+This setting does not wake a sleeping computer, provide a network route or
+unlock the screen. Test the remote route from the phone on cellular data.
+Turning it off releases closed-lid protection. Running tasks can still prevent
+idle sleep until they finish.
+
 ## Keys and identities
 
 - **Computer static key.** An X25519 key derived from `LINGER_SECRET_SEED`

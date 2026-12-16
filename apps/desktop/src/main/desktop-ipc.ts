@@ -296,6 +296,7 @@ export class DesktopIpcModule implements Module {
         serverUrl: config.serverUrl ?? "",
         displayName: config.displayName ?? this.#defaultDisplayName,
         preventSleep: power.alwaysOn(),
+        closedLid: power.closedLid,
       };
     };
     const handle = (

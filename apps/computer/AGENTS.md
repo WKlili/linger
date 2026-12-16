@@ -13,6 +13,21 @@
   child. A `desktop` config section selects Desktop mode: no
   self-update, shutdown when stdin closes, status lines on stdout, and the
   app's TeamHub CLI directory.
+- The Windows shell also runs its bundled binary with `--keep-online`
+  or `--restore-power` before the resident daemon path. These modes run
+  independently of enrollment and backend updates. `internal/platform/winpower`
+  saves the active plan ID and both AC/DC pairs for lid action and idle
+  sleep under `%LOCALAPPDATA%/LingerKeepOnline/original.json` before writing.
+  A second copy (`original.json.bak`) protects against an unreadable record.
+  If backup creation fails, the helper removes its new primary record
+  before releasing the transition lock and leaves the power plan untouched.
+  The helper requires all four values and quarantines malformed records if
+  neither copy is valid. A shared OS lock keeps the values in force until
+  the last profile closes stdin or the Windows session ends. A hidden
+  top-level window receives power and session notifications. A plan switch
+  restores the old values without selecting the old plan. Restoration preserves
+  user edits and retains the record for retry unless enumeration confirms a
+  missing plan has been deleted.
 - It consumes generated Runner Gateway contracts and shared Runtime packages.
   It must not import another `apps/*` source tree or own TeamHub records, Agent
   orchestration, model selection, or Room callback behavior.

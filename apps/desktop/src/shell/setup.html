@@ -5080,7 +5080,7 @@
             ></span>
             <div class="text">
               <strong data-t="preventSleep"></strong
-              ><span class="sub" data-t="preventSleepHint"></span>
+              ><span class="sub" id="sleep-hint"></span>
             </div>
             <button
               class="switch"
@@ -9388,6 +9388,17 @@
         $("connect").textContent = t(state.enrolled ? "continue" : "connect");
 
         $("sleep").setAttribute("aria-checked", String(state.preventSleep));
+        $("sleep-hint").textContent = t(
+          state.closedLid === "failed"
+            ? state.preventSleep
+              ? "closedLidFailed"
+              : "powerRestoreFailed"
+            : state.closedLid === "starting"
+              ? "closedLidStarting"
+              : state.closedLid
+                ? "closedLidHint"
+                : "preventSleepHint",
+        );
         $("login").setAttribute("aria-checked", String(state.openAtLogin));
         for (const [id, text] of Object.entries(PERMISSIONS)) {
           const status = state.permissions?.[id] ?? "unknown";

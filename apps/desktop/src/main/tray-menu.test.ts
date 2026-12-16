@@ -20,7 +20,7 @@ describe("trayMenu", () => {
     expect(items).toContainEqual({
       kind: "action",
       action: "toggle-prevent-sleep",
-      label: "Prevent Sleep",
+      label: "Keep Online",
       checked: true,
     });
     const actions = items.flatMap((i) => (i.kind === "action" ? i.action : []));
@@ -32,6 +32,22 @@ describe("trayMenu", () => {
       "save-diagnostics",
       "quit",
     ]);
+  });
+
+  it("warns to leave the lid open without unchecking idle protection", () => {
+    expect(
+      menu({
+        status: { tone: "online", label: "Online" },
+        preventSleep: true,
+        enrolled: true,
+        closedLid: "failed",
+      }),
+    ).toContainEqual({
+      kind: "action",
+      action: "toggle-prevent-sleep",
+      checked: true,
+      label: "Keep Online (Leave Lid Open)",
+    });
   });
 
   it("offers Send Diagnostics only while a receiver is set up", () => {

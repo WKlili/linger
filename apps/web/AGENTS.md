@@ -425,7 +425,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
 - `src/features/settings`: Settings shell (`SettingsLayout`) and sections,
   including Settings › Phones (`settings/phones`, `PhonesSettingsPage`) for
   one-time QR phone pairing, paired phone approval and removal, same-Wi-Fi and
-  Tailscale direct connection status, and Relay status and toggle.
+  Tailscale direct connection status, and Relay status and toggle. On the
+  desktop that owns the local server, Phones also mirrors General's Keep
+  online setting. Only shells reporting `closedLid` show lid guidance.
+  A failure with the switch off warns that power settings may need recovery.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from
   `@linger/service-kit/messages`, which the desktop shell shares,
@@ -465,7 +468,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
   fields (showing a minimal Retry connection + Save diagnostics recovery card if
   local services are not yet ready), `AccountMenu` shows `Local workspace`
   without `Log out`, and **Settings › General** hides the credential plate and
-  keeps `Interface language` and `Prevent sleep` as clean single-line rows.
+  shows the `Keep online` switch with its power and lid guidance.
 - Login body copy uses the Room font and chat body typography tokens. Times,
   dividers, and the footer use the chat metadata tokens. Its titles keep their
   own scale, with desktop content inset toward the middle on both sides and
