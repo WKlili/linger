@@ -148,11 +148,9 @@ interface BindingTable {
 function resolveSpawnKind(
   expr: ts.Expression,
   bindings: BindingTable,
-  shadowed: ReadonlySet<string> = new Set(),
 ): string | undefined {
   const unwrapped = unwrapExpression(expr);
   if (ts.isIdentifier(unwrapped)) {
-    if (shadowed.has(unwrapped.text)) return undefined;
     return bindings.direct.get(unwrapped.text);
   }
   if (ts.isPropertyAccessExpression(unwrapped)) {
@@ -164,7 +162,6 @@ function resolveSpawnKind(
     }
     if (
       ts.isIdentifier(unwrapped.expression) &&
-      !shadowed.has(unwrapped.expression.text) &&
       bindings.namespaces.has(unwrapped.expression.text) &&
       CHILD_PROCESS_APIS.has(unwrapped.name.text)
     ) {
@@ -183,19 +180,18 @@ function resolveSpawnKind(
       unwrapped.operatorToken.kind === ts.SyntaxKind.BarBarToken)
   ) {
     return (
-      resolveSpawnKind(unwrapped.right, bindings, shadowed) ??
-      resolveSpawnKind(unwrapped.left, bindings, shadowed)
+      resolveSpawnKind(unwrapped.right, bindings) ??
+      resolveSpawnKind(unwrapped.left, bindings)
     );
   }
   if (ts.isCallExpression(unwrapped)) {
     const callee = unwrapExpression(unwrapped.expression);
     if (
       ts.isIdentifier(callee) &&
-      !shadowed.has(callee.text) &&
       bindings.promisifyNames.has(callee.text) &&
       unwrapped.arguments.length >= 1
     ) {
-      return resolveSpawnKind(unwrapped.arguments[0]!, bindings, shadowed);
+      return resolveSpawnKind(unwrapped.arguments[0]!, bindings);
     }
   }
   return undefined;
@@ -289,37 +285,98 @@ function splitCallArguments(rawArgs: string): string[] {
   return args;
 }
 
+function extractStringLiteralPayload(node: ts.Node): string | undefined {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return node.text;
+  }
+  if (ts.isTemplateExpression(node)) {
+    let combined = node.head.text;
+    for (const span of node.templateSpans) {
+      combined += `__TEMPLATE_EXPR__${span.literal.text}`;
+    }
+    return combined;
+  }
+  return undefined;
+}
+
 function inspectWin32CreateProcessCalls(
   filePath: string,
-  text: string,
+  sourceFile: ts.SourceFile,
 ): string[] {
   const violations: string[] = [];
   const pattern = /(?<!extern\s+bool\s+)\b(CreateProcess(?:AsUser)?W)\s*\(/g;
-  for (const match of text.matchAll(pattern)) {
-    const fnName = match[1]!;
-    const openParen = match.index + match[0].length - 1;
-    let depth = 0;
-    let closeParen = openParen;
-    for (; closeParen < text.length; closeParen++) {
-      if (text[closeParen] === "(") depth++;
-      else if (text[closeParen] === ")" && --depth === 0) break;
+
+  function visitStrings(node: ts.Node) {
+    const raw = extractStringLiteralPayload(node);
+    if (raw && raw.includes("CreateProcess")) {
+      // Strip C# single-line comments inside embedded scripts before parsing calls.
+      const text = raw.replace(/\/\/[^\n]*/g, "");
+      for (const match of text.matchAll(pattern)) {
+        const fnName = match[1]!;
+        const openParen = match.index + match[0].length - 1;
+        let depth = 0;
+        let closeParen = openParen;
+        for (; closeParen < text.length; closeParen++) {
+          if (text[closeParen] === "(") depth++;
+          else if (text[closeParen] === ")" && --depth === 0) break;
+        }
+        const args = splitCallArguments(text.slice(openParen + 1, closeParen));
+        // CreateProcessAsUserW takes dwCreationFlags as arg index 6; CreateProcessW at index 5.
+        const flagsIndex = fnName === "CreateProcessAsUserW" ? 6 : 5;
+        const flagsArg = args[flagsIndex] ?? "";
+        if (!/\bCREATE_NO_WINDOW\b/.test(flagsArg)) {
+          violations.push(
+            `${filePath}: Win32 ${fnName} dwCreationFlags (${flagsArg || "<missing>"}) missing CREATE_NO_WINDOW`,
+          );
+        }
+        if (/\b(?:CREATE_NEW_CONSOLE|DETACHED_PROCESS)\b/.test(flagsArg)) {
+          violations.push(
+            `${filePath}: Win32 ${fnName} dwCreationFlags (${flagsArg}) combines conflicting console flags`,
+          );
+        }
+      }
+      // Still traverse template span expressions for nested string literals.
+      if (ts.isTemplateExpression(node)) {
+        for (const span of node.templateSpans) visitStrings(span.expression);
+      }
+      return;
     }
-    const args = splitCallArguments(text.slice(openParen + 1, closeParen));
-    // CreateProcessAsUserW takes dwCreationFlags as arg index 6; CreateProcessW at index 5.
-    const flagsIndex = fnName === "CreateProcessAsUserW" ? 6 : 5;
-    const flagsArg = args[flagsIndex] ?? "";
-    if (!/\bCREATE_NO_WINDOW\b/.test(flagsArg)) {
-      violations.push(
-        `${filePath}: Win32 ${fnName} dwCreationFlags (${flagsArg || "<missing>"}) missing CREATE_NO_WINDOW`,
-      );
-    }
-    if (/\b(?:CREATE_NEW_CONSOLE|DETACHED_PROCESS)\b/.test(flagsArg)) {
-      violations.push(
-        `${filePath}: Win32 ${fnName} dwCreationFlags (${flagsArg}) combines conflicting console flags`,
-      );
-    }
+    ts.forEachChild(node, visitStrings);
   }
+
+  visitStrings(sourceFile);
   return violations;
+}
+
+function cloneBindings(bindings: BindingTable): BindingTable {
+  return {
+    direct: new Map(bindings.direct),
+    namespaces: new Set(bindings.namespaces),
+    promisifyNames: new Set(bindings.promisifyNames),
+    privateFields: new Map(bindings.privateFields),
+  };
+}
+
+function shadowName(bindings: BindingTable, name: string) {
+  bindings.direct.delete(name);
+  bindings.namespaces.delete(name);
+  bindings.promisifyNames.delete(name);
+}
+
+function collectBoundNames(name: ts.BindingName, out: Set<string>) {
+  if (ts.isIdentifier(name)) {
+    out.add(name.text);
+    return;
+  }
+  for (const element of name.elements) {
+    if (ts.isBindingElement(element)) collectBoundNames(element.name, out);
+  }
+}
+
+function shadowBindingName(bindings: BindingTable, name: ts.BindingName) {
+  const names = new Set<string>();
+  collectBoundNames(name, names);
+  for (const bound of names) shadowName(bindings, bound);
 }
 
 interface InspectResult {
@@ -350,7 +407,7 @@ function inspectSource(filePath: string, text: string): InspectResult {
     scriptKindFor(filePath),
   );
 
-  const bindings: BindingTable = {
+  const rootScope: BindingTable = {
     direct: new Map(),
     namespaces: new Set(),
     promisifyNames: new Set(),
@@ -358,26 +415,57 @@ function inspectSource(filePath: string, text: string): InspectResult {
   };
   let importsChildProcess = false;
 
-  // Pass 1: collect static/dynamic child_process and util.promisify imports/requires.
-  function collectImports(node: ts.Node) {
+  function applyVariableDeclaration(
+    decl: ts.VariableDeclaration,
+    scope: BindingTable,
+  ) {
+    shadowBindingName(scope, decl.name);
+    if (!decl.initializer) return;
+    if (isChildProcessModuleLoad(decl.initializer)) {
+      importsChildProcess = true;
+      if (ts.isIdentifier(decl.name)) {
+        scope.namespaces.add(decl.name.text);
+      } else if (ts.isObjectBindingPattern(decl.name)) {
+        for (const element of decl.name.elements) {
+          if (!ts.isIdentifier(element.name)) continue;
+          const imported =
+            element.propertyName && ts.isIdentifier(element.propertyName)
+              ? element.propertyName.text
+              : element.name.text;
+          if (CHILD_PROCESS_APIS.has(imported)) {
+            scope.direct.set(element.name.text, imported);
+          }
+        }
+      }
+      return;
+    }
+    if (ts.isIdentifier(decl.name)) {
+      const kind = resolveSpawnKind(decl.initializer, scope);
+      if (kind) scope.direct.set(decl.name.text, kind);
+    }
+  }
+
+  // Pass 1: collect module-level imports and top-level aliases so hoisted
+  // functions can reference top-level bindings declared later in the file.
+  for (const stmt of sourceFile.statements) {
     if (
-      ts.isImportDeclaration(node) &&
-      ts.isStringLiteral(node.moduleSpecifier)
+      ts.isImportDeclaration(stmt) &&
+      ts.isStringLiteral(stmt.moduleSpecifier)
     ) {
-      const mod = node.moduleSpecifier.text;
-      const clause = node.importClause;
+      const mod = stmt.moduleSpecifier.text;
+      const clause = stmt.importClause;
       if (CHILD_PROCESS_MODULES.has(mod) && clause && !clause.isTypeOnly) {
         importsChildProcess = true;
-        if (clause.name) bindings.namespaces.add(clause.name.text);
+        if (clause.name) rootScope.namespaces.add(clause.name.text);
         if (clause.namedBindings) {
           if (ts.isNamespaceImport(clause.namedBindings)) {
-            bindings.namespaces.add(clause.namedBindings.name.text);
+            rootScope.namespaces.add(clause.namedBindings.name.text);
           } else if (ts.isNamedImports(clause.namedBindings)) {
             for (const element of clause.namedBindings.elements) {
               if (element.isTypeOnly) continue;
               const imported = element.propertyName?.text ?? element.name.text;
               if (CHILD_PROCESS_APIS.has(imported)) {
-                bindings.direct.set(element.name.text, imported);
+                rootScope.direct.set(element.name.text, imported);
               }
             }
           }
@@ -388,90 +476,133 @@ function inspectSource(filePath: string, text: string): InspectResult {
             if (element.isTypeOnly) continue;
             const imported = element.propertyName?.text ?? element.name.text;
             if (imported === "promisify")
-              bindings.promisifyNames.add(element.name.text);
+              rootScope.promisifyNames.add(element.name.text);
           }
         }
       }
+    } else if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      shadowName(rootScope, stmt.name.text);
     }
-    if (
-      ts.isVariableDeclaration(node) &&
-      node.initializer &&
-      isChildProcessModuleLoad(node.initializer)
-    ) {
-      importsChildProcess = true;
-      if (ts.isIdentifier(node.name)) {
-        bindings.namespaces.add(node.name.text);
-      } else if (ts.isObjectBindingPattern(node.name)) {
-        for (const element of node.name.elements) {
-          if (!ts.isIdentifier(element.name)) continue;
-          const imported =
-            element.propertyName && ts.isIdentifier(element.propertyName)
-              ? element.propertyName.text
-              : element.name.text;
-          if (CHILD_PROCESS_APIS.has(imported)) {
-            bindings.direct.set(element.name.text, imported);
-          }
-        }
+  }
+  for (const stmt of sourceFile.statements) {
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        applyVariableDeclaration(decl, rootScope);
       }
     }
-    ts.forEachChild(node, collectImports);
   }
-  collectImports(sourceFile);
 
-  // Pass 2: track local aliases, promisify wrappers, and private field defaults.
-  function collectAliases(node: ts.Node) {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer
-    ) {
-      const kind = resolveSpawnKind(node.initializer, bindings);
-      if (kind) bindings.direct.set(node.name.text, kind);
-    }
-    if (
-      ts.isPropertyDeclaration(node) &&
-      ts.isPrivateIdentifier(node.name) &&
-      node.initializer
-    ) {
-      const kind = resolveSpawnKind(node.initializer, bindings);
-      if (kind) bindings.privateFields.set(node.name.text, kind);
-    }
-    if (
-      ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-      ts.isPropertyAccessExpression(node.left) &&
-      node.left.expression.kind === ts.SyntaxKind.ThisKeyword &&
-      ts.isPrivateIdentifier(node.left.name)
-    ) {
-      const kind = resolveSpawnKind(node.right, bindings);
-      if (kind) bindings.privateFields.set(node.left.name.text, kind);
-    }
-    ts.forEachChild(node, collectAliases);
-  }
-  collectAliases(sourceFile);
-
-  // Pass 3: inspect every child-process invocation while respecting shadowed parameter names.
+  // Pass 2: walk every lexical scope in order so local aliases never leak
+  // across functions/blocks and local declarations shadow outer bindings.
   let checked = 0;
   const unguarded: Array<{ key: string; line: number; kind: string }> = [];
-  function collectBoundNames(name: ts.BindingName, out: Set<string>) {
-    if (ts.isIdentifier(name)) {
-      out.add(name.text);
-      return;
-    }
-    for (const element of name.elements) {
-      if (ts.isBindingElement(element)) collectBoundNames(element.name, out);
+
+  function shadowHoistedFunctions(
+    statements: ts.NodeArray<ts.Statement>,
+    scope: BindingTable,
+  ) {
+    for (const stmt of statements) {
+      if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+        shadowName(scope, stmt.name.text);
+      }
     }
   }
-  function visitCalls(node: ts.Node, shadowed: ReadonlySet<string>) {
-    let nextShadowed = shadowed;
-    if (ts.isFunctionLike(node) && node.parameters.length > 0) {
-      const extended = new Set(shadowed);
-      for (const param of node.parameters)
-        collectBoundNames(param.name, extended);
-      nextShadowed = extended;
+
+  function collectClassPrivateFields(
+    cls: ts.ClassLikeDeclaration,
+    scope: BindingTable,
+  ) {
+    for (const member of cls.members) {
+      if (
+        ts.isPropertyDeclaration(member) &&
+        ts.isPrivateIdentifier(member.name) &&
+        member.initializer
+      ) {
+        const kind = resolveSpawnKind(member.initializer, scope);
+        if (kind) scope.privateFields.set(member.name.text, kind);
+      } else if (ts.isConstructorDeclaration(member) && member.body) {
+        const ctorScope = cloneBindings(scope);
+        for (const param of member.parameters)
+          shadowBindingName(ctorScope, param.name);
+        const scanCtor = (node: ts.Node) => {
+          if (
+            ts.isBinaryExpression(node) &&
+            node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+            ts.isPropertyAccessExpression(node.left) &&
+            node.left.expression.kind === ts.SyntaxKind.ThisKeyword &&
+            ts.isPrivateIdentifier(node.left.name)
+          ) {
+            const kind = resolveSpawnKind(node.right, ctorScope);
+            if (kind) scope.privateFields.set(node.left.name.text, kind);
+          }
+          ts.forEachChild(node, scanCtor);
+        };
+        scanCtor(member.body);
+      }
+    }
+  }
+
+  function visit(node: ts.Node, scope: BindingTable) {
+    if (ts.isBlock(node) || ts.isModuleBlock(node)) {
+      const blockScope = cloneBindings(scope);
+      shadowHoistedFunctions(node.statements, blockScope);
+      for (const stmt of node.statements) visit(stmt, blockScope);
+      return;
+    }
+    if (ts.isCaseClause(node) || ts.isDefaultClause(node)) {
+      const clauseScope = cloneBindings(scope);
+      shadowHoistedFunctions(node.statements, clauseScope);
+      if (ts.isCaseClause(node)) visit(node.expression, scope);
+      for (const stmt of node.statements) visit(stmt, clauseScope);
+      return;
+    }
+    if (ts.isClassLike(node)) {
+      const classScope = cloneBindings(scope);
+      if (node.name) shadowName(classScope, node.name.text);
+      collectClassPrivateFields(node, classScope);
+      ts.forEachChild(node, (child) => visit(child, classScope));
+      return;
+    }
+    if (ts.isFunctionLike(node)) {
+      const fnScope = cloneBindings(scope);
+      if (
+        (ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node)) &&
+        node.name
+      ) {
+        shadowName(fnScope, node.name.text);
+      }
+      for (const param of node.parameters) {
+        if (param.initializer) visit(param.initializer, fnScope);
+        shadowBindingName(fnScope, param.name);
+      }
+      if (node.body) visit(node.body, fnScope);
+      return;
+    }
+    if (ts.isCatchClause(node)) {
+      const catchScope = cloneBindings(scope);
+      if (node.variableDeclaration) {
+        shadowBindingName(catchScope, node.variableDeclaration.name);
+      }
+      visit(node.block, catchScope);
+      return;
+    }
+    if (
+      ts.isForStatement(node) ||
+      ts.isForInStatement(node) ||
+      ts.isForOfStatement(node)
+    ) {
+      const loopScope = cloneBindings(scope);
+      ts.forEachChild(node, (child) => visit(child, loopScope));
+      return;
+    }
+    if (ts.isVariableDeclaration(node)) {
+      if (node.initializer) visit(node.initializer, scope);
+      applyVariableDeclaration(node, scope);
+      return;
     }
     if (ts.isCallExpression(node)) {
-      const kind = resolveSpawnKind(node.expression, bindings, nextShadowed);
+      if (isChildProcessModuleLoad(node)) importsChildProcess = true;
+      const kind = resolveSpawnKind(node.expression, scope);
       if (kind) {
         checked++;
         if (!callSetsWindowsHideTrue(node)) {
@@ -486,11 +617,14 @@ function inspectSource(filePath: string, text: string): InspectResult {
         }
       }
     }
-    ts.forEachChild(node, (child) => visitCalls(child, nextShadowed));
+    ts.forEachChild(node, (child) => visit(child, scope));
   }
-  visitCalls(sourceFile, new Set());
 
-  const win32Violations = inspectWin32CreateProcessCalls(filePath, text);
+  for (const stmt of sourceFile.statements) {
+    visit(stmt, rootScope);
+  }
+
+  const win32Violations = inspectWin32CreateProcessCalls(filePath, sourceFile);
   return { importsChildProcess, checked, unguarded, win32Violations };
 }
 
@@ -590,15 +724,31 @@ describe("Windows console spawn guard", () => {
       import { promisify } from "node:util";
       const runFile = promisify(execFile);
       // spawn("commented-out");
+      // CreateProcessW(null, cmd, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, null, ref si, out pi);
       export async function ok(opts: Record<string, unknown>) {
         const match = /abc/.exec("abc");
+        const localRun = promisify(execFile);
         spawn("ffmpeg", [], { ...opts, stdio: "pipe", windowsHide: true });
         await runFile("tool", [], { windowsHide: true });
+        await localRun("tool", [], { windowsHide: true });
         return match;
+      }
+      export function unrelatedSibling() {
+        const localRun = () => 1;
+        function runFile() { return 2; }
+        return localRun() + runFile();
+      }
+      declare function leakedAlias(): number;
+      export function leakCheck() {
+        return leakedAlias();
+      }
+      export async function aliasOwner() {
+        const leakedAlias = promisify(execFile);
+        await leakedAlias("tool", [], { windowsHide: true });
       }
     `;
     const goodResult = inspectSource("synthetic/good.ts", goodSnippet);
-    expect(goodResult.checked).toBe(2);
+    expect(goodResult.checked).toBe(4);
     expect(goodResult.unguarded).toEqual([]);
     expect(goodResult.win32Violations).toEqual([]);
   });
