@@ -67,7 +67,12 @@
     `linger-computer-daemon localmodels stop`), the Daemon records active LLM
     models into `<home>/runtime/localmodels/resume-models.json` atomically,
     stops Speech and TTS sidecars via direct loopback HTTP `POST /v1/{speech,tts}/shutdown`
-    when runtime metadata exists, prefers `stack down --all --json` /
+    when runtime metadata exists, flushes completed in-memory local LLM caches to
+    SSD via bounded parallel best-effort loopback `POST /v1/cache/flush`
+    (`Connection: close`, Bearer auth strictly bound by endpoint URL, silent skip
+    on `404`/`405`/`501` or transport errors — also invoked ahead of manual
+    unload, idle auto-unload, `ActionLoad` `UnloadFirst` "Make room" evictions,
+    and model-source unloads), prefers `stack down --all --json` /
     `library unload --all --json` with automatic fallback on older kits, and
     clears in-memory snapshots.
   - Headless `linger-computer daemon stop` and self-updates default to

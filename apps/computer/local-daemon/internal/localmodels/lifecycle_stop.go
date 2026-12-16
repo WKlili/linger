@@ -253,8 +253,9 @@ func newDirectLoopbackStopClient(timeout time.Duration) *http.Client {
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
 		transport = base.Clone()
 		transport.Proxy = nil
+		transport.DisableKeepAlives = true
 	} else {
-		transport = &http.Transport{Proxy: nil}
+		transport = &http.Transport{Proxy: nil, DisableKeepAlives: true}
 	}
 	return &http.Client{
 		Timeout:   timeout,
@@ -343,7 +344,9 @@ func stopAll(
 
 	httpClient := opts.HTTPClient
 	if httpClient == nil {
-		httpClient = newDirectLoopbackStopClient(sidecarHTTPStopTimeout)
+		owned := newDirectLoopbackStopClient(sidecarHTTPStopTimeout)
+		defer owned.CloseIdleConnections()
+		httpClient = owned
 	}
 
 	var stateDir string
@@ -412,7 +415,7 @@ func stopAll(
 	// prefixes to SSD on every loaded local LLM before stopping model servers.
 	// Bounded and best-effort so older engines/kits or unreachable servers never
 	// delay or fail quit.
-	flushLoadedLocalModelCaches(stopCtx, deadline, stateDir, lib, "", httpClient)
+	flushLoadedLocalModelCaches(stopCtx, deadline, stateDir, lib, nil, httpClient)
 
 	// Step 3: Prefer single-call full shutdown (stack down --all --json /
 	// library unload --all --json) when supported by the installed kit, falling
@@ -533,13 +536,13 @@ type cacheFlushTarget struct {
 	apiKey   string
 }
 
-func resolveFlushAPIKey(keyFile, deployDir string, spec *DirectPiModelSpec) string {
+func resolveFlushAPIKey(baseURL, keyFile, deployDir string, spec *DirectPiModelSpec) string {
 	if trimmed := strings.TrimSpace(keyFile); trimmed != "" {
 		if key := readTelemetryAPIKey(trimmed); key != "" {
 			return key
 		}
 	}
-	if spec != nil {
+	if spec != nil && (strings.TrimSpace(spec.BaseURL) == "" || sameEndpointRoot(spec.BaseURL, baseURL)) {
 		if trimmed := strings.TrimSpace(spec.APIKeyFile); trimmed != "" {
 			if key := readTelemetryAPIKey(trimmed); key != "" {
 				return key
@@ -554,15 +557,29 @@ func resolveFlushAPIKey(keyFile, deployDir string, spec *DirectPiModelSpec) stri
 	return ""
 }
 
-func collectCacheFlushTargets(stateDir string, lib *Library, onlyModelID string) []cacheFlushTarget {
+func collectCacheFlushTargets(stateDir string, lib *Library, onlyModelIDs []string) []cacheFlushTarget {
+	var allowIDs map[string]struct{}
+	if len(onlyModelIDs) > 0 {
+		allowIDs = make(map[string]struct{}, len(onlyModelIDs))
+		for _, id := range onlyModelIDs {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				allowIDs[trimmed] = struct{}{}
+			}
+		}
+		if len(allowIDs) == 0 {
+			return nil
+		}
+	}
+
 	seenURL := make(map[string]int)
 	targets := make([]cacheFlushTarget, 0, 4)
-	keyByModel := make(map[string]string)
 	keyByURL := make(map[string]string)
 
 	addTarget := func(id, baseURL, apiKey string) {
-		if onlyModelID != "" && id != onlyModelID {
-			return
+		if allowIDs != nil {
+			if _, ok := allowIDs[id]; !ok {
+				return
+			}
 		}
 		flushURL := loopbackEngineURL(baseURL, "/v1/cache/flush")
 		if flushURL == "" {
@@ -571,6 +588,8 @@ func collectCacheFlushTargets(stateDir string, lib *Library, onlyModelID string)
 		norm := strings.ToLower(flushURL)
 		if apiKey == "" {
 			apiKey = keyByURL[norm]
+		} else if _, exists := keyByURL[norm]; !exists {
+			keyByURL[norm] = apiKey
 		}
 		if idx, dup := seenURL[norm]; dup {
 			if targets[idx].apiKey == "" && apiKey != "" {
@@ -601,6 +620,7 @@ func collectCacheFlushTargets(stateDir string, lib *Library, onlyModelID string)
 		}
 	}
 
+	seenDiskID := make(map[string]struct{})
 	if stateDir != "" {
 		scan := readDiskModelRecords(stateDir)
 		fallbackByID := make(map[string]diskModelRecord)
@@ -610,14 +630,14 @@ func collectCacheFlushTargets(stateDir string, lib *Library, onlyModelID string)
 				fallbackByID[rec.ID] = rec
 			}
 		}
-		seenDiskID := make(map[string]struct{}, len(scan.records))
 		for _, rec := range scan.records {
 			seenDiskID[rec.ID] = struct{}{}
 			if strings.TrimSpace(rec.State) != "loaded" {
 				continue
 			}
 			keyFile, deployDir, spec := rec.APIKeyFile, rec.DeployDir, rec.PiSpec
-			if fb, ok := fallbackByID[rec.ID]; ok {
+			if fb, ok := fallbackByID[rec.ID]; ok &&
+				(strings.TrimSpace(fb.BaseURL) == "" || sameEndpointRoot(fb.BaseURL, rec.BaseURL)) {
 				if keyFile == "" {
 					keyFile = fb.APIKeyFile
 				}
@@ -628,21 +648,19 @@ func collectCacheFlushTargets(stateDir string, lib *Library, onlyModelID string)
 					spec = fb.PiSpec
 				}
 			}
-			apiKey := resolveFlushAPIKey(keyFile, deployDir, spec)
-			if apiKey != "" {
-				keyByModel[rec.ID] = apiKey
-			}
+			apiKey := resolveFlushAPIKey(rec.BaseURL, keyFile, deployDir, spec)
 			addTarget(rec.ID, rec.BaseURL, apiKey)
 		}
 		if scan.fromRuntimeIndex {
 			for _, rec := range fallbackByID {
-				if _, seen := seenDiskID[rec.ID]; seen || strings.TrimSpace(rec.State) != "loaded" {
+				if _, seen := seenDiskID[rec.ID]; seen {
 					continue
 				}
-				apiKey := resolveFlushAPIKey(rec.APIKeyFile, rec.DeployDir, rec.PiSpec)
-				if apiKey != "" {
-					keyByModel[rec.ID] = apiKey
+				seenDiskID[rec.ID] = struct{}{}
+				if strings.TrimSpace(rec.State) != "loaded" {
+					continue
 				}
+				apiKey := resolveFlushAPIKey(rec.BaseURL, rec.APIKeyFile, rec.DeployDir, rec.PiSpec)
 				addTarget(rec.ID, rec.BaseURL, apiKey)
 			}
 		}
@@ -651,10 +669,14 @@ func collectCacheFlushTargets(stateDir string, lib *Library, onlyModelID string)
 	if lib != nil {
 		if snap := lib.Snapshot(); snap != nil && snap.Available {
 			for _, row := range snap.Models {
+				if _, seenOnDisk := seenDiskID[row.ID]; seenOnDisk {
+					continue
+				}
 				if row.State != "loaded" || row.Endpoint == nil || strings.TrimSpace(row.Endpoint.BaseURL) == "" {
 					continue
 				}
-				addTarget(row.ID, row.Endpoint.BaseURL, keyByModel[row.ID])
+				// Keys bind strictly by endpoint URL (keyByURL), never by model ID across ports.
+				addTarget(row.ID, row.Endpoint.BaseURL, "")
 			}
 		}
 	}
@@ -668,20 +690,22 @@ func collectCacheFlushTargets(stateDir string, lib *Library, onlyModelID string)
 // flushLoadedLocalModelCaches sends a bounded, parallel POST /v1/cache/flush
 // to every loaded local model's loopback endpoint so completed in-memory
 // conversations and prompt prefixes are persisted to SSD before unload/quit.
-// Unsupported endpoints (404/405/501) and transient failures are ignored so
-// older kits/engines or busy models never block shutdown.
+// When onlyModelIDs is empty, all loaded models are flushed; otherwise only
+// listed model IDs are targeted. Unsupported endpoints (404/405/501) and
+// transient failures are ignored so older kits/engines or busy models never
+// block shutdown.
 func flushLoadedLocalModelCaches(
 	ctx context.Context,
 	deadline time.Time,
 	stateDir string,
 	lib *Library,
-	onlyModelID string,
+	onlyModelIDs []string,
 	client *http.Client,
 ) {
 	if ctx == nil || ctx.Err() != nil {
 		return
 	}
-	targets := collectCacheFlushTargets(stateDir, lib, onlyModelID)
+	targets := collectCacheFlushTargets(stateDir, lib, onlyModelIDs)
 	if len(targets) == 0 {
 		return
 	}
@@ -733,6 +757,8 @@ func postCacheFlush(ctx context.Context, client *http.Client, target cacheFlushT
 	if err != nil {
 		return
 	}
+	req.Close = true
+	req.Header.Set("Connection", "close")
 	req.Header.Set("Content-Type", "application/json")
 	if target.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+target.apiKey)

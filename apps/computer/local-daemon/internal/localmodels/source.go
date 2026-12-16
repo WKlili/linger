@@ -1369,10 +1369,18 @@ func (m *ModelSource) unloadLocalModelsLocked(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	loadedIDs := make([]string, 0, len(snapshot.Models))
 	for _, row := range snapshot.Models {
 		if row.State == "loaded" {
-			_, _, _ = m.runToolOnce(ctx, Action{Name: ActionUnload, Model: row.ID})
+			loadedIDs = append(loadedIDs, row.ID)
 		}
+	}
+	if len(loadedIDs) > 0 && strings.TrimSpace(tool.StateDirectory) != "" {
+		flushDeadline, _ := ctx.Deadline()
+		flushLoadedLocalModelCaches(ctx, flushDeadline, tool.StateDirectory, nil, loadedIDs, nil)
+	}
+	for _, id := range loadedIDs {
+		_, _, _ = m.runToolOnce(ctx, Action{Name: ActionUnload, Model: id})
 	}
 	_, _, _ = SyncLocalPiProfile(m.stateDir, nil, "")
 }
