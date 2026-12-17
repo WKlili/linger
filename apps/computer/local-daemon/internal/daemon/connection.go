@@ -459,6 +459,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	localModels := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModels)
 	localModelsKit := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitUpdate)
 	d.localModelsKitCurrentEngines.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitCurrentEngines))
+	d.localModelsKitAutoUpdate.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitAutoUpdate))
 	localVoiceAsr := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceAsr)
 	localVoiceTts := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceTts)
 	if err := d.activateStreamAndReplay(ctx, stream, command.ReconcileOperationIDs, localModels, helloRev); err != nil {
@@ -678,6 +679,8 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 	if d.localModelsKitStream == stream {
 		d.localModelsKitStream = nil
 		d.localModelsKitUpdate.Store(false)
+		d.localModelsKitCurrentEngines.Store(false)
+		d.localModelsKitAutoUpdate.Store(false)
 	}
 	if d.localSpeechStream == stream {
 		d.localSpeechStream = nil

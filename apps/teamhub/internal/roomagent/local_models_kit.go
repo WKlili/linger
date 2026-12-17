@@ -28,6 +28,7 @@ type LocalModelsKitActionCommand struct {
 	Action                             string
 	ForceRetry                         *bool
 	Channel                            string
+	AutoUpdateEnabled                  *bool
 	ExpiresAt                          time.Time
 }
 
@@ -59,10 +60,11 @@ func (g *HTTPGateway) ActOnLocalModelsKit(ctx context.Context, command LocalMode
 		return LocalModelsKitActionResult{}, ErrLocalComputerNotFound
 	}
 	request := nodeservicesinternal.LocalModelsKitActionCommand{
-		RequestId:  command.RequestID,
-		Action:     nodeservicesinternal.LocalModelsKitUpdateActionKind(command.Action),
-		ForceRetry: command.ForceRetry,
-		ExpiresAt:  command.ExpiresAt.UTC(),
+		RequestId:         command.RequestID,
+		Action:            nodeservicesinternal.LocalModelsKitUpdateActionKind(command.Action),
+		ForceRetry:        command.ForceRetry,
+		AutoUpdateEnabled: command.AutoUpdateEnabled,
+		ExpiresAt:         command.ExpiresAt.UTC(),
 	}
 	if command.Channel != "" {
 		channel := nodeservicesinternal.LocalModelsKitChannel(command.Channel)

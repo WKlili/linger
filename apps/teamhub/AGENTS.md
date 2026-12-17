@@ -604,13 +604,19 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
 - Decoupled localmodels kit updates: `local_computer_kit_update_snapshots`
   keeps each Computer's latest `LocalModelsKitUpdateStatus` (deleted in the
   same transaction when the Computer is removed). Recording a status update
-  (`POST /v0/agent-runtime/local-computers/local-models-kit`) publishes a
-  `local-models` invalidation with the Computer ID so existing clients refresh
-  without new SSE hint kinds. `GET .../local-models/kit-update` returns
-  `supported: false` until the Computer reports a status; `POST .../local-models/kit-update/actions`
-  (`check`, `apply`, `rollback`, `dismiss`) enforces owner-only access and
-  online freshness (`internal/app/handlers_local_models_kit.go`), forwarding
-  through `roomagent.LocalModelsKitManagement`.
+  (`POST /v0/agent-runtime/local-computers/local-models-kit`) validates
+  `release_notes_url` (public HTTPS host without query, fragment, credentials,
+  internal/metadata hosts, or non-public/non-canonical IP literals via
+  `urlpreview.IsPublicAddress`) and `auto_update_last_error` bounds, and
+  publishes a `local-models` invalidation with the Computer ID so existing
+  clients refresh without new SSE hint kinds. `GET .../local-models/kit-update`
+  returns `supported: false` until the Computer reports a status, scrubs
+  invalid `release_notes_url` values, and strips diagnostic fields
+  (`error_message`, `auto_update_last_error`) for non-owner viewers;
+  `POST .../local-models/kit-update/actions` (`check`, `apply`, `rollback`,
+  `dismiss`, `set_auto_update`) enforces owner-only access and online freshness
+  (`internal/app/handlers_local_models_kit.go`), forwarding through
+  `roomagent.LocalModelsKitManagement`.
 - Per-model in-place inference engine upgrades (`action: "upgrade_engine"` on
   `POST .../local-models/{modelId}/actions` in
   `internal/app/handlers_local_models.go`): for a loaded model, checks

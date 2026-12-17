@@ -112,14 +112,21 @@ info:
     catalog rows travel only after a runner.welcome whose service_features names
     local_models_forward_compat, which an Agent Service advertises only after
     TeamHub accepts those shapes.
-    execute with kind local_models_kit checks for, applies, rolls back, or
-    dismisses a decoupled localmodels kit update on the Computer. The Computer
-    answers executed with outcome accepted or refused at once and pushes
-    runner.local_models_kit status frames only after a runner.welcome whose
-    service_features names local_models_kit_update. Installed per-engine
-    versions (LocalModelsKitUpdateStatus.current_engines) travel only after a
-    runner.welcome whose service_features names local_models_kit_current_engines,
-    which an Agent Service advertises only after TeamHub accepts the field.
+    execute with kind local_models_kit checks for, applies, rolls back,
+    dismisses, or configures silent automatic localmodels kit updates on the
+    Computer. The Computer answers executed with outcome accepted or refused at
+    once and pushes runner.local_models_kit status frames only after a
+    runner.welcome whose service_features names local_models_kit_update.
+    Installed per-engine versions (LocalModelsKitUpdateStatus.current_engines)
+    travel only after a runner.welcome whose service_features names
+    local_models_kit_current_engines, which an Agent Service advertises only
+    after TeamHub accepts the field. Silent automatic update controls and audit
+    metadata (auto_update_enabled, auto_update_env_forced, auto_updated,
+    auto_updated_at, previous_version, rollback_available, release_notes_url,
+    auto_update_skip_reason, auto_update_last_error) travel only after a
+    runner.welcome whose service_features names local_models_kit_auto_update,
+    and execute with action set_auto_update is sent only to Daemons that
+    reported auto_update_enabled.
     Per-model inference engine drift and in-place upgrade state
     (LocalModel.engine_update) plus ENGINE_UPGRADE_UNSUPPORTED and MODEL_BUSY
     refusal codes travel only after a runner.welcome whose service_features

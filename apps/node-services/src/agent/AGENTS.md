@@ -333,7 +333,11 @@ request. The Live route must not retry it again, with or without tools.
   advertised so newer Daemons include `current_engines` (installed per-engine
   runtime versions from the active/bundled kit) on `LocalModelsKitUpdateStatus`
   without breaking older Agent Services that enforce
-  `additionalProperties: false`.
+  `additionalProperties: false`, and `local_models_kit_auto_update` is
+  advertised for silent auto-update preference/audit fields and
+  `set_auto_update` commands (refusing `set_auto_update` with
+  `409 LOCAL_MODELS_KIT_UNSUPPORTED` when the connected Daemon did not report
+  `auto_update_enabled`).
 - `local_models_engine_upgrade` is advertised in `runner.welcome`'s
   `service_features` to every Computer (`>= 0.52.0`) so newer Daemons include
   per-model `engine_update` drift/upgrade metadata and `ENGINE_UPGRADE_UNSUPPORTED`

@@ -29,6 +29,11 @@ const serviceFeatureLocalModelsKitUpdate = "local_models_kit_update"
 // fields.
 const serviceFeatureLocalModelsKitCurrentEngines = "local_models_kit_current_engines"
 
+// serviceFeatureLocalModelsKitAutoUpdate in runner.welcome's service_features
+// says the Agent Service accepts silent auto-update preference and audit fields
+// on LocalModelsKitUpdateStatus and sends set_auto_update commands.
+const serviceFeatureLocalModelsKitAutoUpdate = "local_models_kit_auto_update"
+
 const localModelsKitDownloadThrottle = 1500 * time.Millisecond
 
 const (
@@ -46,6 +51,7 @@ type LocalModelsKitUpdater interface {
 	Apply(ctx context.Context, opts localmodels.KitApplyOptions) (localmodels.KitUpdateStatus, error)
 	Rollback(ctx context.Context) (localmodels.KitUpdateStatus, error)
 	Dismiss() localmodels.KitUpdateStatus
+	SetAutoUpdateEnabled(enabled bool) (localmodels.KitUpdateStatus, error)
 }
 
 // SetLocalModelsKitUpdater attaches the localmodels kit updater and subscribes
@@ -81,6 +87,7 @@ func (d *Daemon) setLocalModelsKitStream(stream transport.Stream, enabled bool) 
 	d.localModelsKitUpdate.Store(enabled)
 	if !enabled {
 		d.localModelsKitCurrentEngines.Store(false)
+		d.localModelsKitAutoUpdate.Store(false)
 	}
 	d.connectionMu.Lock()
 	if enabled {
@@ -137,7 +144,7 @@ func (d *Daemon) PublishLocalModelsKit(status localmodels.KitUpdateStatus) {
 	d.localModelsKitLastState = status.State
 	d.localModelsKitLastSent = now
 
-	wireStatus := kitUpdateStatusToWire(status, d.localModelsKitCurrentEngines.Load())
+	wireStatus := kitUpdateStatusToWire(status, d.localModelsKitCurrentEngines.Load(), d.localModelsKitAutoUpdate.Load())
 	ts := now.Format(time.RFC3339Nano)
 	frame := wire.RunnerLocalModelsKit{
 		Type:            wire.TypeRunnerLocalModelsKit,
@@ -230,7 +237,23 @@ func (d *Daemon) handleLocalModelsKitCommand(ctx context.Context, stream transpo
 			})
 		}
 		updated := updater.Dismiss()
-		wireStatus := kitUpdateStatusToWire(updated, d.localModelsKitCurrentEngines.Load())
+		wireStatus := kitUpdateStatusToWire(updated, d.localModelsKitCurrentEngines.Load(), d.localModelsKitAutoUpdate.Load())
+		return d.sendLocalModelsKitAccepted(ctx, stream, request, &wireStatus)
+	}
+
+	if request.Action == "set_auto_update" {
+		updated, err := updater.SetAutoUpdateEnabled(*request.AutoUpdateEnabled)
+		if err != nil {
+			code := kitRefusalInvalidAction
+			if errors.Is(err, localmodels.ErrKitUpdateDisabled) || errors.Is(err, localmodels.ErrKitAutoUpdateEnvForced) {
+				code = kitRefusalDisabled
+			}
+			return d.sendLocalModelsKitRefused(ctx, stream, request, wire.LocalModelsKitActionRefusal{
+				Code:   code,
+				Detail: err.Error(),
+			})
+		}
+		wireStatus := kitUpdateStatusToWire(updated, d.localModelsKitCurrentEngines.Load(), d.localModelsKitAutoUpdate.Load())
 		return d.sendLocalModelsKitAccepted(ctx, stream, request, &wireStatus)
 	}
 
@@ -300,6 +323,12 @@ func (d *Daemon) handleLocalModelsKitCommand(ctx context.Context, stream transpo
 func validateLocalModelsKitRequest(request wire.CapabilityLocalModelsKitExecute) *wire.LocalModelsKitActionRefusal {
 	switch request.Action {
 	case "check", "apply":
+		if request.AutoUpdateEnabled != nil {
+			return &wire.LocalModelsKitActionRefusal{
+				Code:   kitRefusalInvalidAction,
+				Detail: "auto_update_enabled is only valid for set_auto_update",
+			}
+		}
 		if request.Channel != "" && request.Channel != localmodels.KitChannelStable && request.Channel != localmodels.KitChannelNext {
 			return &wire.LocalModelsKitActionRefusal{
 				Code:   kitRefusalInvalidAction,
@@ -308,10 +337,18 @@ func validateLocalModelsKitRequest(request wire.CapabilityLocalModelsKitExecute)
 		}
 		return nil
 	case "rollback", "dismiss":
-		if request.Channel != "" || request.ForceRetry != nil {
+		if request.Channel != "" || request.ForceRetry != nil || request.AutoUpdateEnabled != nil {
 			return &wire.LocalModelsKitActionRefusal{
 				Code:   kitRefusalInvalidAction,
-				Detail: "channel and force_retry are only valid for check and apply",
+				Detail: "channel, force_retry, and auto_update_enabled are not valid for rollback or dismiss",
+			}
+		}
+		return nil
+	case "set_auto_update":
+		if request.Channel != "" || request.ForceRetry != nil || request.AutoUpdateEnabled == nil {
+			return &wire.LocalModelsKitActionRefusal{
+				Code:   kitRefusalInvalidAction,
+				Detail: "set_auto_update requires auto_update_enabled and forbids channel or force_retry",
 			}
 		}
 		return nil
@@ -411,7 +448,7 @@ func (d *Daemon) sendLocalModelsKitRefused(
 	})
 }
 
-func kitUpdateStatusToWire(status localmodels.KitUpdateStatus, includeCurrentEngines bool) wire.LocalModelsKitUpdateStatus {
+func kitUpdateStatusToWire(status localmodels.KitUpdateStatus, includeCurrentEngines, includeAutoUpdate bool) wire.LocalModelsKitUpdateStatus {
 	out := wire.LocalModelsKitUpdateStatus{
 		State:              validKitWireState(status.State),
 		Channel:            clampUTF8String(strings.TrimSpace(status.Channel), 32),
@@ -427,6 +464,27 @@ func kitUpdateStatusToWire(status localmodels.KitUpdateStatus, includeCurrentEng
 		RolledBackTo:       clampUTF8String(strings.TrimSpace(status.RolledBackTo), 64),
 		LastAppliedAt:      validKitWireTimestamp(status.LastAppliedAt),
 		AutoCheckEnabled:   status.AutoCheckEnabled,
+	}
+	if includeAutoUpdate {
+		autoEnabled := status.AutoUpdateEnabled
+		out.AutoUpdateEnabled = &autoEnabled
+		if status.AutoUpdateEnvForced {
+			envForced := true
+			out.AutoUpdateEnvForced = &envForced
+		}
+		if status.AutoUpdated {
+			autoUpdated := true
+			out.AutoUpdated = &autoUpdated
+			out.AutoUpdatedAt = validKitWireTimestamp(status.AutoUpdatedAt)
+		}
+		out.PreviousVersion = clampUTF8String(strings.TrimSpace(status.PreviousVersion), 64)
+		if status.RollbackAvailable {
+			rollbackAvail := true
+			out.RollbackAvailable = &rollbackAvail
+		}
+		out.ReleaseNotesURL = clampUTF8String(strings.TrimSpace(status.ReleaseNotesURL), 512)
+		out.AutoUpdateSkipReason = clampUTF8String(strings.TrimSpace(status.AutoUpdateSkipReason), 64)
+		out.AutoUpdateLastError = clampUTF8String(strings.TrimSpace(status.AutoUpdateLastError), 500)
 	}
 	if status.DownloadBytes > 0 {
 		v := uint64(status.DownloadBytes)

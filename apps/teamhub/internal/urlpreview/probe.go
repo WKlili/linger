@@ -262,6 +262,16 @@ var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("fec0::/10"),
 }
 
+// IsPublicAddress reports whether addr is a non-zoned public unicast address,
+// unmapping IPv4-mapped IPv6 literals before checking loopback, private,
+// link-local, shared, documentation, translated, or reserved ranges.
+func IsPublicAddress(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return false
+	}
+	return publicAddress(addr.Unmap())
+}
+
 // publicAddress reports whether addr is a public unicast address, never a
 // loopback, private, link-local, shared, documentation, translated or
 // reserved one.

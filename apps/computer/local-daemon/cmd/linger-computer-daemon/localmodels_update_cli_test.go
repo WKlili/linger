@@ -412,6 +412,7 @@ func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
 		lmState,
 		resolveLingerAppVersion(rawEnv),
 		resolveKitFeedURL(rawEnv),
+		resolveKitAutoUpdateOverride(rawEnv),
 		providerEnv,
 		nil,
 		nil,

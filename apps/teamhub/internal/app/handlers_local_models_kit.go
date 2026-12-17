@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -12,6 +14,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/urlpreview"
 	"github.com/simplexai-labs/linger/contracts-go/nodeservicesinternal"
 	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
@@ -95,23 +98,32 @@ func localModelsKitUpdateView(record agentruntimestate.LocalModelsKitRecord, vie
 }
 
 func sanitizeLocalModelsKitStatusForViewer(status *httpapi.LocalModelsKitUpdateStatus, viewerIsOwner bool) {
-	if status == nil || status.ErrorMessage == nil {
+	if status == nil {
 		return
+	}
+	status.ErrorMessage = scrubKitMessageForViewer(status.ErrorMessage, viewerIsOwner, 512)
+	status.AutoUpdateLastError = scrubKitMessageForViewer(status.AutoUpdateLastError, viewerIsOwner, 500)
+	if status.ReleaseNotesUrl != nil && !validPublicReleaseNotesURL(*status.ReleaseNotesUrl) {
+		status.ReleaseNotesUrl = nil
+	}
+}
+
+func scrubKitMessageForViewer(value *string, viewerIsOwner bool, maxRunes int) *string {
+	if value == nil {
+		return nil
 	}
 	if !viewerIsOwner {
-		status.ErrorMessage = nil
-		return
+		return nil
 	}
-	scrubbed := safeComputerMessage(*status.ErrorMessage)
+	scrubbed := safeComputerMessage(*value)
 	if scrubbed == "" {
-		status.ErrorMessage = nil
-		return
+		return nil
 	}
-	if utf8.RuneCountInString(scrubbed) > 512 {
+	if utf8.RuneCountInString(scrubbed) > maxRunes {
 		runes := []rune(scrubbed)
-		scrubbed = string(runes[:512])
+		scrubbed = string(runes[:maxRunes])
 	}
-	status.ErrorMessage = &scrubbed
+	return &scrubbed
 }
 
 // actOnLocalComputerModelsKitUpdate forwards an owner-triggered decoupled
@@ -159,14 +171,15 @@ func (a *App) actOnLocalComputerModelsKitUpdate(c *gin.Context) {
 		channel = string(*request.Channel)
 	}
 	command := roomagent.LocalModelsKitActionCommand{
-		TenantID:     tenantID,
-		OwnerActorID: viewerID,
-		ComputerID:   computerID,
-		RequestID:    ids.New("local_models_kit_action"),
-		Action:       string(request.Action),
-		ForceRetry:   request.ForceRetry,
-		Channel:      channel,
-		ExpiresAt:    time.Now().UTC().Add(localModelActionLifetime),
+		TenantID:          tenantID,
+		OwnerActorID:      viewerID,
+		ComputerID:        computerID,
+		RequestID:         ids.New("local_models_kit_action"),
+		Action:            string(request.Action),
+		ForceRetry:        request.ForceRetry,
+		Channel:           channel,
+		AutoUpdateEnabled: request.AutoUpdateEnabled,
+		ExpiresAt:         time.Now().UTC().Add(localModelActionLifetime),
 	}
 	result, err := management.ActOnLocalModelsKit(c.Request.Context(), command)
 	switch {
@@ -247,6 +260,13 @@ func validLocalModelsKitActionRequest(request httpapi.LocalModelsKitUpdateAction
 			return false
 		}
 	}
+	isSetAutoUpdate := request.Action == httpapi.LocalModelsKitUpdateActionSetAutoUpdate
+	if isSetAutoUpdate && request.AutoUpdateEnabled == nil {
+		return false
+	}
+	if !isSetAutoUpdate && request.AutoUpdateEnabled != nil {
+		return false
+	}
 	return true
 }
 
@@ -265,7 +285,11 @@ func validLocalModelsKitStatus(status teamhubinternal.LocalModelsKitUpdateStatus
 		!validOptionalBoundedString(status.ErrorCode, 128) ||
 		!validOptionalBoundedString(status.ErrorMessage, 1000) ||
 		!validOptionalBoundedString(status.RolledBackFrom, 64) ||
-		!validOptionalBoundedString(status.RolledBackTo, 64) {
+		!validOptionalBoundedString(status.RolledBackTo, 64) ||
+		!validOptionalBoundedString(status.PreviousVersion, 64) ||
+		!validOptionalPublicReleaseNotesURL(status.ReleaseNotesUrl) ||
+		!validOptionalBoundedString(status.AutoUpdateSkipReason, 64) ||
+		!validOptionalBoundedString(status.AutoUpdateLastError, 500) {
 		return false
 	}
 	if !validOptionalNonNegativeInt64(status.DownloadBytes) ||
@@ -300,6 +324,91 @@ func validOptionalBoundedString(value *string, maxRunes int) bool {
 		return true
 	}
 	return validBoundedString(*value, maxRunes)
+}
+
+var (
+	releaseNotesInternalHosts = map[string]struct{}{
+		"localhost":                  {},
+		"metadata.google.internal":   {},
+		"metadata.goog":              {},
+		"instance-data.ec2.internal": {},
+	}
+	releaseNotesInternalSuffixes = []string{
+		".localhost",
+		".local",
+		".lan",
+		".internal",
+		".intranet",
+		".corp",
+		".home.arpa",
+		".localdomain",
+		".localnet",
+		".private",
+	}
+)
+
+func validOptionalPublicReleaseNotesURL(value *string) bool {
+	if value == nil {
+		return true
+	}
+	return validPublicReleaseNotesURL(*value)
+}
+
+func validPublicReleaseNotesURL(raw string) bool {
+	if !validBoundedString(raw, 512) || strings.TrimSpace(raw) != raw {
+		return false
+	}
+	if strings.ContainsAny(raw, "?#") {
+		return false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.User != nil || parsed.Host == "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimRight(parsed.Hostname(), "."))
+	if host == "" {
+		return false
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return urlpreview.IsPublicAddress(addr)
+	}
+	// Reject dotted non-canonical IPv4 literals (such as 127.1, 0177.0.0.1,
+	// 0x7f.0.0.1): valid public DNS TLDs are never purely decimal or 0x-hex.
+	if isNumericOrHexIPv4LikeHost(host) {
+		return false
+	}
+	if _, forbidden := releaseNotesInternalHosts[host]; forbidden || !strings.Contains(host, ".") {
+		return false
+	}
+	for _, suffix := range releaseNotesInternalSuffixes {
+		if strings.HasSuffix(host, suffix) {
+			return false
+		}
+	}
+	return true
+}
+
+func isNumericOrHexIPv4LikeHost(host string) bool {
+	idx := strings.LastIndexByte(host, '.')
+	if idx < 0 || idx == len(host)-1 {
+		return false
+	}
+	lastLabel := host[idx+1:]
+	if strings.HasPrefix(lastLabel, "0x") && len(lastLabel) > 2 {
+		for i := 2; i < len(lastLabel); i++ {
+			c := lastLabel[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+		return true
+	}
+	for i := range len(lastLabel) {
+		if lastLabel[i] < '0' || lastLabel[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func validBoundedString(value string, maxRunes int) bool {

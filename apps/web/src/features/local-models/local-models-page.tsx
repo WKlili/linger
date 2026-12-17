@@ -78,7 +78,6 @@ import {
   isFeaturedSpotlightDismissed,
 } from "./featured-model-spotlight";
 import { AdvancedDialog } from "./local-model-details";
-import { LocalModelsKitUpdateBanner } from "./local-models-kit-update";
 import { ModelRow } from "./local-model-row";
 import { useAutoDownloadSource } from "./use-auto-download-source";
 import {
@@ -871,38 +870,31 @@ function ComputerModels({
               />
             </>
           ) : view ? (
-            <>
-              <LocalModelsKitUpdateBanner
-                computerId={computerId}
-                offline={offline}
-                tenantId={tenantId}
-              />
-              <Library
-                blocker={blocker}
-                computer={computer}
-                dialog={dialog}
-                isLocalDesktop={isLocalDesktop}
-                offline={offline}
-                onLocalModelIntent={() => triggerPiPrewarm("local")}
-                onRefresh={recheckMemory}
-                onSwitchToByok={status ? () => changeTab("byok") : undefined}
-                onUseForAgents={(modelId) => {
-                  triggerPiPrewarm("local");
-                  switcher.request({ local_model_id: modelId, mode: "local" });
-                }}
-                rechecking={refresh.isPending}
-                setDialog={setDialog}
-                status={status}
-                switching={switching}
-                switchingModelId={
-                  switcher.pending?.mode === "local"
-                    ? switcher.pending.local_model_id
-                    : undefined
-                }
-                tenantId={tenantId}
-                view={view}
-              />
-            </>
+            <Library
+              blocker={blocker}
+              computer={computer}
+              dialog={dialog}
+              isLocalDesktop={isLocalDesktop}
+              offline={offline}
+              onLocalModelIntent={() => triggerPiPrewarm("local")}
+              onRefresh={recheckMemory}
+              onSwitchToByok={status ? () => changeTab("byok") : undefined}
+              onUseForAgents={(modelId) => {
+                triggerPiPrewarm("local");
+                switcher.request({ local_model_id: modelId, mode: "local" });
+              }}
+              rechecking={refresh.isPending}
+              setDialog={setDialog}
+              status={status}
+              switching={switching}
+              switchingModelId={
+                switcher.pending?.mode === "local"
+                  ? switcher.pending.local_model_id
+                  : undefined
+              }
+              tenantId={tenantId}
+              view={view}
+            />
           ) : query.isError ? (
             <EmptyState
               action={

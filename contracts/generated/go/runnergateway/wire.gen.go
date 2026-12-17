@@ -1996,26 +1996,35 @@ func (LocalModelsKitActionRefusal) RequiredFields() []string { return []string{"
 
 // LocalModelsKitUpdateStatus mirrors the LocalModelsKitUpdateStatus schema shape.
 type LocalModelsKitUpdateStatus struct {
-	State              string          `json:"state"`
-	Channel            string          `json:"channel,omitempty"`
-	CurrentVersion     string          `json:"current_version,omitempty"`
-	CurrentOrigin      string          `json:"current_origin,omitempty"`
-	CurrentEngines     json.RawMessage `json:"current_engines,omitempty"`
-	AvailableVersion   string          `json:"available_version,omitempty"`
-	AvailableEngines   json.RawMessage `json:"available_engines,omitempty"`
-	ReleaseNotes       json.RawMessage `json:"release_notes,omitempty"`
-	DownloadBytes      *uint64         `json:"download_bytes,omitempty"`
-	DownloadedBytes    *uint64         `json:"downloaded_bytes,omitempty"`
-	SpeedBps           *uint64         `json:"speed_bps,omitempty"`
-	CheckedAt          string          `json:"checked_at,omitempty"`
-	IncompatibleReason string          `json:"incompatible_reason,omitempty"`
-	MinLingerVersion   string          `json:"min_linger_version,omitempty"`
-	ErrorCode          string          `json:"error_code,omitempty"`
-	ErrorMessage       string          `json:"error_message,omitempty"`
-	RolledBackFrom     string          `json:"rolled_back_from,omitempty"`
-	RolledBackTo       string          `json:"rolled_back_to,omitempty"`
-	LastAppliedAt      string          `json:"last_applied_at,omitempty"`
-	AutoCheckEnabled   bool            `json:"auto_check_enabled"`
+	State                string          `json:"state"`
+	Channel              string          `json:"channel,omitempty"`
+	CurrentVersion       string          `json:"current_version,omitempty"`
+	CurrentOrigin        string          `json:"current_origin,omitempty"`
+	CurrentEngines       json.RawMessage `json:"current_engines,omitempty"`
+	AvailableVersion     string          `json:"available_version,omitempty"`
+	AvailableEngines     json.RawMessage `json:"available_engines,omitempty"`
+	ReleaseNotes         json.RawMessage `json:"release_notes,omitempty"`
+	DownloadBytes        *uint64         `json:"download_bytes,omitempty"`
+	DownloadedBytes      *uint64         `json:"downloaded_bytes,omitempty"`
+	SpeedBps             *uint64         `json:"speed_bps,omitempty"`
+	CheckedAt            string          `json:"checked_at,omitempty"`
+	IncompatibleReason   string          `json:"incompatible_reason,omitempty"`
+	MinLingerVersion     string          `json:"min_linger_version,omitempty"`
+	ErrorCode            string          `json:"error_code,omitempty"`
+	ErrorMessage         string          `json:"error_message,omitempty"`
+	RolledBackFrom       string          `json:"rolled_back_from,omitempty"`
+	RolledBackTo         string          `json:"rolled_back_to,omitempty"`
+	LastAppliedAt        string          `json:"last_applied_at,omitempty"`
+	AutoCheckEnabled     bool            `json:"auto_check_enabled"`
+	AutoUpdateEnabled    *bool           `json:"auto_update_enabled,omitempty"`
+	AutoUpdateEnvForced  *bool           `json:"auto_update_env_forced,omitempty"`
+	AutoUpdated          *bool           `json:"auto_updated,omitempty"`
+	AutoUpdatedAt        string          `json:"auto_updated_at,omitempty"`
+	PreviousVersion      string          `json:"previous_version,omitempty"`
+	RollbackAvailable    *bool           `json:"rollback_available,omitempty"`
+	ReleaseNotesURL      string          `json:"release_notes_url,omitempty"`
+	AutoUpdateSkipReason string          `json:"auto_update_skip_reason,omitempty"`
+	AutoUpdateLastError  string          `json:"auto_update_last_error,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModelsKitUpdateStatus.
@@ -2028,18 +2037,19 @@ func (LocalModelsKitUpdateStatus) RequiredFields() []string {
 
 // CapabilityLocalModelsKitExecute mirrors the CapabilityLocalModelsKitExecute schema shape.
 type CapabilityLocalModelsKitExecute struct {
-	ProtocolVersion string `json:"protocol_version"`
-	CommandID       string `json:"command_id"`
-	RunnerID        string `json:"runner_id"`
-	TenantID        string `json:"tenant_id"`
-	OwnerActorID    string `json:"owner_actor_id"`
-	ConnectionEpoch uint64 `json:"connection_epoch"`
-	ExpiresAt       string `json:"expires_at"`
-	Type            string `json:"type"`
-	Kind            string `json:"kind"`
-	Action          string `json:"action"`
-	ForceRetry      *bool  `json:"force_retry,omitempty"`
-	Channel         string `json:"channel,omitempty"`
+	ProtocolVersion   string `json:"protocol_version"`
+	CommandID         string `json:"command_id"`
+	RunnerID          string `json:"runner_id"`
+	TenantID          string `json:"tenant_id"`
+	OwnerActorID      string `json:"owner_actor_id"`
+	ConnectionEpoch   uint64 `json:"connection_epoch"`
+	ExpiresAt         string `json:"expires_at"`
+	Type              string `json:"type"`
+	Kind              string `json:"kind"`
+	Action            string `json:"action"`
+	ForceRetry        *bool  `json:"force_retry,omitempty"`
+	Channel           string `json:"channel,omitempty"`
+	AutoUpdateEnabled *bool  `json:"auto_update_enabled,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsKitExecute.

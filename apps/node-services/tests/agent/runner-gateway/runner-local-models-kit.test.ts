@@ -129,7 +129,83 @@ describe("RunnerLocalModelsKit", () => {
       expect(welcome.service_features).toContain(
         "local_models_kit_current_engines",
       );
+      expect(welcome.service_features).toContain(
+        "local_models_kit_auto_update",
+      );
     }
+  });
+
+  it("refuses set_auto_update for older daemons that omit auto_update_enabled and forwards for capable daemons", async () => {
+    const { gateway, connection, sent } = await connect();
+    // Legacy status frame without auto_update_enabled.
+    await connection.receive(kitStatusFrame(1, availableStatus));
+
+    await expect(
+      gateway.actOnLocalModelsKit({
+        ...target,
+        action: "set_auto_update",
+        autoUpdateEnabled: false,
+        expiresAt: new Date(Date.now() + 10_000).toISOString(),
+      }),
+    ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
+    expect(
+      sent.some(
+        (frame) =>
+          frame.type === "execute" && frame.kind === "local_models_kit",
+      ),
+    ).toBe(false);
+
+    // Capable daemon reports auto_update_enabled.
+    const capableStatus: LocalModelsKitUpdateStatus = {
+      ...availableStatus,
+      auto_update_enabled: true,
+    };
+    await connection.receive(kitStatusFrame(2, capableStatus));
+
+    const pending = gateway.actOnLocalModelsKit({
+      ...target,
+      action: "set_auto_update",
+      autoUpdateEnabled: false,
+      expiresAt: new Date(Date.now() + 10_000).toISOString(),
+    });
+    await vi.waitFor(() =>
+      expect(
+        sent.some(
+          (frame) =>
+            frame.type === "execute" && frame.kind === "local_models_kit",
+        ),
+      ).toBe(true),
+    );
+    const execute = sent.find(
+      (frame): frame is CapabilityLocalModelsKitExecute =>
+        frame.type === "execute" && frame.kind === "local_models_kit",
+    )!;
+    expect(execute.action).toBe("set_auto_update");
+    expect(execute.auto_update_enabled).toBe(false);
+
+    const updatedStatus: LocalModelsKitUpdateStatus = {
+      ...capableStatus,
+      auto_update_enabled: false,
+      auto_update_skip_reason: "disabled",
+    };
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        type: "executed",
+        kind: "local_models_kit",
+        outcome: "accepted",
+        protocol_version: "2",
+        command_id: execute.command_id,
+        runner_id: target.computerId,
+        tenant_id: target.tenantId,
+        owner_actor_id: target.ownerActorId,
+        connection_epoch: execute.connection_epoch,
+        expires_at: execute.expires_at,
+        action: "set_auto_update",
+        status: updatedStatus,
+      }),
+    );
+    const ack = await pending;
+    expect(ack).toEqual({ outcome: "accepted", status: updatedStatus });
   });
 
   it("relays status updates, ignores stale revisions, and deduplicates identical status payloads", async () => {
@@ -457,5 +533,40 @@ describe("RunnerLocalModelsKit", () => {
       outcome: "accepted",
       status: { state: "available" },
     });
+
+    // set_auto_update without boolean auto_update_enabled -> 400
+    const badAutoRes = await app.request(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        request_id: "req-4",
+        action: "set_auto_update",
+        expires_at: "2026-12-06T01:00:00Z",
+      }),
+    });
+    expect(badAutoRes.status).toBe(400);
+
+    // Valid set_auto_update -> 200 and passes autoUpdateEnabled
+    actOnLocalModelsKit.mockResolvedValueOnce({
+      outcome: "accepted",
+      status: { ...availableStatus, auto_update_enabled: false },
+    });
+    const okAutoRes = await app.request(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        request_id: "req-5",
+        action: "set_auto_update",
+        auto_update_enabled: false,
+        expires_at: "2026-12-06T01:00:00Z",
+      }),
+    });
+    expect(okAutoRes.status).toBe(200);
+    expect(actOnLocalModelsKit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: "set_auto_update",
+        autoUpdateEnabled: false,
+      }),
+    );
   });
 });

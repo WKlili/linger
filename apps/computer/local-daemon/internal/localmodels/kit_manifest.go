@@ -192,6 +192,7 @@ type KitManifestV2 struct {
 	Rollout          KitManifestRollout           `json:"rollout"`
 	Engines          map[string]KitManifestEngine `json:"engines,omitempty"`
 	ReleaseNotes     map[string][]string          `json:"releaseNotes,omitempty"`
+	ReleaseNotesURL  string                       `json:"releaseNotesUrl,omitempty"`
 	RuntimeVersions  map[string]string            `json:"runtimeVersions"`
 	RuntimeBaselines map[string]string            `json:"runtimeBaselines"`
 	Kits             map[string]KitManifestTarget `json:"kits"`
@@ -478,6 +479,14 @@ func validateManifestStructure(rawObj map[string]json.RawMessage, m *KitManifest
 	for engName, eng := range m.Engines {
 		if strings.TrimSpace(engName) == "" || strings.TrimSpace(eng.Version) == "" || strings.TrimSpace(eng.Tag) == "" {
 			return &KitManifestError{Code: ErrCodeInvalidManifest, Message: fmt.Sprintf("manifest engine %q is incomplete", engName)}
+		}
+	}
+	if m.ReleaseNotesURL != "" {
+		if len(m.ReleaseNotesURL) > 512 {
+			return &KitManifestError{Code: ErrCodeInvalidManifest, Message: "manifest releaseNotesUrl exceeds maximum length"}
+		}
+		if err := validatePublicHTTPSURL(m.ReleaseNotesURL); err != nil {
+			return &KitManifestError{Code: ErrCodeInvalidManifest, Message: fmt.Sprintf("manifest releaseNotesUrl: %v", err)}
 		}
 	}
 	if len(m.Kits) == 0 {

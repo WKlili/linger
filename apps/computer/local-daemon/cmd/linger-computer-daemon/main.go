@@ -735,6 +735,7 @@ func run(args []string) (resultErr error) {
 		localModelsStateDir,
 		resolveLingerAppVersion(environment),
 		resolveKitFeedURL(environment),
+		resolveKitAutoUpdateOverride(environment),
 		baseProviderEnvironment,
 		localModels,
 		localSpeech,
@@ -1078,6 +1079,14 @@ func (c *controlController) LocalModelsKitUpdateAction(ctx context.Context, req 
 		status, err = c.kitUpdater.Rollback(ctx)
 	case "dismiss":
 		return c.kitUpdater.Dismiss(), nil
+	case "set_auto_update":
+		if req.AutoUpdateEnabled == nil {
+			return nil, errors.New("set_auto_update requires auto_update_enabled")
+		}
+		status, err = c.kitUpdater.SetAutoUpdateEnabled(*req.AutoUpdateEnabled)
+		if errors.Is(err, localmodels.ErrKitAutoUpdateEnvForced) {
+			return nil, lingercontrol.ErrLocalModelsKitUpdateDisabled
+		}
 	default:
 		return nil, errors.New("unsupported localmodels kit update action")
 	}
@@ -1100,6 +1109,7 @@ func buildDaemonKitUpdater(
 	localModelsStateDir string,
 	lingerVersion string,
 	feedBaseURL string,
+	autoUpdateOverride *bool,
 	environment map[string]string,
 	library *localmodels.Library,
 	speech *localmodels.SpeechLibrary,
@@ -1113,6 +1123,7 @@ func buildDaemonKitUpdater(
 		localModelsStateDir,
 		lingerVersion,
 		feedBaseURL,
+		autoUpdateOverride,
 		environment,
 		library,
 		speech,
@@ -1128,6 +1139,7 @@ func buildDaemonKitUpdaterOptions(
 	localModelsStateDir string,
 	lingerVersion string,
 	feedBaseURL string,
+	autoUpdateOverride *bool,
 	environment map[string]string,
 	library *localmodels.Library,
 	speech *localmodels.SpeechLibrary,
@@ -1158,26 +1170,41 @@ func buildDaemonKitUpdaterOptions(
 		}
 	}
 	return localmodels.KitUpdaterOptions{
-		ToolHandle:           toolHandle,
-		BundledTool:          bundledTool,
-		ToolsRoot:            toolsRoot,
-		StateDirectory:       localModelsStateDir,
-		BaseDirectory:        baseDir,
-		ComputerID:           computer.ComputerID,
-		LingerVersion:        lingerVersion,
-		DaemonVersion:        daemonVersion,
-		Environment:          environment,
-		Library:              library,
-		Speech:               speech,
-		Tts:                  tts,
-		UpdateComputerConfig: updateConfig,
-		FeedBaseURL:          strings.TrimSpace(feedBaseURL),
-		Logger:               slog.Default(),
+		ToolHandle:            toolHandle,
+		BundledTool:           bundledTool,
+		ToolsRoot:             toolsRoot,
+		StateDirectory:        localModelsStateDir,
+		BaseDirectory:         baseDir,
+		ComputerID:            computer.ComputerID,
+		LingerVersion:         lingerVersion,
+		DaemonVersion:         daemonVersion,
+		Environment:           environment,
+		Library:               library,
+		Speech:                speech,
+		Tts:                   tts,
+		UpdateComputerConfig:  updateConfig,
+		FeedBaseURL:           strings.TrimSpace(feedBaseURL),
+		AutoUpdateEnvOverride: autoUpdateOverride,
+		Logger:                slog.Default(),
 	}
 }
 
 func resolveKitFeedURL(environment map[string]string) string {
 	return strings.TrimSpace(environment["LINGER_LOCALMODELS_KIT_FEED_URL"])
+}
+
+func resolveKitAutoUpdateOverride(environment map[string]string) *bool {
+	enabled, forced := localmodels.ParseKitAutoUpdateEnv(environment)
+	if !forced {
+		if invalidVal := localmodels.UnrecognizedKitAutoUpdateEnv(environment); invalidVal != "" {
+			slog.Warn("localmodels.kit_update.invalid_auto_update_env",
+				"env", localmodels.KitAutoUpdateEnvVar,
+				"value", invalidVal,
+			)
+		}
+		return nil
+	}
+	return &enabled
 }
 
 func resolveLingerAppVersion(environment map[string]string) string {

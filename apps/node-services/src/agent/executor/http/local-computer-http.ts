@@ -341,6 +341,9 @@ export const createLocalComputerRouteHandlers = (options: {
           ? {}
           : { forceRetry: body.force_retry }),
         ...(body.channel === undefined ? {} : { channel: body.channel }),
+        ...(body.auto_update_enabled === undefined
+          ? {}
+          : { autoUpdateEnabled: body.auto_update_enabled }),
         expiresAt: body.expires_at,
         signal: context.req.raw.signal,
       });
@@ -1554,6 +1557,7 @@ const LOCAL_MODELS_KIT_ACTIONS: ReadonlySet<unknown> = new Set([
   "apply",
   "rollback",
   "dismiss",
+  "set_auto_update",
 ]);
 const LOCAL_MODELS_KIT_CHANNELS: ReadonlySet<unknown> = new Set([
   "stable",
@@ -1563,8 +1567,12 @@ const LOCAL_MODELS_KIT_CHANNELS: ReadonlySet<unknown> = new Set([
 function parseLocalModelsKitActionCommand(value: unknown) {
   const forceRetry = isRecord(value) ? value.force_retry : undefined;
   const channel = isRecord(value) ? value.channel : undefined;
+  const autoUpdateEnabled = isRecord(value)
+    ? value.auto_update_enabled
+    : undefined;
   const allowsCheckApplyOptions =
     isRecord(value) && (value.action === "check" || value.action === "apply");
+  const isSetAutoUpdate = isRecord(value) && value.action === "set_auto_update";
   if (
     !isRecord(value) ||
     Object.keys(value).some(
@@ -1574,6 +1582,7 @@ function parseLocalModelsKitActionCommand(value: unknown) {
           "action",
           "force_retry",
           "channel",
+          "auto_update_enabled",
           "expires_at",
         ].includes(key),
     ) ||
@@ -1583,7 +1592,9 @@ function parseLocalModelsKitActionCommand(value: unknown) {
     (forceRetry !== undefined &&
       (!allowsCheckApplyOptions || typeof forceRetry !== "boolean")) ||
     (channel !== undefined &&
-      (!allowsCheckApplyOptions || !LOCAL_MODELS_KIT_CHANNELS.has(channel)))
+      (!allowsCheckApplyOptions || !LOCAL_MODELS_KIT_CHANNELS.has(channel))) ||
+    (isSetAutoUpdate && typeof autoUpdateEnabled !== "boolean") ||
+    (!isSetAutoUpdate && autoUpdateEnabled !== undefined)
   ) {
     throw new LocalComputerHttpError(
       400,
@@ -1596,6 +1607,7 @@ function parseLocalModelsKitActionCommand(value: unknown) {
     readonly action: LocalModelsKitActionCommand["action"];
     readonly force_retry?: boolean;
     readonly channel?: LocalModelsKitActionCommand["channel"];
+    readonly auto_update_enabled?: boolean;
     readonly expires_at: string;
   };
 }

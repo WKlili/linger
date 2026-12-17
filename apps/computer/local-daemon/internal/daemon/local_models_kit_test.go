@@ -41,15 +41,17 @@ func (s *kitRecordingStream) eventsSnapshot() []protocol.Event {
 }
 
 type fakeLocalModelsKitUpdater struct {
-	mu            sync.Mutex
-	status        localmodels.KitUpdateStatus
-	listeners     []func(localmodels.KitUpdateStatus)
-	checkCalls    []localmodels.KitCheckOptions
-	applyCalls    []localmodels.KitApplyOptions
-	rollbackCalls int
-	dismissCalls  int
-	blockCh       chan struct{}
-	doneCh        chan struct{}
+	mu                sync.Mutex
+	status            localmodels.KitUpdateStatus
+	listeners         []func(localmodels.KitUpdateStatus)
+	checkCalls        []localmodels.KitCheckOptions
+	applyCalls        []localmodels.KitApplyOptions
+	rollbackCalls     int
+	dismissCalls      int
+	setAutoUpdateVals []bool
+	setAutoUpdateErr  error
+	blockCh           chan struct{}
+	doneCh            chan struct{}
 }
 
 func (f *fakeLocalModelsKitUpdater) Status() localmodels.KitUpdateStatus {
@@ -150,6 +152,23 @@ func (f *fakeLocalModelsKitUpdater) Dismiss() localmodels.KitUpdateStatus {
 	}
 	f.emit(next)
 	return next
+}
+
+func (f *fakeLocalModelsKitUpdater) SetAutoUpdateEnabled(enabled bool) (localmodels.KitUpdateStatus, error) {
+	f.mu.Lock()
+	f.setAutoUpdateVals = append(f.setAutoUpdateVals, enabled)
+	err := f.setAutoUpdateErr
+	next := f.status
+	if err == nil {
+		next.AutoUpdateEnabled = enabled
+		f.status = next
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return next, err
+	}
+	f.emit(next)
+	return next, nil
 }
 
 func TestPublishLocalModelsKitFeatureGateAndThrottling(t *testing.T) {
@@ -460,7 +479,93 @@ func TestHandleLocalModelsKitCommandDispatchAndValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("sanitizes oversize maps and preserves valid UTF-8", func(t *testing.T) {
+	t.Run("set_auto_update settles synchronously and enforces validation and env lock", func(t *testing.T) {
+		stream := &kitRecordingStream{}
+		updater := &fakeLocalModelsKitUpdater{
+			status: localmodels.KitUpdateStatus{
+				State:             localmodels.KitUpdateStateUpToDate,
+				CurrentVersion:    "0.2.0",
+				CurrentOrigin:     localmodels.KitOriginActive,
+				AutoCheckEnabled:  true,
+				AutoUpdateEnabled: true,
+			},
+		}
+		d := &Daemon{
+			computerID:      "computer-1",
+			protocolVersion: protocol.Version,
+			owners:          []ComputerOwner{{TenantID: "tenant-1", OwnerActorID: "owner-1"}},
+			now:             func() time.Time { return now },
+		}
+		d.SetLocalModelsKitUpdater(updater)
+		d.setLocalModelsKitStream(stream, true)
+		d.localModelsKitAutoUpdate.Store(true)
+
+		// Missing auto_update_enabled -> INVALID_ACTION.
+		missingReq := baseReq("set_auto_update")
+		missingReq.CommandID = "cmd-auto-missing"
+		if err := d.handleLocalModelsKitCommand(t.Context(), stream, makeCmd(t, missingReq)); err != nil {
+			t.Fatalf("handle missing auto_update_enabled: %v", err)
+		}
+
+		// Valid disable -> accepted with updated status.
+		disabled := false
+		disableReq := baseReq("set_auto_update")
+		disableReq.CommandID = "cmd-auto-disable"
+		disableReq.AutoUpdateEnabled = &disabled
+		if err := d.handleLocalModelsKitCommand(t.Context(), stream, makeCmd(t, disableReq)); err != nil {
+			t.Fatalf("handle disable auto_update: %v", err)
+		}
+
+		// Env-forced refusal -> KIT_UPDATE_DISABLED.
+		updater.mu.Lock()
+		updater.setAutoUpdateErr = localmodels.ErrKitAutoUpdateEnvForced
+		updater.mu.Unlock()
+		enabled := true
+		lockedReq := baseReq("set_auto_update")
+		lockedReq.CommandID = "cmd-auto-locked"
+		lockedReq.AutoUpdateEnabled = &enabled
+		if err := d.handleLocalModelsKitCommand(t.Context(), stream, makeCmd(t, lockedReq)); err != nil {
+			t.Fatalf("handle env-forced auto_update: %v", err)
+		}
+
+		var sawInvalid, sawAccepted, sawLocked bool
+		for _, ev := range stream.eventsSnapshot() {
+			switch {
+			case ev.Type == protocol.EventCapabilityLocalModelsKitRefused && ev.CommandID == "cmd-auto-missing":
+				var refused wire.CapabilityLocalModelsKitRefused
+				if err := json.Unmarshal(ev.Payload, &refused); err != nil {
+					t.Fatal(err)
+				}
+				if refused.Refusal.Code != kitRefusalInvalidAction {
+					t.Fatalf("expected INVALID_ACTION, got %s", refused.Refusal.Code)
+				}
+				sawInvalid = true
+			case ev.Type == protocol.EventCapabilityLocalModelsKitAccepted && ev.CommandID == "cmd-auto-disable":
+				var accepted wire.CapabilityLocalModelsKitAccepted
+				if err := json.Unmarshal(ev.Payload, &accepted); err != nil {
+					t.Fatal(err)
+				}
+				if accepted.Status == nil || accepted.Status.AutoUpdateEnabled == nil || *accepted.Status.AutoUpdateEnabled {
+					t.Fatalf("expected accepted status with auto_update_enabled=false, got %+v", accepted.Status)
+				}
+				sawAccepted = true
+			case ev.Type == protocol.EventCapabilityLocalModelsKitRefused && ev.CommandID == "cmd-auto-locked":
+				var refused wire.CapabilityLocalModelsKitRefused
+				if err := json.Unmarshal(ev.Payload, &refused); err != nil {
+					t.Fatal(err)
+				}
+				if refused.Refusal.Code != kitRefusalDisabled {
+					t.Fatalf("expected KIT_UPDATE_DISABLED, got %s", refused.Refusal.Code)
+				}
+				sawLocked = true
+			}
+		}
+		if !sawInvalid || !sawAccepted || !sawLocked {
+			t.Fatalf("expected sawInvalid=%v sawAccepted=%v sawLocked=%v", sawInvalid, sawAccepted, sawLocked)
+		}
+	})
+
+	t.Run("sanitizes oversize maps, gates auto-update fields for legacy peers, and preserves valid UTF-8", func(t *testing.T) {
 		in := localmodels.KitUpdateStatus{
 			State:            localmodels.KitUpdateStateAvailable,
 			CurrentVersion:   "0.1.0",
@@ -471,16 +576,48 @@ func TestHandleLocalModelsKitCommandDispatchAndValidation(t *testing.T) {
 				"zh-CN": {"\u4f18\u5316\u63a8\u7406\u901f\u5ea6"},
 				"en":    {"Improved inference speed"},
 			},
-			CheckedAt:        "not-a-timestamp",
-			AutoCheckEnabled: true,
+			CheckedAt:            "not-a-timestamp",
+			AutoCheckEnabled:     true,
+			AutoUpdateEnabled:    true,
+			AutoUpdateEnvForced:  true,
+			AutoUpdated:          true,
+			AutoUpdatedAt:        "2026-12-12T08:00:00Z",
+			PreviousVersion:      "0.0.9",
+			RollbackAvailable:    true,
+			ReleaseNotesURL:      "https://github.com/simplexai-labs/localmodels/releases/tag/v0.2.0",
+			AutoUpdateSkipReason: localmodels.KitAutoUpdateSkipRetryBackoff,
+			AutoUpdateLastError:  "temporary 503",
 		}
-		legacyOut := kitUpdateStatusToWire(in, false)
+		legacyOut := kitUpdateStatusToWire(in, false, false)
 		if len(legacyOut.CurrentEngines) != 0 {
 			t.Fatalf("expected current_engines stripped for legacy Agent Service, got %s", legacyOut.CurrentEngines)
 		}
-		out := kitUpdateStatusToWire(in, true)
+		if legacyOut.AutoUpdateEnabled != nil ||
+			legacyOut.AutoUpdateEnvForced != nil ||
+			legacyOut.AutoUpdated != nil ||
+			legacyOut.AutoUpdatedAt != "" ||
+			legacyOut.PreviousVersion != "" ||
+			legacyOut.RollbackAvailable != nil ||
+			legacyOut.ReleaseNotesURL != "" ||
+			legacyOut.AutoUpdateSkipReason != "" ||
+			legacyOut.AutoUpdateLastError != "" {
+			t.Fatalf("expected auto-update fields stripped for legacy Agent Service, got %+v", legacyOut)
+		}
+
+		out := kitUpdateStatusToWire(in, true, true)
 		if out.CheckedAt != "" {
 			t.Fatalf("expected invalid timestamp omitted, got %q", out.CheckedAt)
+		}
+		if out.AutoUpdateEnabled == nil || !*out.AutoUpdateEnabled ||
+			out.AutoUpdateEnvForced == nil || !*out.AutoUpdateEnvForced ||
+			out.AutoUpdated == nil || !*out.AutoUpdated ||
+			out.AutoUpdatedAt != "2026-12-12T08:00:00Z" ||
+			out.PreviousVersion != "0.0.9" ||
+			out.RollbackAvailable == nil || !*out.RollbackAvailable ||
+			out.ReleaseNotesURL != "https://github.com/simplexai-labs/localmodels/releases/tag/v0.2.0" ||
+			out.AutoUpdateSkipReason != localmodels.KitAutoUpdateSkipRetryBackoff ||
+			out.AutoUpdateLastError != "temporary 503" {
+			t.Fatalf("unexpected auto-update wire fields: %+v", out)
 		}
 		var currentEngines map[string]string
 		if err := json.Unmarshal(out.CurrentEngines, &currentEngines); err != nil {

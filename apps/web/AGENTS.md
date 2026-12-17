@@ -255,20 +255,27 @@ computer` group. An absent model is downloadable unless the Computer refuses
   Settings › Voice (on Local) for a Computer that still holds a legacy
   non-`auto` preference (and `env_forced` is false), `useAutoDownloadSource`
   silently resets its preference to `auto` once per Computer per session
-  without surfacing transient or unsupported-server errors. Decoupled `localmodels` kit updates live entirely inside
-  lazy-loaded `local-models-kit-update.tsx` (adding zero bytes to the initial
-  bundle): `LocalModelsKitUpdateBanner` mounts on the `Local model` tab for
-  online owners when a supported Computer reports an actionable state
-  (`available`, `incompatible`, `downloading`, `verifying`, `waiting_for_jobs`,
-  `activating`, `rolled_back`, `failed`), using a recessed single-row strip with
-  human-readable copy (no raw build string or engine hash list on the main
-  surface) and a restrained light `Update` pill; `AdvancedDialog` (the
-  Computer's details) shows only its hardware and `LocalModelsKitDetailsSection`,
-  which offers `Check for updates` until a check in that opening of the dialog
-  finds an update, then `Update`, and says when it is up to date. A check or
-  update the Computer accepted stays under way until a snapshot newer than the
-  one it was sent against (`observed_at`) settles, so a stale snapshot never
-  reads as the result. There is no rollback. Its
+  without surfacing transient or unsupported-server errors. Decoupled
+  `localmodels` kit updates live entirely inside lazy-loaded
+  `local-models-kit-update.tsx` (adding zero bytes to the initial bundle) and
+  surface exclusively inside `AdvancedDialog` (Settings › Models › Details) via
+  `LocalModelsKitDetailsSection` — Settings › Models stays free of standalone
+  top-of-page update banners or bottom-of-page update cards. Inside
+  `AdvancedDialog`, `LocalModelsKitDetailsSection` shows the current runtime
+  version and recent sync status (`Up to date`, `Automatically updated to
+  vX.Y.Z`, `Update vX.Y.Z available`, live download progress, `rolled_back`,
+  `failed`, `incompatible`, or backoff/failure-suppressed skip hints), an
+  `Automatic runtime updates` switch (default ON, transparent zero-upload
+  privacy copy, `LINGER_LOCALMODELS_KIT_AUTO_UPDATE` lock indicator, and
+  gracefully omitted when an older Daemon omits `auto_update_enabled`), safe
+  public-HTTPS `Release notes` link when provided by the manifest, `Roll back`
+  whenever `rollback_available` is true, and contextual `Check for updates` /
+  `Update` / `Retry` (`force_retry: true` on `smoke_test_failed`,
+  `unpack_verify_failed`, `kit_migrate_failed`, `failure_suppressed`, or
+  automatic rollback) actions. A check, update, or rollback the Computer
+  accepted stays under way until a snapshot newer than the one it was sent
+  against (`observed_at`) settles, so a stale snapshot never reads as the
+  result. Its
   query key nests under `localModelsQueryKey(tenantId, computerId)` so existing
   `local-models` and `computers` SSE hints refresh it automatically. Per-model
   in-place inference engine upgrades live in lazy-loaded

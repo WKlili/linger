@@ -149,6 +149,58 @@ components:
           $ref: "./common.yaml#/components/schemas/Timestamp"
         auto_check_enabled:
           type: boolean
+        auto_update_enabled:
+          description: >-
+            Whether silent automatic installation of signed stable thin-kit
+            localmodels updates is currently enabled on this Computer. Sent
+            only when service_features declares local_models_kit_auto_update.
+          type: boolean
+        auto_update_env_forced:
+          description: >-
+            True when LINGER_LOCALMODELS_KIT_AUTO_UPDATE explicitly overrides
+            the persisted automatic update preference on this Computer.
+          type: boolean
+        auto_updated:
+          description: >-
+            True when the active kit version was installed by a silent
+            automatic update and the notice has not been dismissed.
+          type: boolean
+        auto_updated_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+          description: When the current kit version was silently auto-updated.
+        previous_version:
+          description: >-
+            Previously active or bundled localmodels kit version that rollback
+            restores when rollback_available is true.
+          type: string
+          minLength: 1
+          maxLength: 64
+        rollback_available:
+          description: >-
+            True when a verified previous localmodels kit is available on disk
+            for immediate zero-restart rollback.
+          type: boolean
+        release_notes_url:
+          description: >-
+            Optional HTTPS release notes URL signed inside the kit manifest.
+          type: string
+          minLength: 1
+          maxLength: 512
+        auto_update_skip_reason:
+          description: >-
+            Structured reason why silent automatic apply was skipped for an
+            available update (for example disabled, env_disabled,
+            non_stable_channel, non_thin_kit, retry_backoff, failure_suppressed).
+          type: string
+          minLength: 1
+          maxLength: 64
+        auto_update_last_error:
+          description: >-
+            Concise diagnostic summary of the last silent auto-update failure,
+            scrubbed for the owner and omitted for other tenant members.
+          type: string
+          minLength: 1
+          maxLength: 500
     LocalModelsKitUpdateView:
       description: >-
         One Computer's localmodels kit update status as last reported. Tenant
@@ -174,16 +226,18 @@ components:
     LocalModelsKitUpdateActionKind:
       description: Action the owner can trigger on a Computer's localmodels kit updater.
       type: string
-      enum: [check, apply, rollback, dismiss]
+      enum: [check, apply, rollback, dismiss, set_auto_update]
       x-enum-varnames:
         - LocalModelsKitUpdateActionCheck
         - LocalModelsKitUpdateActionApply
         - LocalModelsKitUpdateActionRollback
         - LocalModelsKitUpdateActionDismiss
+        - LocalModelsKitUpdateActionSetAutoUpdate
     LocalModelsKitUpdateActionRequest:
       description: >-
         An owner action on the Computer's localmodels kit updater. force_retry
-        and channel apply only to check and apply.
+        and channel apply only to check and apply; auto_update_enabled applies
+        only to set_auto_update.
       type: object
       additionalProperties: false
       required: [action]
@@ -194,6 +248,8 @@ components:
           type: boolean
         channel:
           $ref: "#/components/schemas/LocalModelsKitChannel"
+        auto_update_enabled:
+          type: boolean
     LocalModelsKitUpdateActionResponse:
       description: >-
         The Computer's immediate answer to a localmodels kit update action.
@@ -268,6 +324,8 @@ components:
           type: boolean
         channel:
           $ref: "#/components/schemas/LocalModelsKitChannel"
+        auto_update_enabled:
+          type: boolean
         expires_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
     LocalModelsKitActionAck:

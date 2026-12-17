@@ -26,10 +26,11 @@ var ErrLocalModelsKitUpdateDisabled = errors.New("localmodels kit updater is dis
 
 // LocalModelsKitUpdateRequest configures one POST /localmodels/kit-update call.
 type LocalModelsKitUpdateRequest struct {
-	Action     string `json:"action"`
-	ForceRetry bool   `json:"force_retry,omitempty"`
-	Channel    string `json:"channel,omitempty"`
-	FeedURL    string `json:"feed_url,omitempty"`
+	Action            string `json:"action"`
+	ForceRetry        bool   `json:"force_retry,omitempty"`
+	Channel           string `json:"channel,omitempty"`
+	FeedURL           string `json:"feed_url,omitempty"`
+	AutoUpdateEnabled *bool  `json:"auto_update_enabled,omitempty"`
 }
 
 // LocalModelsKitUpdateController is optionally implemented by a Controller
@@ -447,6 +448,11 @@ func readLocalModelsKitUpdateRequest(writer http.ResponseWriter, request *http.R
 	}
 	switch req.Action {
 	case "check", "apply", "rollback", "dismiss":
+	case "set_auto_update":
+		if req.AutoUpdateEnabled == nil {
+			writeError(writer, http.StatusBadRequest, "bad_request", "set_auto_update requires auto_update_enabled")
+			return LocalModelsKitUpdateRequest{}, false
+		}
 	default:
 		writeError(writer, http.StatusBadRequest, "bad_request", "Unsupported localmodels kit update action")
 		return LocalModelsKitUpdateRequest{}, false

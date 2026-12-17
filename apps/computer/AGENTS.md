@@ -145,29 +145,39 @@
     in-process kit swaps bump the tool generation, automatically invalidate
     cached Speech/TTS support probes and TTS voice lists, and asynchronously
     refresh wired `SpeechLibrary`/`TtsLibrary` publishers without restarting the
-    Daemon. `KitUpdater` performs silent background metadata-only checks (90 s
-    initial delay plus bounded jitter, 6 h interval; disabled under
-    `LINGER_LOCALMODELS_DEV_*`) against signed channel feeds (probing
-    `channels/v4/<ch>/` first, falling back to root `channels/<ch>/` only when
-    v4 is absent or ineligible for non-kill-switch reasons such as partial
-    rollout exclusion or a higher version floor — never bypassing an explicit
-    `rollout.percent == 0` kill-switch or a locally rejected version in
-    `rejected.json` — and going straight to region-ordered npm dist-tag
-    fallback on transport/5xx errors; optional `LINGER_LOCALMODELS_KIT_FEED_URL`
-    overrides
-    the default feed URL), never auto-downloading or auto-applying without an
-    explicit trigger. On apply, it reuses any already-verified shared Python
-    runtime for `npm-package-v2` kits (downloading only the thin kit on cache
-    hit) or downloads via region-ordered mirrors over
-    `netguard`-hardened HTTPS with exact SHA-256 verification, unpacks safely
-    with POSIX `0700`/`0600` permissions (Windows owner-only private ACLs) and
-    PEP 552 `.pyc` source mtime preservation, runs isolated pre-activation smoke
-    checks (`capabilities --json`, `library status --json` validated through
-    `mapStatusWithSpecs` with non-nil host metadata and rejection of total
-    model-row wipeouts, plus `speech status --json` / `tts status --json` when
-    declared in `capabilities`), waits only for
-    active CLI download/load/unload jobs (`ActiveJobCount`) without disturbing
-    active LLM inference leases, persists the verified bundled baseline in
+    Daemon. `KitUpdater` (`kit_updater.go`, `kit_auto_update.go`) performs
+    background channel polling (90 s initial delay plus bounded jitter, 6 h
+    interval; disabled under `LINGER_LOCALMODELS_DEV_*`) against signed channel
+    feeds (probing `channels/v4/<ch>/` first, falling back to root
+    `channels/<ch>/` only when v4 is absent or ineligible for non-kill-switch
+    reasons such as partial rollout exclusion or a higher version floor — never
+    bypassing an explicit `rollout.percent == 0` kill-switch or a locally
+    rejected version in `rejected.json` — and going straight to region-ordered
+    npm dist-tag fallback on transport/5xx errors; optional
+    `LINGER_LOCALMODELS_KIT_FEED_URL` overrides the default feed URL). Every
+    outbound HTTP request is a strictly read-only HTTPS `GET` with constant
+    `User-Agent: linger-computer-daemon`, no cookie jar, no client-added query
+    strings, and redirect `Referer`/`Cookie`/`Authorization`/`X-Forwarded-For`
+    stripping; `computerID` is used strictly locally in `IsInRollout` SHA-256
+    bucketing. When automatic runtime updates are enabled (persisted default
+    `true` in `0600` `<toolsRoot>/auto-update.json`; overridable via
+    `LINGER_LOCALMODELS_KIT_AUTO_UPDATE=0|1`), background polls silently apply
+    ONLY signed, non-prerelease `stable` `npm-package-v2` thin kits through the
+    same verification, smoke-test, job-quiesced hot-swap, and automatic-rollback
+    pipeline, with deterministic per-`<version>:<sha256>` retry backoff and
+    failure suppression to prevent retry loops; turning the toggle off falls
+    back strictly to metadata-only checks plus manual apply. On apply, it reuses
+    any already-verified shared Python runtime for `npm-package-v2` kits
+    (downloading only the thin kit on cache hit) or downloads via region-ordered
+    mirrors over `netguard`-hardened HTTPS with exact SHA-256 verification,
+    unpacks safely with POSIX `0700`/`0600` permissions (Windows owner-only
+    private ACLs) and PEP 552 `.pyc` source mtime preservation, runs isolated
+    pre-activation smoke checks (`capabilities --json`, `library status --json`
+    validated through `mapStatusWithSpecs` with non-nil host metadata and
+    rejection of total model-row wipeouts, plus `speech status --json` /
+    `tts status --json` when declared in `capabilities`), waits only for active
+    CLI download/load/unload jobs (`ActiveJobCount`) without disturbing active
+    LLM inference leases, persists the verified bundled baseline in
     `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`) before the
     first bundled-to-active swap so restarts, rollbacks, incompatible/corrupt
     `active.json` retirements, and kit GC never lose the baseline, atomically
@@ -184,23 +194,28 @@
     (non-zero exit, timeout, `ok: false`, or non-empty `errors`) or live
     verification failure (including a previously populated library silently
     dropping to 0 models or a cold library dropping all raw model rows), while
-    preserving active LLM inference leases and
-    aborting/restoring cleanly without blacklisting when `StopAll` or
-    cancellation interrupts activation. The
-    owner-only control socket exposes `GET /localmodels/kit-update` and
-    `POST /localmodels/kit-update` (`check`, `apply`, `rollback`, `dismiss`),
-    and `linger-computer-daemon localmodels update` delegates to a live Daemon
-    when reachable or runs standalone when offline. Over the Runner Gateway
+    preserving active LLM inference leases and aborting/restoring cleanly
+    without blacklisting when `StopAll` or cancellation interrupts activation.
+    The owner-only control socket exposes `GET /localmodels/kit-update` and
+    `POST /localmodels/kit-update` (`check`, `apply`, `rollback`, `dismiss`,
+    `set_auto_update`), and `linger-computer-daemon localmodels update`
+    delegates to a live Daemon when reachable or runs standalone when offline.
+    Over the Runner Gateway
     (`internal/daemon/local_models_kit.go`), the Daemon publishes sanitized
     `runner.local_models_kit` status frames (on welcome, immediately on state
     changes, and throttled every 1.5s while downloading) and handles
     owner-verified `execute` `local_models_kit` commands only after
-    `runner.welcome.service_features` names `local_models_kit_update`, and
-    includes installed per-engine runtime versions (`current_engines`, read
-    from verified `active.json` manifest engines or passively from
+    `runner.welcome.service_features` names `local_models_kit_update`, includes
+    installed per-engine runtime versions (`current_engines`, read from verified
+    `active.json` manifest engines or passively from
     `<moduleDir>/localmodels/engine-families.json` / `catalog.json` +
     `engines*.json` locks via `kit_engines.go`) only when
-    `local_models_kit_current_engines` is advertised.
+    `local_models_kit_current_engines` is advertised, and includes silent
+    auto-update preference/audit fields (`auto_update_enabled`,
+    `auto_update_env_forced`, `auto_updated`, `auto_updated_at`,
+    `previous_version`, `rollback_available`, `release_notes_url`,
+    `auto_update_skip_reason`, `auto_update_last_error`) only when
+    `local_models_kit_auto_update` is advertised.
   - In-place inference engine upgrades (`internal/localmodels/library_engine_upgrade.go`,
     `status.go`, `tool_version.go`): parses optional per-model `installed_engine`,
     `target_engine`, and `engine_update` drift fields from `library status --json`

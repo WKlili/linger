@@ -1370,6 +1370,10 @@ async function daemonEnv(
   if (kitFeedUrl) {
     env.LINGER_LOCALMODELS_KIT_FEED_URL = kitFeedUrl;
   }
+  const kitAutoUpdate = process.env.LINGER_LOCALMODELS_KIT_AUTO_UPDATE?.trim();
+  if (kitAutoUpdate) {
+    env.LINGER_LOCALMODELS_KIT_AUTO_UPDATE = kitAutoUpdate;
+  }
   if (toolsNodePath) env.LINGER_TOOLS_NODE_PATH = toolsNodePath;
   const toolsDir = computerToolsDirectory();
   if (existsSync(toolsDir)) env.LINGER_COMPUTER_TOOLS_DIR = toolsDir;

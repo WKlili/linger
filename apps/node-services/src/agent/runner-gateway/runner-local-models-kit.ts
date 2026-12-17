@@ -35,6 +35,7 @@ export interface LocalModelsKitActionCommand {
   readonly action: LocalModelsKitUpdateActionKind;
   readonly forceRetry?: boolean;
   readonly channel?: LocalModelsKitChannel;
+  readonly autoUpdateEnabled?: boolean;
   readonly expiresAt: string;
   readonly signal?: AbortSignal;
 }
@@ -158,6 +159,14 @@ export class RunnerLocalModelsKit {
         "Local Computer does not support localmodels kit updates",
       );
     }
+    if (
+      command.action === "set_auto_update" &&
+      connection.localModelsKitStatus?.auto_update_enabled === undefined
+    ) {
+      throw new LocalComputerCapabilityError(
+        "Local Computer does not support automatic localmodels kit update settings",
+      );
+    }
     const commandId = this.context.createId();
     const envelope = parseAgentToDaemonEnvelope({
       type: "execute",
@@ -174,6 +183,9 @@ export class RunnerLocalModelsKit {
         ? {}
         : { force_retry: command.forceRetry }),
       ...(command.channel === undefined ? {} : { channel: command.channel }),
+      ...(command.autoUpdateEnabled === undefined
+        ? {}
+        : { auto_update_enabled: command.autoUpdateEnabled }),
     });
     const signal = command.signal;
     let onAbort: (() => void) | undefined;

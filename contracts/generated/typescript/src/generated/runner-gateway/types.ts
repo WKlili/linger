@@ -77,6 +77,7 @@ export type ServiceFeature =
   | "windows_git_bash"
   | "local_models_kit_update"
   | "local_models_kit_current_engines"
+  | "local_models_kit_auto_update"
   | "local_models_engine_upgrade"
   | "byok_concurrency"
   | "model_invoke_delta"
@@ -191,7 +192,7 @@ export type CapabilityLocalModelsExecute = LocalSkillCommandIdentity & {
  */
 export type LocalModelId = string;
 /**
- * Ask the Computer to check for, apply, roll back, or dismiss a localmodels kit update. The Computer answers at once with accepted or refused; progress and outcomes arrive as runner.local_models_kit status frames.
+ * Ask the Computer to check for, apply, roll back, dismiss, or configure automatic localmodels kit updates. The Computer answers at once with accepted or refused; progress and outcomes arrive as runner.local_models_kit status frames.
  */
 export type CapabilityLocalModelsKitExecute = LocalSkillCommandIdentity & {
   type: "execute";
@@ -199,12 +200,14 @@ export type CapabilityLocalModelsKitExecute = LocalSkillCommandIdentity & {
   action: LocalModelsKitUpdateActionKind;
   force_retry?: boolean;
   channel?: LocalModelsKitChannel;
+  auto_update_enabled?: boolean;
 };
 export type LocalModelsKitUpdateActionKind =
   | "check"
   | "apply"
   | "rollback"
-  | "dismiss";
+  | "dismiss"
+  | "set_auto_update";
 export type LocalModelsKitChannel = "stable" | "next";
 /**
  * Ask the Computer to act on its localmodels speech library or runtime configuration.
@@ -2842,6 +2845,24 @@ export interface LocalModelsKitUpdateStatus {
   rolled_back_to?: string;
   last_applied_at?: Timestamp;
   auto_check_enabled: boolean;
+  /**
+   * Whether silent automatic installation of signed stable thin-kit localmodels updates is enabled. Sent only when runner.welcome service_features names local_models_kit_auto_update.
+   */
+  auto_update_enabled?: boolean;
+  /**
+   * True when LINGER_LOCALMODELS_KIT_AUTO_UPDATE explicitly overrides the persisted automatic update preference. Sent only when runner.welcome service_features names local_models_kit_auto_update.
+   */
+  auto_update_env_forced?: boolean;
+  /**
+   * True when the active kit version was installed by a silent automatic update and has not been dismissed. Sent only when runner.welcome service_features names local_models_kit_auto_update.
+   */
+  auto_updated?: boolean;
+  auto_updated_at?: Timestamp;
+  previous_version?: string;
+  rollback_available?: boolean;
+  release_notes_url?: string;
+  auto_update_skip_reason?: string;
+  auto_update_last_error?: string;
 }
 /**
  * The Computer's local speech status. Sent after a runner.welcome whose service_features names local_voice_asr, after every speech change, and at most every 2 seconds while a download or load runs.

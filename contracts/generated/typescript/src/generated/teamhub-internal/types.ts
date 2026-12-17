@@ -3518,6 +3518,24 @@ export interface components {
       rolled_back_to?: string;
       last_applied_at?: components["schemas"]["Timestamp"];
       auto_check_enabled: boolean;
+      /** @description Whether silent automatic installation of signed stable thin-kit localmodels updates is currently enabled on this Computer. Sent only when service_features declares local_models_kit_auto_update. */
+      auto_update_enabled?: boolean;
+      /** @description True when LINGER_LOCALMODELS_KIT_AUTO_UPDATE explicitly overrides the persisted automatic update preference on this Computer. */
+      auto_update_env_forced?: boolean;
+      /** @description True when the active kit version was installed by a silent automatic update and the notice has not been dismissed. */
+      auto_updated?: boolean;
+      /** @description When the current kit version was silently auto-updated. */
+      auto_updated_at?: components["schemas"]["Timestamp"];
+      /** @description Previously active or bundled localmodels kit version that rollback restores when rollback_available is true. */
+      previous_version?: string;
+      /** @description True when a verified previous localmodels kit is available on disk for immediate zero-restart rollback. */
+      rollback_available?: boolean;
+      /** @description Optional HTTPS release notes URL signed inside the kit manifest. */
+      release_notes_url?: string;
+      /** @description Structured reason why silent automatic apply was skipped for an available update (for example disabled, env_disabled, non_stable_channel, non_thin_kit, retry_backoff, failure_suppressed). */
+      auto_update_skip_reason?: string;
+      /** @description Concise diagnostic summary of the last silent auto-update failure, scrubbed for the owner and omitted for other tenant members. */
+      auto_update_last_error?: string;
     };
     /** @description The latest runner.local_models_kit status of one Computer. TeamHub keeps only the latest per Computer so an offline Computer still shows what it last reported. */
     RecordLocalModelsKitRequest: {
