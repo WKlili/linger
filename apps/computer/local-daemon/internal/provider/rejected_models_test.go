@@ -13,7 +13,7 @@ func TestRejectedModelsHideRefusedModelsForTheCurrentLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Unix(1000, 0)
-	rejected := NewRejectedModels(map[string]string{"codex": auth})
+	rejected := NewRejectedModels(map[string][]string{"codex": {auth}})
 	rejected.now = func() time.Time { return now }
 	diagnostics := []RuntimeDiagnostic{
 		{Type: "codex", Models: []RuntimeModel{{ID: "gpt-a"}, {ID: "gpt-b"}}},
@@ -58,5 +58,32 @@ func TestRejectedModelsHideRefusedModelsForTheCurrentLogin(t *testing.T) {
 	}
 	if got := ids(rejected.Filter(diagnostics)); len(got[0]) != 2 {
 		t.Fatalf("filtered = %v after expiry", got)
+	}
+}
+
+func TestRejectedModelsTrackMultipleCandidateCredentialFiles(t *testing.T) {
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "antigravity-oauth-token")
+	unified := filepath.Join(dir, "antigravity-oauth-token-unified")
+	session := filepath.Join(dir, "antigravity-oauth-token-unified-session")
+	if err := os.WriteFile(unified, []byte("token-a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(session, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1000, 0)
+	rejected := NewRejectedModels(map[string][]string{"antigravity": {legacy, unified, session}})
+	rejected.now = func() time.Time { return now }
+
+	rejected.Reject("antigravity", "gemini-a")
+	if rejected.Expire() {
+		t.Fatal("unchanged unified credential files expired refusal")
+	}
+	if err := os.WriteFile(unified, []byte("token-b-longer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !rejected.Expire() || rejected.Expire() {
+		t.Fatal("updating unified credential file must expire refusal once")
 	}
 }

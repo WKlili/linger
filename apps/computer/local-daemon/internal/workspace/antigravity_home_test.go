@@ -3,6 +3,8 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -580,5 +582,414 @@ func TestAntigravityAuthFingerprint(t *testing.T) {
 	}
 	if AntigravityAuthFingerprint(env) == withToken {
 		t.Fatal("fingerprint did not change when token updated")
+	}
+
+	if err := os.WriteFile(filepath.Join(sourceDir, antigravityUnifiedOAuthTokenFile), []byte("unified-1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withUnified := AntigravityAuthFingerprint(env)
+	if err := os.WriteFile(filepath.Join(sourceDir, antigravityUnifiedOAuthSessionFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if AntigravityAuthFingerprint(env) == withUnified {
+		t.Fatal("fingerprint did not change when unified session marker appeared")
+	}
+}
+
+func TestAntigravityRuntimeHomeSeedsAndReconcilesUnifiedTokenFiles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "runtime-homes")
+	userHome := t.TempDir()
+	sourceDir := AntigravityUserAppDataDir(map[string]string{"HOME": userHome})
+	if err := os.MkdirAll(sourceDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unifiedTokenPath := filepath.Join(sourceDir, antigravityUnifiedOAuthTokenFile)
+	unifiedSessionPath := filepath.Join(sourceDir, antigravityUnifiedOAuthSessionFile)
+	if err := os.WriteFile(unifiedTokenPath, []byte("unified-oauth-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unifiedSessionPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"HOME": userHome}
+	identity := antigravityTestIdentity()
+
+	retires := 0
+	retire := func(string) error {
+		retires++
+		return nil
+	}
+
+	home, err := PrepareAntigravityRuntimeHome(context.Background(), root, env, identity, retire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	destAppData := AntigravityAppDataDir(home.Path)
+	if retires != 1 {
+		t.Fatalf("first prepare retires = %d, want 1", retires)
+	}
+	gotToken, err := os.ReadFile(filepath.Join(destAppData, antigravityUnifiedOAuthTokenFile))
+	if err != nil || string(gotToken) != "unified-oauth-token" {
+		t.Fatalf("seeded unified token = %q err=%v", gotToken, err)
+	}
+	if info, err := os.Lstat(filepath.Join(destAppData, antigravityUnifiedOAuthSessionFile)); err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+		t.Fatalf("seeded unified session marker info=%v err=%v", info, err)
+	}
+
+	// In-home refresh of the unified token survives unchanged source without retiring.
+	if err := os.WriteFile(filepath.Join(destAppData, antigravityUnifiedOAuthTokenFile), []byte("refreshed-unified"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := home.Close(); err != nil {
+		t.Fatal(err)
+	}
+	retires = 0
+	home, err = PrepareAntigravityRuntimeHome(context.Background(), root, env, identity, retire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retires != 0 {
+		t.Fatalf("unchanged unified source retired %d times, want 0", retires)
+	}
+	gotToken, err = os.ReadFile(filepath.Join(destAppData, antigravityUnifiedOAuthTokenFile))
+	if err != nil || string(gotToken) != "refreshed-unified" {
+		t.Fatalf("refreshed unified token was overwritten: %q err=%v", gotToken, err)
+	}
+	if err := home.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Removing the isolated session marker restores only that marker while keeping
+	// the refreshed unified token when the user source digest is unchanged.
+	if err := os.Remove(filepath.Join(destAppData, antigravityUnifiedOAuthSessionFile)); err != nil {
+		t.Fatal(err)
+	}
+	retires = 0
+	home, err = PrepareAntigravityRuntimeHome(context.Background(), root, env, identity, retire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retires != 1 {
+		t.Fatalf("missing isolated session marker retired %d times, want 1", retires)
+	}
+	gotToken, err = os.ReadFile(filepath.Join(destAppData, antigravityUnifiedOAuthTokenFile))
+	if err != nil || string(gotToken) != "refreshed-unified" {
+		t.Fatalf("refreshed unified token was overwritten during marker restore: %q err=%v", gotToken, err)
+	}
+	if info, err := os.Lstat(filepath.Join(destAppData, antigravityUnifiedOAuthSessionFile)); err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+		t.Fatalf("restored unified session marker info=%v err=%v", info, err)
+	}
+	if err := home.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Removing the session marker from user source retires once and deletes it from the isolated home.
+	if err := os.Remove(unifiedSessionPath); err != nil {
+		t.Fatal(err)
+	}
+	retires = 0
+	home, err = PrepareAntigravityRuntimeHome(context.Background(), root, env, identity, retire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retires != 1 {
+		t.Fatalf("removed unified session retired %d times, want 1", retires)
+	}
+	if _, err := os.Lstat(filepath.Join(destAppData, antigravityUnifiedOAuthSessionFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("deleted unified session marker survived: err=%v", err)
+	}
+	if err := home.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// SeedAntigravityAppDataDir also copies unified token and empty session marker.
+	if err := os.WriteFile(unifiedSessionPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	probeDir := filepath.Join(t.TempDir(), "probe", "gemini", "antigravity-cli")
+	if err := SeedAntigravityAppDataDir(probeDir, env); err != nil {
+		t.Fatal(err)
+	}
+	gotProbeToken, err := os.ReadFile(filepath.Join(probeDir, antigravityUnifiedOAuthTokenFile))
+	if err != nil || string(gotProbeToken) != "unified-oauth-token" {
+		t.Fatalf("probe unified token = %q err=%v", gotProbeToken, err)
+	}
+	if info, err := os.Lstat(filepath.Join(probeDir, antigravityUnifiedOAuthSessionFile)); err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+		t.Fatalf("probe unified session marker info=%v err=%v", info, err)
+	}
+}
+
+func TestAntigravityRuntimeHomeMigratesLegacyToUnifiedTokenFiles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "runtime-homes")
+	userHome := t.TempDir()
+	env := map[string]string{"HOME": userHome}
+	sourceDir := AntigravityUserAppDataDir(env)
+	if err := os.MkdirAll(sourceDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join(sourceDir, antigravityOAuthTokenFile)
+	if err := os.WriteFile(legacyPath, []byte("legacy-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	identity := antigravityTestIdentity()
+
+	home, err := PrepareAntigravityRuntimeHome(context.Background(), root, env, identity, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	destAppData := AntigravityAppDataDir(home.Path)
+	if err := home.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(legacyPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceDir, antigravityUnifiedOAuthTokenFile), []byte("unified-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceDir, antigravityUnifiedOAuthSessionFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	retires := 0
+	home, err = PrepareAntigravityRuntimeHome(context.Background(), root, env, identity, func(string) error {
+		retires++
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = home.Close() }()
+	if retires != 1 {
+		t.Fatalf("migration retired %d times, want 1", retires)
+	}
+	if _, err := os.Lstat(filepath.Join(destAppData, antigravityOAuthTokenFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("legacy token survived migration: err=%v", err)
+	}
+	gotUnified, err := os.ReadFile(filepath.Join(destAppData, antigravityUnifiedOAuthTokenFile))
+	if err != nil || string(gotUnified) != "unified-token" {
+		t.Fatalf("migrated unified token = %q err=%v", gotUnified, err)
+	}
+	if info, err := os.Lstat(filepath.Join(destAppData, antigravityUnifiedOAuthSessionFile)); err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+		t.Fatalf("migrated unified session marker info=%v err=%v", info, err)
+	}
+}
+
+func TestAntigravityRuntimeHomeKeepsRefreshedLegacyTokenAcrossDigestFormatUpgrade(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "runtime-homes")
+	userHome := t.TempDir()
+	env := map[string]string{"HOME": userHome}
+	sourceDir := AntigravityUserAppDataDir(env)
+	if err := os.MkdirAll(sourceDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sourceTokenPath := filepath.Join(sourceDir, antigravityOAuthTokenFile)
+	if err := os.WriteFile(sourceTokenPath, []byte("initial-oauth-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	identity := antigravityTestIdentity()
+	retires := 0
+	retire := func(string) error {
+		retires++
+		return nil
+	}
+
+	// A home last written by a release that seeded only the legacy token keeps
+	// a marker holding sha256("present\x00" + token), and agy has since refreshed
+	// the token inside the home.
+	legacySum := sha256.Sum256([]byte("present\x00initial-oauth-token"))
+	legacyMarker := hex.EncodeToString(legacySum[:])
+	prepareLegacyHome := func() string {
+		t.Helper()
+		home, err := PrepareAntigravityRuntimeHome(context.Background(), root, env, identity, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		destAppData := AntigravityAppDataDir(home.Path)
+		if err := home.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(destAppData, antigravityOAuthTokenFile), []byte("refreshed-in-home-token"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(destAppData, antigravityAuthSourceFile), []byte(legacyMarker), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return destAppData
+	}
+
+	destAppData := prepareLegacyHome()
+	home, err := PrepareAntigravityRuntimeHome(context.Background(), root, env, identity, retire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := home.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if retires != 0 {
+		t.Fatalf("unchanged legacy source retired %d times after upgrade, want 0", retires)
+	}
+	gotToken, err := os.ReadFile(filepath.Join(destAppData, antigravityOAuthTokenFile))
+	if err != nil || string(gotToken) != "refreshed-in-home-token" {
+		t.Fatalf("refreshed token was overwritten on upgrade: %q err=%v", gotToken, err)
+	}
+	gotMarker, err := os.ReadFile(filepath.Join(destAppData, antigravityAuthSourceFile))
+	if err != nil || string(gotMarker) != antigravityAuthSourcesDigest(map[string][]byte{antigravityOAuthTokenFile: []byte("initial-oauth-token")}) {
+		t.Fatalf("marker after upgrade = %q err=%v, want the current digest", gotMarker, err)
+	}
+
+	// A changed legacy source still replaces the isolated token.
+	if err := os.WriteFile(filepath.Join(destAppData, antigravityAuthSourceFile), []byte(legacyMarker), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sourceTokenPath, []byte("new-account-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home, err = PrepareAntigravityRuntimeHome(context.Background(), root, env, identity, retire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := home.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if retires != 1 {
+		t.Fatalf("changed legacy source retired %d times, want 1", retires)
+	}
+	gotToken, err = os.ReadFile(filepath.Join(destAppData, antigravityOAuthTokenFile))
+	if err != nil || string(gotToken) != "new-account-token" {
+		t.Fatalf("changed legacy source token = %q err=%v", gotToken, err)
+	}
+
+	// Unified source files absent from the legacy format make the source new.
+	if err := os.WriteFile(sourceTokenPath, []byte("initial-oauth-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceDir, antigravityUnifiedOAuthTokenFile), []byte("unified-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(destAppData, antigravityAuthSourceFile), []byte(legacyMarker), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	retires = 0
+	home, err = PrepareAntigravityRuntimeHome(context.Background(), root, env, identity, retire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := home.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if retires != 1 {
+		t.Fatalf("legacy marker with a unified source retired %d times, want 1", retires)
+	}
+	if got, err := os.ReadFile(filepath.Join(destAppData, antigravityUnifiedOAuthTokenFile)); err != nil || string(got) != "unified-token" {
+		t.Fatalf("unified token after legacy marker = %q err=%v", got, err)
+	}
+}
+
+func TestAntigravityRuntimeHomeKeepsInHomeSiblingAuthFilesWhileSourceUnchanged(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "runtime-homes")
+	userHome := t.TempDir()
+	env := map[string]string{"HOME": userHome}
+	sourceDir := AntigravityUserAppDataDir(env)
+	if err := os.MkdirAll(sourceDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sourceTokenPath := filepath.Join(sourceDir, antigravityOAuthTokenFile)
+	if err := os.WriteFile(sourceTokenPath, []byte("legacy-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	identity := antigravityTestIdentity()
+	retires := 0
+	retire := func(string) error {
+		retires++
+		return nil
+	}
+	prepare := func() {
+		t.Helper()
+		home, err := PrepareAntigravityRuntimeHome(context.Background(), root, env, identity, retire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := home.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prepare()
+	home, err := PrepareAntigravityRuntimeHome(context.Background(), root, env, identity, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	destAppData := AntigravityAppDataDir(home.Path)
+	if err := home.Close(); err != nil {
+		t.Fatal(err)
+	}
+	unifiedPath := filepath.Join(destAppData, antigravityUnifiedOAuthTokenFile)
+	sessionPath := filepath.Join(destAppData, antigravityUnifiedOAuthSessionFile)
+	writeSiblings := func() {
+		t.Helper()
+		if err := os.WriteFile(unifiedPath, []byte("agy-written-unified"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sessionPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exists := func(path string) bool {
+		_, err := os.Lstat(path)
+		return err == nil
+	}
+
+	// Files agy creates in the home stay while the user's login is unchanged.
+	writeSiblings()
+	retires = 0
+	prepare()
+	prepare()
+	if retires != 0 {
+		t.Fatalf("in-home sibling files retired %d times, want 0", retires)
+	}
+	if got, err := os.ReadFile(unifiedPath); err != nil || string(got) != "agy-written-unified" {
+		t.Fatalf("in-home unified token = %q err=%v", got, err)
+	}
+	if !exists(sessionPath) {
+		t.Fatal("in-home session marker was deleted while the source was unchanged")
+	}
+
+	// A sibling that is not a regular file is removed.
+	if err := os.Remove(sessionPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(sessionPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	retires = 0
+	prepare()
+	if retires != 1 || exists(sessionPath) {
+		t.Fatalf("non-regular sibling: retires=%d exists=%v, want 1 and removed", retires, exists(sessionPath))
+	}
+	if !exists(unifiedPath) {
+		t.Fatal("regular sibling was removed together with a non-regular one")
+	}
+
+	// A different login drops files that belong to the previous account.
+	writeSiblings()
+	if err := os.WriteFile(sourceTokenPath, []byte("other-account-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	retires = 0
+	prepare()
+	if retires != 1 || exists(unifiedPath) || exists(sessionPath) {
+		t.Fatalf("changed source: retires=%d unified=%v session=%v, want 1 and both removed", retires, exists(unifiedPath), exists(sessionPath))
+	}
+
+	// Signing out of every source file clears the home.
+	writeSiblings()
+	if err := os.Remove(sourceTokenPath); err != nil {
+		t.Fatal(err)
+	}
+	retires = 0
+	prepare()
+	if retires != 1 || exists(unifiedPath) || exists(sessionPath) || exists(filepath.Join(destAppData, antigravityOAuthTokenFile)) {
+		t.Fatalf("signed out: retires=%d, want 1 with every auth file removed", retires)
 	}
 }

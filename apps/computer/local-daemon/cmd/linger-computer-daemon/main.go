@@ -1555,7 +1555,7 @@ func (i *runtimeInventory) republish() {
 // runtimeCredentialFiles names the login files that identify each Runtime's
 // account. A Claude login kept in the macOS keychain has no file; its
 // refusals expire by time only.
-func runtimeCredentialFiles(environment map[string]string) map[string]string {
+func runtimeCredentialFiles(environment map[string]string) map[string][]string {
 	home := environment["HOME"]
 	if home == "" {
 		home = environment["USERPROFILE"]
@@ -1568,15 +1568,15 @@ func runtimeCredentialFiles(environment map[string]string) map[string]string {
 	if claudeHome == "" && home != "" {
 		claudeHome = filepath.Join(home, ".claude")
 	}
-	files := map[string]string{}
+	files := map[string][]string{}
 	if codexHome != "" {
-		files["codex"] = filepath.Join(codexHome, "auth.json")
+		files["codex"] = []string{filepath.Join(codexHome, "auth.json")}
 	}
 	if claudeHome != "" {
-		files["claude"] = filepath.Join(claudeHome, ".credentials.json")
+		files["claude"] = []string{filepath.Join(claudeHome, ".credentials.json")}
 	}
-	if home != "" {
-		files["antigravity"] = filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	if antigravityFiles := localworkspace.AntigravityCredentialFiles(environment); len(antigravityFiles) > 0 {
+		files["antigravity"] = antigravityFiles
 	}
 	return files
 }
