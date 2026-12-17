@@ -2855,7 +2855,7 @@ describe("Model source", () => {
     );
   });
 
-  it("shows Switch on loaded and idle local models when BYOK is active and keeps Start/Stop controls", async () => {
+  function sourceSwitchFixture(directPi: boolean) {
     const small = localModel({
       id: "spark-4b:Q4_K_M",
       memory_bytes: gb(4),
@@ -2879,12 +2879,38 @@ describe("Model source", () => {
     enableReadyPi(fixture);
     withSource(fixture, {
       ...byokStatus,
-      direct_pi: true,
+      ...(directPi ? { direct_pi: true } : {}),
       mode: "byok",
       runtime: "pi",
       runtime_model: "localmodels-byok/vendor/model",
     });
-    await renderPage(fixture);
+    return fixture;
+  }
+
+  it("offers only Start/Stop on a direct-Pi Computer, whose Agents pick models in Runtime settings", async () => {
+    await renderPage(sourceSwitchFixture(true));
+
+    fireEvent.click(await screen.findByRole("tab", { name: "Local model" }));
+    await findModels();
+
+    expect(
+      within(card("Spark 4B")).queryByRole("button", { name: /^Use /u }),
+    ).toBeNull();
+    expect(
+      within(card("Spark 4B")).getByRole("button", { name: "Stop Spark 4B" }),
+    ).toBeVisible();
+    expect(
+      within(card("Qwen3.8 27B")).queryByRole("button", { name: /^Use /u }),
+    ).toBeNull();
+    expect(
+      within(card("Qwen3.8 27B")).getByRole("button", {
+        name: "Start Qwen3.8 27B",
+      }),
+    ).toBeVisible();
+  });
+
+  it("offers Use in place of Start on an older Computer without direct Pi when BYOK is active", async () => {
+    await renderPage(sourceSwitchFixture(false));
 
     fireEvent.click(await screen.findByRole("tab", { name: "Local model" }));
     await findModels();
@@ -2904,10 +2930,10 @@ describe("Model source", () => {
       }),
     ).toBeVisible();
     expect(
-      within(card("Qwen3.8 27B")).getByRole("button", {
+      within(card("Qwen3.8 27B")).queryByRole("button", {
         name: "Start Qwen3.8 27B",
       }),
-    ).toBeVisible();
+    ).toBeNull();
   });
 
   it("hides Recheck memory and Switch when read-only or offline while keeping one status notice", async () => {
@@ -5672,6 +5698,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     const withSourceMode = (
       fixture: Fixture,
       mode: "local" | "byok" | "subscription",
+      directPi = false,
     ) => {
       fixture.runtime.server
         .on("GET", modelSourcePath, ({ params }) =>
@@ -5692,6 +5719,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
                       protocol: "openai-chat",
                     }
                   : { configured: false, key_saved: false },
+              ...(directPi ? { direct_pi: true } : {}),
               mode,
               runtime: mode === "subscription" ? "codex" : "pi",
             },
@@ -5783,7 +5811,8 @@ describe("Featured Inkling 2 Mini spotlight", () => {
         pools: [memoryPool("unified", 16)],
       }),
     ]);
-    withSourceMode(loadFixture, "subscription");
+    // Start shows on a direct-Pi Computer; an older one offers Use instead.
+    withSourceMode(loadFixture, "subscription", true);
     await renderPage(loadFixture);
     await findModels();
     expect(loadPrewarm).not.toHaveBeenCalled();
@@ -5995,7 +6024,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       computer_id: "computer-mac",
       online: true,
       status: {
-        direct_pi: true,
         mode: "local",
         runtime: "pi",
         runtime_model: llamaModel.pi_model,
@@ -6008,7 +6036,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
         computer_id: "computer-mac",
         online: true,
         status: {
-          direct_pi: true,
           mode: "local",
           runtime: "pi",
           runtime_model: polyModel.pi_model,
@@ -6240,7 +6267,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       computer_id: "computer-mac",
       online: true,
       status: {
-        direct_pi: true,
         mode: "local",
         runtime: "pi",
         runtime_model: llamaModel.pi_model,
@@ -6253,7 +6279,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
         computer_id: "computer-mac",
         online: true,
         status: {
-          direct_pi: true,
           mode: "local",
           runtime: "pi",
           runtime_model: otherLoaded.pi_model,
@@ -6430,7 +6455,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
         computer_id: params.computerId,
         online: true,
         status: {
-          direct_pi: true,
           mode: "local",
           runtime: "pi",
           runtime_model: llamaLoaded.pi_model,

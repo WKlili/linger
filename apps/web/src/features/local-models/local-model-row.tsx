@@ -345,7 +345,7 @@ export function ModelRow({
 
   // The button's word, what it does, the action it asks for, and its name
   // with the model for assistive technology.
-  const action = (
+  const statusAction = (
     {
       available: [
         m.actionDownload,
@@ -391,6 +391,9 @@ export function ModelRow({
     !selectedForAgents &&
     (status === "loaded" || status === "idle") &&
     Boolean(handlers.onUseForAgents);
+  // Agents use only the selected model when Use is offered, and Use loads a
+  // stopped model when they need it, so Start would only repeat it.
+  const action = showsSwitchButton && status === "idle" ? null : statusAction;
   // Keep metadata pills on the second header row when a secondary CTA shares
   // the action bar, so the model title keeps room on dual-engine hosts.
   const inlineMeta = hasMeta && !showsSwitchButton;

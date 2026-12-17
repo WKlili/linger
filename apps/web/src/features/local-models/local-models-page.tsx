@@ -1576,10 +1576,13 @@ function Library({
         entry.model.id === status.runtime_model),
     );
 
+  // A Computer with direct Pi assigns models per Agent in Runtime settings; a
+  // whole-Computer switch is only for older Computers without it.
   const canUseModelForAgents = (entry: ModelEntry) =>
     !offline &&
     !readOnly &&
     Boolean(status) &&
+    status?.direct_pi !== true &&
     (entry.status === "loaded" ||
       (entry.status === "idle" && entry.model.fit !== "none")) &&
     !isModelSelected(entry);
