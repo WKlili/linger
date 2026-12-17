@@ -843,7 +843,9 @@ Computer user's own instruction files:
   neither the user's `SYSTEM.md` nor their `APPEND_SYSTEM.md`.
 - Antigravity runs each Context in an isolated Runtime home
   (`--gemini-dir <RuntimeHome>/gemini`, `--log-file <RuntimeHome>/acp.log`)
-  seeded from the user's `antigravity-oauth-token` and `settings.json`, without
+  seeded from the user's OAuth token files (`antigravity-oauth-token`,
+  `antigravity-oauth-token-unified`, and `antigravity-oauth-token-unified-session`)
+  and `settings.json`, without
   personal `~/.gemini/config/mcp_config.json`, rules, or global skills copied
   into that home; workspace-level rules and skills still load normally.
 
@@ -1031,7 +1033,9 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
 
 - Discovery runs `agy --version`, then an ACP `initialize`, then an empty
   `session/new` in an isolated temporary directory seeded with the user's
-  `antigravity-oauth-token` and `settings.json`. The resident Daemon (and the
+  OAuth token files (`antigravity-oauth-token`,
+  `antigravity-oauth-token-unified`, and `antigravity-oauth-token-unified-session`)
+  and `settings.json`. The resident Daemon (and the
   control CLI when a validated private state directory exists) allocates each
   probe directory under `<state>/operation-tmp` (falling back to the OS
   temporary directory when no private temp base is configured), and reports
@@ -1056,8 +1060,10 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
 - Each Antigravity Context gets an owner- and scope-isolated Runtime home under
   `<RuntimeHomeRoot>/antigravity/<hash>` (`--gemini-dir <home>/gemini`,
   `--log-file <home>/acp.log`), plus per-Agent redacted
-  `runner-diagnostics.log`. `PrepareAntigravityRuntimeHome` seeds
-  `antigravity-oauth-token` and `settings.json` from the user's
+  `runner-diagnostics.log`. `PrepareAntigravityRuntimeHome` seeds the user's
+  OAuth token files (`antigravity-oauth-token`,
+  `antigravity-oauth-token-unified`, and `antigravity-oauth-token-unified-session`)
+  and `settings.json` from the user's
   `~/.gemini/antigravity-cli`, preserves in-home OAuth token refreshes while
   the user's source digest stays unchanged, and retires a parked resident for
   that home before mutating any seeded file.

@@ -1022,22 +1022,30 @@ func TestTheFirstDiscoveryListsRememberedLocalModels(t *testing.T) {
 func TestRuntimeCredentialFilesIncludesAntigravity(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	files := runtimeCredentialFiles(map[string]string{"HOME": home})
-	want := filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
-	if files["antigravity"] != want {
-		t.Fatalf("antigravity credential file = %q, want %q", files["antigravity"], want)
+	want := []string{
+		filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+		filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"),
+		filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified-session"),
+	}
+	if !slices.Equal(files["antigravity"], want) {
+		t.Fatalf("antigravity credential files = %q, want %q", files["antigravity"], want)
 	}
 
 	userProfile := filepath.Join(t.TempDir(), "profile")
 	winFiles := runtimeCredentialFiles(map[string]string{"USERPROFILE": userProfile})
-	wantWin := filepath.Join(userProfile, ".gemini", "antigravity-cli", "antigravity-oauth-token")
-	if winFiles["antigravity"] != wantWin {
-		t.Fatalf("antigravity USERPROFILE credential file = %q, want %q", winFiles["antigravity"], wantWin)
+	wantWin := []string{
+		filepath.Join(userProfile, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+		filepath.Join(userProfile, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"),
+		filepath.Join(userProfile, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified-session"),
 	}
-	if wantCodex := filepath.Join(userProfile, ".codex", "auth.json"); winFiles["codex"] != wantCodex {
-		t.Fatalf("codex USERPROFILE credential file = %q, want %q", winFiles["codex"], wantCodex)
+	if !slices.Equal(winFiles["antigravity"], wantWin) {
+		t.Fatalf("antigravity USERPROFILE credential files = %q, want %q", winFiles["antigravity"], wantWin)
 	}
-	if wantClaude := filepath.Join(userProfile, ".claude", ".credentials.json"); winFiles["claude"] != wantClaude {
-		t.Fatalf("claude USERPROFILE credential file = %q, want %q", winFiles["claude"], wantClaude)
+	if wantCodex := []string{filepath.Join(userProfile, ".codex", "auth.json")}; !slices.Equal(winFiles["codex"], wantCodex) {
+		t.Fatalf("codex USERPROFILE credential files = %q, want %q", winFiles["codex"], wantCodex)
+	}
+	if wantClaude := []string{filepath.Join(userProfile, ".claude", ".credentials.json")}; !slices.Equal(winFiles["claude"], wantClaude) {
+		t.Fatalf("claude USERPROFILE credential files = %q, want %q", winFiles["claude"], wantClaude)
 	}
 
 	emptyFiles := runtimeCredentialFiles(map[string]string{})

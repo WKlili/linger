@@ -18,14 +18,24 @@ import (
 )
 
 const (
-	antigravitySeedFileLimit  = 4 << 20
-	antigravityAuthSourceFile = ".linger-auth-source.sha256"
-	antigravityOAuthTokenFile = "antigravity-oauth-token" //nolint:gosec // filename constant, not a credential
-	antigravitySettingsFile   = "settings.json"
+	antigravitySeedFileLimit           = 4 << 20
+	antigravityAuthSourceFile          = ".linger-auth-source.sha256"
+	antigravityOAuthTokenFile          = "antigravity-oauth-token"                 //nolint:gosec // filename constant, not a credential
+	antigravityUnifiedOAuthTokenFile   = "antigravity-oauth-token-unified"         //nolint:gosec // filename constant, not a credential
+	antigravityUnifiedOAuthSessionFile = "antigravity-oauth-token-unified-session" //nolint:gosec // filename constant, not a credential
+	antigravitySettingsFile            = "settings.json"
 )
+
+var antigravityAuthFiles = []string{
+	antigravityOAuthTokenFile,
+	antigravityUnifiedOAuthTokenFile,
+	antigravityUnifiedOAuthSessionFile,
+}
 
 var antigravitySeedFiles = []string{
 	antigravityOAuthTokenFile,
+	antigravityUnifiedOAuthTokenFile,
+	antigravityUnifiedOAuthSessionFile,
 	antigravitySettingsFile,
 }
 
@@ -119,9 +129,13 @@ func PrepareAntigravityRuntimeHome(
 		}
 	}
 
-	tokenSource, err := readAntigravitySeedFile(sourceDir, antigravityOAuthTokenFile)
-	if err != nil {
-		return nil, err
+	authSources := make(map[string][]byte, len(antigravityAuthFiles))
+	for _, name := range antigravityAuthFiles {
+		data, err := readAntigravitySeedFile(sourceDir, name)
+		if err != nil {
+			return nil, err
+		}
+		authSources[name] = data
 	}
 	settingsSource, err := readAntigravitySeedFile(sourceDir, antigravitySettingsFile)
 	if err != nil {
@@ -140,7 +154,7 @@ func PrepareAntigravityRuntimeHome(
 		return nil
 	}
 
-	if err := reconcileAntigravityToken(homeRoot, appDataRel, tokenSource, retireOnce); err != nil {
+	if err := reconcileAntigravityAuthFiles(homeRoot, appDataRel, authSources, retireOnce); err != nil {
 		return nil, err
 	}
 	if err := reconcileAntigravitySettings(homeRoot, appDataRel, settingsSource, retireOnce); err != nil {
@@ -166,6 +180,21 @@ func AntigravityUserAppDataDir(environment map[string]string) string {
 		return ""
 	}
 	return filepath.Join(userHome, ".gemini", "antigravity-cli")
+}
+
+// AntigravityCredentialFiles returns the candidate file-based OAuth credential
+// paths under the user's Antigravity application data directory, or nil when
+// neither HOME nor USERPROFILE is set.
+func AntigravityCredentialFiles(environment map[string]string) []string {
+	appDataDir := AntigravityUserAppDataDir(environment)
+	if appDataDir == "" {
+		return nil
+	}
+	files := make([]string, 0, len(antigravityAuthFiles))
+	for _, name := range antigravityAuthFiles {
+		files = append(files, filepath.Join(appDataDir, name))
+	}
+	return files
 }
 
 // SeedAntigravityAppDataDir ensures appDataDir exists privately and copies any
@@ -270,21 +299,24 @@ func readAntigravitySeedFile(sourceDir, name string) ([]byte, error) {
 	return data, nil
 }
 
-func antigravityAuthSourceDigest(source []byte) string {
+func antigravityAuthSourcesDigest(sources map[string][]byte) string {
 	sum := sha256.New()
-	if source == nil {
-		_, _ = sum.Write([]byte("absent\x00"))
-	} else {
-		_, _ = sum.Write([]byte("present\x00"))
+	for _, name := range antigravityAuthFiles {
+		source := sources[name]
+		if source == nil {
+			_, _ = fmt.Fprintf(sum, "%s\x00absent\n", name)
+			continue
+		}
+		_, _ = fmt.Fprintf(sum, "%s\x00present\x00%d:", name, len(source))
 		_, _ = sum.Write(source)
+		_, _ = sum.Write([]byte{'\n'})
 	}
 	return hex.EncodeToString(sum.Sum(nil))
 }
 
-func reconcileAntigravityToken(homeRoot *os.Root, appDataRel string, source []byte, retireOnce func() error) error {
-	tokenRel := filepath.Join(appDataRel, antigravityOAuthTokenFile)
+func reconcileAntigravityAuthFiles(homeRoot *os.Root, appDataRel string, sources map[string][]byte, retireOnce func() error) error {
 	markerRel := filepath.Join(appDataRel, antigravityAuthSourceFile)
-	sourceDigest := antigravityAuthSourceDigest(source)
+	sourceDigest := antigravityAuthSourcesDigest(sources)
 
 	var previousMarker string
 	if markerInfo, err := homeRoot.Lstat(markerRel); err == nil {
@@ -297,46 +329,69 @@ func reconcileAntigravityToken(homeRoot *os.Root, appDataRel string, source []by
 		return err
 	}
 
-	destInfo, destErr := homeRoot.Lstat(tokenRel)
-	destExists := false
-	if destErr == nil {
-		destExists = true
-	} else if !errors.Is(destErr, os.ErrNotExist) {
-		return destErr
+	destInfos := make(map[string]os.FileInfo, len(antigravityAuthFiles))
+	validDests := make(map[string]bool, len(antigravityAuthFiles))
+	inSync := previousMarker == sourceDigest
+	mutatesFiles := false
+	for _, name := range antigravityAuthFiles {
+		rel := filepath.Join(appDataRel, name)
+		info, err := homeRoot.Lstat(rel)
+		if err == nil {
+			destInfos[name] = info
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		source := sources[name]
+		destExists := info != nil
+		if source == nil {
+			if destExists {
+				inSync = false
+				mutatesFiles = true
+			}
+			continue
+		}
+		// Keep the isolated token untouched when the user source digest matches so
+		// native OAuth refreshes survive and parked residents stay warm.
+		valid := destExists && info.Mode().IsRegular() && (info.Size() > 0 || len(source) == 0)
+		validDests[name] = valid
+		if !valid {
+			inSync = false
+			mutatesFiles = true
+		} else if previousMarker != sourceDigest {
+			mutatesFiles = true
+		}
 	}
 
-	if source == nil {
-		if !destExists && previousMarker == sourceDigest {
-			return nil
-		}
-		if destExists {
-			if err := retireOnce(); err != nil {
-				return err
-			}
-			if err := removeProjectionFile(homeRoot, tokenRel); err != nil {
-				return err
-			}
-		}
-		if previousMarker != sourceDigest {
-			if err := replaceProjectionFile(homeRoot, markerRel, []byte(sourceDigest)); err != nil {
-				return err
-			}
-		}
+	if inSync {
 		return nil
 	}
-
-	// Keep the isolated token untouched when the user source digest matches so
-	// native OAuth refreshes survive and parked residents stay warm.
-	if previousMarker == sourceDigest && destExists && destInfo.Mode().IsRegular() && (destInfo.Size() > 0 || len(source) == 0) {
-		return nil
+	if mutatesFiles {
+		if err := retireOnce(); err != nil {
+			return err
+		}
+		for _, name := range antigravityAuthFiles {
+			rel := filepath.Join(appDataRel, name)
+			source := sources[name]
+			if source == nil {
+				if destInfos[name] != nil {
+					if err := removeProjectionFile(homeRoot, rel); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if previousMarker == sourceDigest && validDests[name] {
+				continue
+			}
+			if err := replaceProjectionFile(homeRoot, rel, source); err != nil {
+				return err
+			}
+		}
 	}
-	if err := retireOnce(); err != nil {
-		return err
+	if previousMarker != sourceDigest {
+		return replaceProjectionFile(homeRoot, markerRel, []byte(sourceDigest))
 	}
-	if err := replaceProjectionFile(homeRoot, tokenRel, source); err != nil {
-		return err
-	}
-	return replaceProjectionFile(homeRoot, markerRel, []byte(sourceDigest))
+	return nil
 }
 
 func reconcileAntigravitySettings(homeRoot *os.Root, appDataRel string, source []byte, retireOnce func() error) error {

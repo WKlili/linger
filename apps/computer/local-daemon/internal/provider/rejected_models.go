@@ -3,6 +3,7 @@ package provider
 import (
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -31,20 +32,34 @@ type modelRejection struct {
 }
 
 // NewRejectedModels fingerprints each Runtime's login by the metadata of its
-// credential file, never its contents.
-func NewRejectedModels(credentialFiles map[string]string) *RejectedModels {
+// credential files, never their contents.
+func NewRejectedModels(credentialFiles map[string][]string) *RejectedModels {
 	return &RejectedModels{
 		now: time.Now,
 		fingerprint: func(runtimeType string) string {
-			path := credentialFiles[runtimeType]
-			if path == "" {
+			paths := credentialFiles[runtimeType]
+			if len(paths) == 0 {
 				return ""
 			}
-			info, err := os.Stat(path)
-			if err != nil {
+			parts := make([]string, 0, len(paths))
+			anyPresent := false
+			for _, path := range paths {
+				if path == "" {
+					parts = append(parts, "missing")
+					continue
+				}
+				info, err := os.Stat(path)
+				if err != nil {
+					parts = append(parts, "missing")
+					continue
+				}
+				anyPresent = true
+				parts = append(parts, fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano()))
+			}
+			if !anyPresent {
 				return ""
 			}
-			return fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
+			return strings.Join(parts, "|")
 		},
 		rejected: make(map[string]map[string]modelRejection),
 	}
