@@ -5,6 +5,7 @@ Scripts support existing build, generation, and verification entrypoints.
 ## Common Commands
 
 - `pnpm vitest run --no-file-parallelism scripts/<test-file>`: run one script test.
+- `node scripts/bump-localmodels-pin.mjs --version <version>`: bump all pinned `localmodels` release manifests, standalone stack scripts, installer hashes, and verification docs in one step (supports `--dry-run`, `--check`, `--base-url`, `--fixture-dir`, and `--skip-gates`).
 - `pnpm dev:windows`: start the host development stack on Windows, which has
   neither `sh` nor `make`. It runs the steps `pnpm dev` orchestrates.
 - `pnpm computer:release:windows`: build the Local Computer release a Windows

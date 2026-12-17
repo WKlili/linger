@@ -7,7 +7,10 @@ only its scripts and its marked section below. After updating `stack.sh` and
 `stack.ps1`, run `node scripts/sync-install-stack-pin.mjs --write` so
 `scripts/install/install.sh` and `scripts/install/install.ps1` keep matching
 release pins for standalone use outside a repository checkout (Desktop GitHub
-Releases do not attach those scripts).
+Releases do not attach those scripts). To bump every pinned `localmodels`
+manifest, launcher, installer hash, and verification doc to a published release
+in one command, run `node scripts/bump-localmodels-pin.mjs --version <version>`
+(use `--dry-run` to preview or `--check` to verify alignment).
 
 ## Your own API keys: `user.env`
 

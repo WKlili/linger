@@ -659,9 +659,13 @@ file and build. For one release:
    Visual C++ runtime the EDB zip leaves out, so run it there from an x64
    Native Tools Command Prompt for Visual Studio. The installer accepts only
    credential-free HTTPS URLs, so `URL` must be the HTTPS CDN.
-3. For a new PostgreSQL or localmodels release, update
-   `distribution/<target>.json`: `localmodelsTool` for the localmodels
-   release `scripts/installs/stack.sh` pins, and `nativeSources` holding that target's
+3. For a new localmodels release, run
+   `node scripts/bump-localmodels-pin.mjs --version <version>` (or `--dry-run`
+   first) to update `apps/desktop/distribution/<target>.json`,
+   `scripts/installs/stack.{sh,ps1}`, `scripts/install/install.{sh,ps1}`,
+   `scripts/installs/README.md`, and the `verify-linger` pin references
+   together and run the pin validation gates. For a new PostgreSQL release,
+   update `nativeSources` in `distribution/<target>.json` with that target's
    `postgres-<target>.json` object. `localmodelsTool.runtimeVersions` and
    `runtimeBaselines` copy that release's `release.json` fields of the same
    names: the Codex, Claude and Pi versions it installs, and the oldest of each
