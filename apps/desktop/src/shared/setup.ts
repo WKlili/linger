@@ -2,6 +2,7 @@
 // The setup window walks a new install through server, sign-in, connecting
 // this computer and the system permissions it needs.
 
+import type { DesktopSettings } from "./api.js";
 import {
   NVIDIA_DRIVER_DOWNLOAD_URL,
   NVIDIA_DRIVER_GUIDE_URL,
@@ -488,6 +489,7 @@ export interface SetupState {
   readonly enrolled: boolean;
   readonly displayName: string;
   readonly preventSleep: boolean;
+  readonly closedLid?: DesktopSettings["closedLid"];
   readonly openAtLogin: boolean;
   readonly folders: readonly SetupFolder[];
   readonly localServer: SetupLocalServer;

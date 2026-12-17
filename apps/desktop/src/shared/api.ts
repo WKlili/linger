@@ -42,6 +42,7 @@ export interface DesktopSettings {
   readonly serverUrl: string;
   readonly displayName: string;
   readonly preventSleep: boolean;
+  readonly closedLid?: "off" | "starting" | "active" | "failed";
 }
 
 // Signing in with the owner account of the Linger this app installed; the

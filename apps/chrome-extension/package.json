@@ -1,6 +1,6 @@
 {
   "name": "@linger/chrome-extension",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Linger Chrome extension for connecting your everyday Chrome to Linger Agents.",
   "private": true,
   "type": "module",

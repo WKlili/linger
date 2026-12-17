@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 // The desktop app's settings bridge (`window.lingerDesktop.settings`); absent
 // in a browser and missing `preventSleep` in desktop builds that predate it.
 export interface DesktopSettingsSnapshot {
   readonly preventSleep?: boolean;
+  readonly closedLid?: "off" | "starting" | "active" | "failed";
 }
 
 export interface DesktopSettingsApi {
@@ -14,7 +15,7 @@ export interface DesktopSettingsApi {
 
 const syncListenersByApi = new WeakMap<
   DesktopSettingsApi,
-  Set<(value: boolean) => void>
+  Set<(value: DesktopSettingsSnapshot) => void>
 >();
 
 function desktopSettingsApi(): DesktopSettingsApi | undefined {
@@ -24,20 +25,23 @@ function desktopSettingsApi(): DesktopSettingsApi | undefined {
         .lingerDesktop?.settings;
 }
 
-function notifyLocalListeners(api: DesktopSettingsApi, value: boolean) {
+function notifyLocalListeners(
+  api: DesktopSettingsApi,
+  value: DesktopSettingsSnapshot,
+) {
   const listeners = syncListenersByApi.get(api);
   if (!listeners) return;
   for (const listener of listeners) listener(value);
 }
 
 /**
- * Mirrors the desktop tray's Prevent Sleep setting and keeps every mounted
- * switch (tray, AccountMenu popover, General preferences, Computer detail)
- * synced in both directions.
+ * General, Phones and the tray share one desktop preference. A helper status
+ * event can arrive before the older settings write response.
  */
 export function useDesktopPreventSleep() {
   const [api] = useState(desktopSettingsApi);
-  const [preventSleep, setPreventSleep] = useState<boolean>();
+  const [settings, setSettings] = useState<DesktopSettingsSnapshot>();
+  const revision = useRef(0);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -45,10 +49,11 @@ export function useDesktopPreventSleep() {
     if (typeof api?.get !== "function" || typeof api.set !== "function") return;
     let active = true;
     let receivedUpdate = false;
-    const applyUpdate = (value: boolean) => {
+    const applyUpdate = (value: DesktopSettingsSnapshot) => {
       if (!active) return;
       receivedUpdate = true;
-      setPreventSleep(value);
+      revision.current++;
+      setSettings(value);
       setFailed(false);
     };
 
@@ -67,7 +72,7 @@ export function useDesktopPreventSleep() {
           !receivedUpdate &&
           typeof next?.preventSleep === "boolean"
         ) {
-          setPreventSleep(next.preventSleep);
+          setSettings(next);
         }
       })
       .catch(() => undefined);
@@ -76,7 +81,7 @@ export function useDesktopPreventSleep() {
       typeof api.onChange === "function"
         ? api.onChange((next) => {
             if (typeof next?.preventSleep === "boolean") {
-              applyUpdate(next.preventSleep);
+              applyUpdate(next);
             }
           })
         : undefined;
@@ -93,14 +98,17 @@ export function useDesktopPreventSleep() {
       if (typeof api?.set !== "function") return;
       setFailed(false);
       setSaving(true);
+      const before = revision.current;
       api
         .set({ preventSleep: next })
         .then((updated) => {
-          const resolved =
+          if (revision.current !== before) return;
+          notifyLocalListeners(
+            api,
             typeof updated?.preventSleep === "boolean"
-              ? updated.preventSleep
-              : next;
-          notifyLocalListeners(api, resolved);
+              ? updated
+              : { preventSleep: next },
+          );
         })
         .catch(() => setFailed(true))
         .finally(() => setSaving(false));
@@ -109,12 +117,13 @@ export function useDesktopPreventSleep() {
   );
 
   const available =
-    preventSleep !== undefined && typeof api?.set === "function";
+    settings?.preventSleep !== undefined && typeof api?.set === "function";
 
   return {
     available,
     failed,
-    preventSleep: preventSleep ?? false,
+    preventSleep: settings?.preventSleep ?? false,
+    closedLid: settings?.closedLid,
     saving,
     toggle,
   };

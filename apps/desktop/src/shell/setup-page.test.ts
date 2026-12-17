@@ -2144,6 +2144,18 @@ describe("setup page sign-in account", () => {
 });
 
 describe("setup page permissions", () => {
+  it("shows the lid result separately from the saved Keep online switch", async () => {
+    const current = { ...welcome(capable), preventSleep: true };
+    const { push } = await openPage(current, "welcome");
+    push({ ...current, closedLid: "active" });
+    expect($("sleep-hint").textContent).toContain("lid closed");
+    push({ ...current, closedLid: "failed" });
+    expect($("sleep-hint").textContent).toContain("Keep the lid open");
+    expect($("sleep").getAttribute("aria-checked")).toBe("true");
+    push({ ...current, preventSleep: false, closedLid: "failed" });
+    expect($("sleep-hint").textContent).toContain("restore power settings");
+  });
+
   it("names the menu bar on macOS and the system tray elsewhere", async () => {
     const permissions = () =>
       document.querySelector('[data-step="permissions"]')!.textContent!;
@@ -3158,6 +3170,9 @@ describe("setup page model picker", () => {
             other("ornith-coder:Q4_K_M", { sourceOrg: "ornith-ai" }),
             other("ling-lite:Q4_K_M"),
             other("tiny-1b:Q4_K_M", { sourceOrg: "someone" }),
+            other("minicpm5-15b-a2.5b:Q4_K_M", { sourceOrg: "bartowski" }),
+            other("ternary-bonsai-2.5-27b:PTQ1_0", { family: "qwen" }),
+            other("future-9b:Q4_K_M", { sourceOrg: "nvidia" }),
           ],
         }),
         platform: "darwin" as const,
@@ -3178,6 +3193,11 @@ describe("setup page model picker", () => {
       "ornith",
       "inclusionai",
       "default",
+      // The id names the publisher even when a re-quantizer hosts the weights.
+      "openbmb",
+      // A fine-tune keeps its publisher's mark over its base model's family.
+      "prismml",
+      "nvidia",
     ]);
     expect(icons.map((icon) => icon.dataset.fullBleed)).toEqual([
       "true",
@@ -3186,6 +3206,9 @@ describe("setup page model picker", () => {
       "false",
       "true",
       "true",
+      "false",
+      "false",
+      "false",
       "false",
     ]);
     expect(icons[3]!.querySelector("img")).toBeNull();

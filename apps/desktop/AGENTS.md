@@ -98,6 +98,36 @@ Gateway and runs Agents. The daemon exits with the app.
   DesktopIpc). `status.ts`, `tray-menu.ts` and `tray-icon.ts` hold the pure
   status summary, tray menu and tray icons, drawn from the logo PNGs in
   `resources/tray/` with a status badge.
+- `src/main/power-guard.ts`: Keep Online uses the saved `preventSleep`
+  preference (off by default) on AC and battery, including after a restart.
+  A `prevent-app-suspension` request lets the screen sleep and lock normally.
+  Only the explicit preference requests closed-lid operation. A helper
+  acknowledges the request with a byte and holds it until stdin closes,
+  including when Electron crashes. The tray, setup and Settings report a
+  failed request separately from the saved switch. A locked desktop still
+  requires the user to unlock it for desktop control.
+  - macOS runs the shell's signed `LingerWindowShare.app` in headless
+    `--keep-online` mode. It refreshes the shared IOKit flag across power and
+    display changes without capture, elevation or persistent settings.
+    Wake and AC/battery events prompt an immediate refresh through stdin.
+    A nonempty per-user lock file marks an outstanding claim. A separate
+    `.change` lock serializes startup and release so a concurrent recovery
+    can retry a failed release. The last holder releases the claim, preserving
+    docked operation. If Desktop cancels startup before acknowledgement,
+    the helper recovers abandoned claims and releases any pending hold.
+    Termination signals wake the input loop through a separate pipe so
+    repeated signals cannot close a reused lock descriptor. Failed releases
+    and startup with the switch off run `--restore-power`.
+  - Windows runs the shell's bundled `linger-computer-daemon.exe --keep-online`
+    to save, set and verify the active plan's AC and battery lid actions and
+    idle sleep timeouts. The last holder restores the saved values. Desktop
+    retries interrupted restoration with `--restore-power` after failures
+    and at startup with the switch off. The helper listens for plan changes
+    and session end even without an Electron window. See `apps/computer/AGENTS.md`.
+  - Linux runs `systemd-inhibit` or `elogind-inhibit` with blocking
+    `handle-lid-switch` and `sleep` locks. It leaves screen locking and
+    display timers alone. Missing tools or denied locks leave only the
+    Electron request active.
 - `src/main/config.ts`: the desktop settings, `<userData>/config.json`. A
   leading UTF-8 byte order mark (Windows PowerShell writes one) is skipped.
   Only a missing file means a new computer: one that exists but cannot be
@@ -1002,8 +1032,9 @@ Gateway and runs Agents. The daemon exits with the app.
 - `src/preload/index.ts`: the only SPA API, `window.lingerDesktop`. Its
   `update` reads the Updater's state (without the release page URL) and runs
   the tray's install and check, for the SPA's account menu; `settings` exposes
-  `preventSleep` (`get`, `set`, `onChange`) so Settings › Computers mirrors and
-  stays in sync with the tray's Prevent Sleep toggle; `driverUpdate`
+  `preventSleep` (`get`, `set`, `onChange`) and the optional read-only
+  `closedLid` status so Settings › General and a local host's Settings › Phones
+  mirror the tray's Keep Online toggle. `driverUpdate`
   (`src/main/driver-updater.ts`, `src/main/windows-driver-platform.ts`) detects
   and launches NVIDIA App / GeForce Experience on Windows, opens the allowlisted
   NVIDIA download/guide URLs, and on Windows x64 runs verified one-click GeForce

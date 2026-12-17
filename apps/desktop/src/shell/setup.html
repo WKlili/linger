@@ -5080,7 +5080,7 @@
             ></span>
             <div class="text">
               <strong data-t="preventSleep"></strong
-              ><span class="sub" data-t="preventSleepHint"></span>
+              ><span class="sub" id="sleep-hint"></span>
             </div>
             <button
               class="switch"
@@ -5137,9 +5137,9 @@
         '<svg viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.6 9.6 3.6" fill="none" stroke="#fff" stroke-width="1.8"/></svg>';
       // Each model's mark, as on the app's Local models page
       // (apps/web/src/features/local-models/local-model-brand-icon.tsx,
-      // resolveModelBrand): the maker's logo for its family, else the
-      // publisher's for its Hugging Face organization or id prefix, else a
-      // plain layered mark. The logos are that page's own files, served here
+      // resolveModelBrand): the publisher's logo for its id prefix, else the
+      // maker's for its family, else the publisher's for its Hugging Face
+      // organization, else a plain layered mark. The logos are that page's own files, served here
       // at model-logo/<file> (src/main/model-logos.ts). A full-bleed logo
       // fills its tile; the rest sit small on a neutral one.
       const logo = (id, file, fullBleed = false) => ({ id, file, fullBleed });
@@ -5161,16 +5161,33 @@
         "thinkingmachines.png",
         true,
       );
+      const LOYAL_AI_LOGO = logo("loyalai", "loyalai.webp", true);
       const PUBLISHER_LOGOS = {
+        conwayresearch: LOYAL_AI_LOGO,
         inclusionai: logo("inclusionai", "inclusionai.png", true),
+        liquidai: logo("liquidai", "liquidai.webp"),
+        loyalai: LOYAL_AI_LOGO,
+        nanbeige: logo("nanbeige", "nanbeige.webp", true),
+        nvidia: logo("nvidia", "nvidia.webp"),
+        openbmb: logo("openbmb", "openbmb.webp"),
         "ornith-ai": logo("ornith", "ornith.png", true),
+        "prism-ml": logo("prismml", "prismml.webp"),
         thinkingmachines: THINKING_MACHINES_LOGO,
+        ukisai: logo("ukisai", "ukisai.webp", true),
         xhtoken: logo("xhtoken", "xhtoken.png"),
       };
       const ID_PREFIX_LOGOS = [
         ["ornith-", PUBLISHER_LOGOS["ornith-ai"]],
         ["spark-", PUBLISHER_LOGOS.xhtoken],
         ["ling-", PUBLISHER_LOGOS.inclusionai],
+        ["minicpm", PUBLISHER_LOGOS.openbmb],
+        ["nanbeige", PUBLISHER_LOGOS.nanbeige],
+        ["nemotron-", PUBLISHER_LOGOS.nvidia],
+        ["lfm", PUBLISHER_LOGOS.liquidai],
+        ["ternary-bonsai-", PUBLISHER_LOGOS["prism-ml"]],
+        ["underdog-", LOYAL_AI_LOGO],
+        ["swift-qwen", PUBLISHER_LOGOS.ukisai],
+        ["qwen", FAMILY_LOGOS.qwen],
       ];
       const DEFAULT_MODEL_MARK =
         '<svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3.25 16.5 7 10 10.75 3.5 7 10 3.25Z" fill="currentColor" fill-opacity=".09" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/><path d="M3.5 10.5 10 14.25l6.5-3.75M3.5 13.75 10 17.5l6.5-3.75" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" stroke-opacity=".75"/></svg>';
@@ -5178,6 +5195,11 @@
         if (!option) return undefined;
         // `featured` is set only for Inkling 2 Mini (setup-models.ts).
         if (option.featured) return THINKING_MACHINES_LOGO;
+        const id = String(option.library ?? "")
+          .split(":")[0]
+          .toLowerCase();
+        const byId = ID_PREFIX_LOGOS.find(([prefix]) => id.startsWith(prefix));
+        if (byId) return byId[1];
         if (option.family && option.family !== "other") {
           return Object.hasOwn(FAMILY_LOGOS, option.family)
             ? FAMILY_LOGOS[option.family]
@@ -5189,10 +5211,7 @@
         ) {
           return PUBLISHER_LOGOS[option.sourceOrg];
         }
-        const id = String(option.library ?? "")
-          .split(":")[0]
-          .toLowerCase();
-        return ID_PREFIX_LOGOS.find(([prefix]) => id.startsWith(prefix))?.[1];
+        return undefined;
       };
       // The tile's brand (`data-brand`, "default" without a logo) and mark.
       const modelBrand = (option) => {
@@ -9388,6 +9407,17 @@
         $("connect").textContent = t(state.enrolled ? "continue" : "connect");
 
         $("sleep").setAttribute("aria-checked", String(state.preventSleep));
+        $("sleep-hint").textContent = t(
+          state.closedLid === "failed"
+            ? state.preventSleep
+              ? "closedLidFailed"
+              : "powerRestoreFailed"
+            : state.closedLid === "starting"
+              ? "closedLidStarting"
+              : state.closedLid
+                ? "closedLidHint"
+                : "preventSleepHint",
+        );
         $("login").setAttribute("aria-checked", String(state.openAtLogin));
         for (const [id, text] of Object.entries(PERMISSIONS)) {
           const status = state.permissions?.[id] ?? "unknown";

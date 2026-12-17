@@ -95,7 +95,11 @@ import { EventBus, ModuleHost, type Module } from "./modules.js";
 import { parseServerUrl } from "./navigation.js";
 import { retainNotification } from "./notification-lifecycle.js";
 import { openWithXdg } from "./open-url.js";
-import { PowerGuardModule, type PowerApi } from "./power-guard.js";
+import {
+  closedLidHelper,
+  PowerGuardModule,
+  type PowerApi,
+} from "./power-guard.js";
 import { ReleaseOrchestratorModule } from "./release-orchestrator.js";
 import { SetupWindowModule } from "./setup-window.js";
 import { loginShellEnvironment, withLoginShell } from "./shell-env.js";
@@ -1256,14 +1260,13 @@ function daemonExecutable(): string {
       : "linger-computer-daemon";
   if (process.env.LINGER_COMPUTER_DAEMON)
     return path.resolve(process.env.LINGER_COMPUTER_DAEMON);
+  return path.join(shellComputerDirectory(), name);
+}
+
+function shellComputerDirectory(): string {
   return app.isPackaged
-    ? path.join(process.resourcesPath, "computer", name)
-    : path.join(
-        here,
-        "../computer",
-        `${process.platform}-${process.arch}`,
-        name,
-      );
+    ? path.join(process.resourcesPath, "computer")
+    : path.join(here, "../computer", `${process.platform}-${process.arch}`);
 }
 
 // Shell-bundled computer tools (CuaDriver.app, Playwright, QuickJS). Kept in
@@ -1297,15 +1300,31 @@ function isLoopbackOrigin(origin: string): boolean {
 
 function electronPower(): PowerApi {
   return {
+    closedLidHelper: closedLidHelper(
+      process.platform,
+      shellComputerDirectory(),
+    ),
     block: () => powerSaveBlocker.start("prevent-app-suspension"),
     unblock: (id) => powerSaveBlocker.stop(id),
     onPowerEvent: (listener) => {
       const suspend = (): void => listener("suspend");
       const resume = (): void => listener("resume");
+      const ac = (): void => listener("on-ac");
+      const battery = (): void => listener("on-battery");
+      const lock = (): void => listener("lock-screen");
+      const unlock = (): void => listener("unlock-screen");
       powerMonitor.on("suspend", suspend);
+      powerMonitor.on("on-ac", ac);
+      powerMonitor.on("on-battery", battery);
+      powerMonitor.on("lock-screen", lock);
+      powerMonitor.on("unlock-screen", unlock);
       powerMonitor.on("resume", resume);
       return () => {
         powerMonitor.off("suspend", suspend);
+        powerMonitor.off("on-ac", ac);
+        powerMonitor.off("on-battery", battery);
+        powerMonitor.off("lock-screen", lock);
+        powerMonitor.off("unlock-screen", unlock);
         powerMonitor.off("resume", resume);
       };
     },

@@ -5,6 +5,8 @@ import CoreGraphics
 import CoreMedia
 import Darwin
 import Foundation
+import IOKit.ps
+import IOKit.pwr_mgt
 import QuartzCore
 import ScreenCaptureKit
 
@@ -1236,9 +1238,153 @@ private func runMacCGQueryDaemon() {
 }
 // END LINGER_MAC_CG_QUERY
 
+// powerd uses the same clamshell flag in docked mode. Clearing it there can
+// put a working external display to sleep as soon as Linger quits.
+private func runningDocked() -> Bool {
+    guard let sources = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+          IOPSGetProvidingPowerSourceType(sources)?.takeUnretainedValue() as String? == kIOPSACPowerValue
+    else { return false }
+    var count: UInt32 = 0
+    guard CGGetOnlineDisplayList(0, nil, &count) == .success else { return false }
+    var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+    guard CGGetOnlineDisplayList(count, &displays, &count) == .success else { return false }
+    return displays.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) == 0 }
+}
+
+// This mode runs without NSApplication or a capture session. The pipe belongs
+// to Electron, so even a crashed parent releases its claim by closing stdin.
+private func holdClosedLid(restoreOnly: Bool) -> Int32 {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent("com.heylinger.closed-lid.lock").path
+    if restoreOnly && access(path, F_OK) != 0 && errno == ENOENT { return EX_OK }
+    let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+    guard root != 0 else { return EX_UNAVAILABLE }
+    defer { IOObjectRelease(root) }
+    guard let lid = IORegistryEntryCreateCFProperty(root, kAppleClamshellStateKey as CFString, nil, 0)
+    else { return EX_OK } // A Mac without a lid needs only the idle assertion.
+
+    _ = lid.takeRetainedValue()
+    let connection = IOPMFindPowerManagement(kIOMainPortDefault)
+    guard connection != 0 else { return EX_UNAVAILABLE }
+    defer { IOServiceClose(connection) }
+    func setHold(_ enabled: Bool) -> Bool {
+        var input: UInt64 = enabled ? 1 : 0
+        let status = IOConnectCallScalarMethod(connection, UInt32(kPMSetClamshellSleepState),
+                                                &input, 1, nil, nil)
+        if status != KERN_SUCCESS { fputs("clamshell request failed (\(status))\n", stderr) }
+        return status == KERN_SUCCESS
+    }
+    return runLidHold(path: path, restoreOnly: restoreOnly, docked: runningDocked, setHold: setHold)
+}
+
+// The shared flag outlives a killed helper. A nonempty lock file identifies
+// an outstanding Linger claim. Never clear it under another live holder.
+private func runLidHold(path: String, restoreOnly: Bool, docked: () -> Bool, setHold: (Bool) -> Bool) -> Int32 {
+    let lock = open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+    guard lock >= 0 else { return EX_OSERR }
+    defer { close(lock) }
+    var info = stat()
+    guard fstat(lock, &info) == 0, info.st_uid == getuid(), info.st_nlink == 1,
+          info.st_mode & S_IFMT == S_IFREG else { return EX_OSERR }
+
+    // Serialize first claims and releases. Only a live holder can then block recovery.
+    func withChangeLock(_ operation: () -> Int32) -> Int32 {
+        let gate = open(path + ".change", O_CREAT | O_RDWR | O_NOFOLLOW | O_EXLOCK, 0o600)
+        guard gate >= 0 else { return EX_OSERR }
+        defer { close(gate) }
+        return operation()
+    }
+
+    func release() -> Int32 {
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
+            return errno == EWOULDBLOCK ? EX_OK : EX_OSERR
+        }
+        defer { _ = flock(lock, LOCK_UN) }
+        guard fstat(lock, &info) == 0 else { return EX_OSERR }
+        if info.st_size == 0 { return EX_OK }
+        if !docked() && !setHold(false) { return EX_IOERR }
+        return ftruncate(lock, 0) == 0 ? EX_OK : EX_OSERR
+    }
+    if restoreOnly { return withChangeLock(release) }
+
+    // Closing stdin from a signal handler lets the next signal close a reused lock fd.
+    enum Stop { static var writer: Int32 = -1 }
+    var wake = [Int32](repeating: -1, count: 2)
+    guard Darwin.pipe(&wake) == 0 else { return EX_OSERR }
+    defer { close(wake[1]); close(wake[0]) }
+    guard fcntl(wake[1], F_SETFL, O_NONBLOCK) == 0 else { return EX_OSERR }
+    Stop.writer = wake[1]
+    let signals = [SIGTERM, SIGINT, SIGHUP]
+    for sig in signals {
+        signal(sig) { _ in
+            let saved = errno
+            var byte: UInt8 = 1
+            _ = Darwin.write(Stop.writer, &byte, 1)
+            errno = saved
+        }
+    }
+    defer { for sig in signals { signal(sig, SIG_IGN) } }
+    var inputs = [STDIN_FILENO, wake[0]].map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
+    func waitForInput(_ timeout: Int32) -> Int32 {
+        var count: Int32
+        repeat { count = poll(&inputs, 2, timeout) } while count < 0 && errno == EINTR
+        return count
+    }
+    var acquired = false
+    let status = withChangeLock {
+        // A cancellation while waiting for the gate must still recover an older claim.
+        let initial = waitForInput(0)
+        guard initial >= 0 else { return EX_OSERR }
+        if initial > 0 { return release() }
+        guard flock(lock, LOCK_SH) == 0, fstat(lock, &info) == 0 else { return EX_OSERR }
+        // Mark before IOKit so a crash is recoverable. Never erase an older claim.
+        let fresh = info.st_size == 0
+        if fresh && ftruncate(lock, 1) != 0 { return EX_OSERR }
+        guard setHold(true) else {
+            if fresh && ftruncate(lock, 0) != 0 { return EX_OSERR }
+            return EX_UNAVAILABLE
+        }
+        acquired = true
+        return EX_OK
+    }
+    guard acquired else { return status }
+    signal(SIGPIPE, SIG_IGN)
+    var result = EX_OK
+    // Reassert immediately on power-source changes and wake. Keep the timer
+    // for display transitions and delayed powerd updates without an event.
+    var refresh = [UInt8](repeating: 0, count: 64)
+    var acknowledged = false
+    while true {
+        let event = waitForInput(acknowledged ? 1000 : 0)
+        if event < 0 { result = EX_OSERR; break }
+        if inputs[1].revents != 0 { break }
+        if event > 0 {
+            let count = read(STDIN_FILENO, &refresh, refresh.count)
+            if count < 0 && errno == EINTR { continue }
+            if count < 0 { result = EX_IOERR; break }
+            if count == 0 { break }
+        }
+        if !acknowledged {
+            // A signal or EOF during IOKit acquisition must not report an active hold.
+            try? FileHandle.standardOutput.write(contentsOf: Data([1]))
+            acknowledged = true
+            continue
+        }
+        if !setHold(true) {
+            result = EX_UNAVAILABLE
+            break
+        }
+    }
+    guard flock(lock, LOCK_UN) == 0 else { return EX_OSERR }
+    let released = withChangeLock(release)
+    return released == EX_OK ? result : released
+}
+
 @main
 enum LingerWindowShareMain {
     static func main() {
+        if let mode = CommandLine.arguments.dropFirst().first, mode == "--keep-online" || mode == "--restore-power" {
+            exit(holdClosedLid(restoreOnly: mode == "--restore-power"))
+        }
         if CommandLine.arguments.dropFirst().contains("--query-daemon") {
             signal(SIGPIPE, SIG_IGN)
             _ = CGMainDisplayID()

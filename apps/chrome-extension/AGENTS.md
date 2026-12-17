@@ -9,8 +9,13 @@
   runtime frameworks. Keep output as clean, auditable ES modules compiled by
   TypeScript (`tsc -p tsconfig.build.json`) into `dist/`.
 - Keep the manifest permissions minimal (`debugger`, `tabs`, `tabGroups`,
-  `storage`, `alarms`, `nativeMessaging`). Do not add `<all_urls>` or broad
-  host permissions unless a verified browser capability strictly requires them.
+  `storage`, `alarms`, `nativeMessaging`) and keep `optional_host_permissions`
+  strictly limited to `["file:///*"]`. Chromium only renders the opt-in
+  "Allow access to file URLs" toggle on Chrome Web Store installs when the
+  manifest declares a `file:` pattern (setting `wants_file_access`), and
+  `chrome.debugger` requires that toggle for `DOM.setFileInputFiles`. Do not
+  add `host_permissions`, `<all_urls>`, or `http(s)` host patterns unless a
+  verified browser capability strictly requires them.
 - Never persist long-lived bearer secrets in URLs or allow unverified pages to
   display an approval prompt. Every pairing request and session ticket must be
   verified with the Local Computer Daemon through Native Messaging.
