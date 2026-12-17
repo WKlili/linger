@@ -527,13 +527,13 @@ func (p *HeadlessPool) searchSingleEngine(ctx context.Context, engine string, re
 	}
 	release, err := p.acquireSearch(ctx)
 	if err != nil {
-		return SearchResponse{}, err
+		return SearchResponse{}, fmt.Errorf("%w: %w", errLocalQueueWait, err)
 	}
 	defer release()
 
 	inst, err := p.ensureBrowser(ctx)
 	if err != nil {
-		return SearchResponse{}, err
+		return SearchResponse{}, fmt.Errorf("%w: %w", errLocalQueueWait, err)
 	}
 	// Apply the per-engine timeout only after a searchSem slot is acquired and
 	// Chromium is running, so queued engines and cold startups do not exhaust an
