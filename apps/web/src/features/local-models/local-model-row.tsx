@@ -391,8 +391,8 @@ export function ModelRow({
     !selectedForAgents &&
     (status === "loaded" || status === "idle") &&
     Boolean(handlers.onUseForAgents);
-  // Agents use only the selected model when Use is offered, and Use loads a
-  // stopped model when they need it, so Start would only repeat it.
+  // Use loads a stopped model when it is needed, so Start beside it would
+  // only repeat it.
   const action = showsSwitchButton && status === "idle" ? null : statusAction;
   // Keep metadata pills on the second header row when a secondary CTA shares
   // the action bar, so the model title keeps room on dual-engine hosts.

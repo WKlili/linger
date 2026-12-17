@@ -1567,7 +1567,10 @@ function Library({
     void desktopDriver?.api.clearInstallState?.().catch(() => undefined);
   }
 
+  // A direct-Pi Computer's Agents name their models themselves, so its
+  // recorded runtime_model says nothing about which model they use.
   const isModelSelected = (entry: ModelEntry) =>
+    status?.direct_pi !== true &&
     status?.mode === "local" &&
     (entry.status === "loaded" || entry.status === "idle") &&
     Boolean(
@@ -1576,13 +1579,14 @@ function Library({
         entry.model.id === status.runtime_model),
     );
 
-  // A Computer with direct Pi assigns models per Agent in Runtime settings; a
-  // whole-Computer switch is only for older Computers without it.
+  // A direct-Pi Computer in local mode assigns models per Agent in Runtime
+  // settings; Use stays where it switches the Computer back from BYOK or a
+  // subscription, and on older Computers whose Agents follow one model.
   const canUseModelForAgents = (entry: ModelEntry) =>
     !offline &&
     !readOnly &&
     Boolean(status) &&
-    status?.direct_pi !== true &&
+    (status?.direct_pi !== true || status.mode !== "local") &&
     (entry.status === "loaded" ||
       (entry.status === "idle" && entry.model.fit !== "none")) &&
     !isModelSelected(entry);

@@ -2855,7 +2855,7 @@ describe("Model source", () => {
     );
   });
 
-  function sourceSwitchFixture(directPi: boolean) {
+  function sourceSwitchFixture(directPi: boolean, mode: "byok" | "local") {
     const small = localModel({
       id: "spark-4b:Q4_K_M",
       memory_bytes: gb(4),
@@ -2880,41 +2880,26 @@ describe("Model source", () => {
     withSource(fixture, {
       ...byokStatus,
       ...(directPi ? { direct_pi: true } : {}),
-      mode: "byok",
+      mode,
       runtime: "pi",
-      runtime_model: "localmodels-byok/vendor/model",
+      // In local mode the Computer still records the stopped Qwen, which no
+      // Agent uses.
+      runtime_model:
+        mode === "local" ? standby.pi_model : "localmodels-byok/vendor/model",
     });
     return fixture;
   }
 
-  it("offers only Start/Stop on a direct-Pi Computer, whose Agents pick models in Runtime settings", async () => {
-    await renderPage(sourceSwitchFixture(true));
-
-    fireEvent.click(await screen.findByRole("tab", { name: "Local model" }));
+  // A Computer in BYOK mode opens on the BYOK tab.
+  async function openLocalModels(fixture: Fixture, mode: "byok" | "local") {
+    await renderPage(fixture);
+    if (mode === "byok") {
+      fireEvent.click(await screen.findByRole("tab", { name: "Local model" }));
+    }
     await findModels();
+  }
 
-    expect(
-      within(card("Spark 4B")).queryByRole("button", { name: /^Use /u }),
-    ).toBeNull();
-    expect(
-      within(card("Spark 4B")).getByRole("button", { name: "Stop Spark 4B" }),
-    ).toBeVisible();
-    expect(
-      within(card("Qwen3.8 27B")).queryByRole("button", { name: /^Use /u }),
-    ).toBeNull();
-    expect(
-      within(card("Qwen3.8 27B")).getByRole("button", {
-        name: "Start Qwen3.8 27B",
-      }),
-    ).toBeVisible();
-  });
-
-  it("offers Use in place of Start on an older Computer without direct Pi when BYOK is active", async () => {
-    await renderPage(sourceSwitchFixture(false));
-
-    fireEvent.click(await screen.findByRole("tab", { name: "Local model" }));
-    await findModels();
-
+  function expectUseInPlaceOfStart() {
     expect(
       within(card("Spark 4B")).getByRole("button", {
         name: "Use Spark 4B",
@@ -2934,6 +2919,42 @@ describe("Model source", () => {
         name: "Start Qwen3.8 27B",
       }),
     ).toBeNull();
+  }
+
+  it("offers only Start/Stop on a direct-Pi Computer in local mode, whose Agents pick models in Runtime settings", async () => {
+    await openLocalModels(sourceSwitchFixture(true, "local"), "local");
+
+    expect(
+      within(card("Spark 4B")).queryByRole("button", { name: /^Use /u }),
+    ).toBeNull();
+    expect(
+      within(card("Spark 4B")).getByRole("button", { name: "Stop Spark 4B" }),
+    ).toBeVisible();
+    expect(
+      within(card("Qwen3.8 27B")).queryByRole("button", { name: /^Use /u }),
+    ).toBeNull();
+    // The recorded runtime_model is not an Agent using Qwen, so it starts
+    // rather than resumes.
+    expect(
+      within(card("Qwen3.8 27B")).getByRole("button", {
+        name: "Start Qwen3.8 27B",
+      }),
+    ).toBeVisible();
+    expect(
+      within(card("Qwen3.8 27B")).queryByRole("button", {
+        name: "Resume Qwen3.8 27B",
+      }),
+    ).toBeNull();
+  });
+
+  it("offers Use in place of Start on a direct-Pi Computer in BYOK mode, so it can return to local models", async () => {
+    await openLocalModels(sourceSwitchFixture(true, "byok"), "byok");
+    expectUseInPlaceOfStart();
+  });
+
+  it("offers Use in place of Start on an older Computer without direct Pi when BYOK is active", async () => {
+    await openLocalModels(sourceSwitchFixture(false, "byok"), "byok");
+    expectUseInPlaceOfStart();
   });
 
   it("hides Recheck memory and Switch when read-only or offline while keeping one status notice", async () => {
@@ -5791,7 +5812,9 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     );
     cleanup();
 
-    // 3. Subscription user explicitly loading an idle local model prewarms Pi once with "local".
+    // 3. Subscription user explicitly loading a local model prewarms Pi once
+    //    with "local". Use replaces Start outside local mode, so the load here
+    //    is a Retry after a failed start.
     const loadPrewarm = vi.fn(async () => {});
     installDesktopBridge({
       computerId: "computer-mac",
@@ -5801,9 +5824,10 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       fit: "unified",
       id: "ready-local:Q4",
       memory_bytes: gb(6),
+      error: { code: "ENGINE_START_FAILED" },
       name: "Ready Local 8B",
       pool: "unified",
-      state: "idle",
+      state: "failed",
     });
     const loadFixture = setup([
       macView({
@@ -5811,13 +5835,12 @@ describe("Featured Inkling 2 Mini spotlight", () => {
         pools: [memoryPool("unified", 16)],
       }),
     ]);
-    // Start shows on a direct-Pi Computer; an older one offers Use instead.
     withSourceMode(loadFixture, "subscription", true);
     await renderPage(loadFixture);
     await findModels();
     expect(loadPrewarm).not.toHaveBeenCalled();
     fireEvent.click(
-      screen.getByRole("button", { name: "Start Ready Local 8B" }),
+      screen.getByRole("button", { name: "Retry Ready Local 8B" }),
     );
     await waitFor(() =>
       expect(loadPrewarm).toHaveBeenCalledExactlyOnceWith("local"),

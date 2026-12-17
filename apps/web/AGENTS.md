@@ -166,11 +166,14 @@ tool completions and the next call, until a narrative beat or Run stop.
   memory or unified memory is constrained), keeps memory in each model row and
   `Details` rather than a page-level summary, offers a header `Recheck memory`
   button (`POST .../local-models`), offers the per-row `Use` action that
-  switches the whole Computer's local model only when `status.direct_pi` is
-  not true (older Daemons, whose Agents follow that one model; there `Use`
-  replaces `Start` on a stopped model and the Agents' model offers no `Use`),
-  while direct-Pi Computers assign models per Agent in Runtime settings and
-  their rows keep only `Start` / `Resume` / `Stop`, enables cross-mode per-agent
+  switches the whole Computer's model source to that local model on older
+  Daemons without `status.direct_pi` (whose Agents follow that one model) and
+  on direct-Pi Computers outside local mode (the way back from BYOK or a
+  subscription); `Use` replaces `Start` on a stopped model and the Agents'
+  model offers no `Use`. A direct-Pi Computer in local mode assigns models per
+  Agent in Runtime settings, so its rows keep only `Start` / `Resume` /
+  `Stop`, and its recorded `runtime_model` never marks a model as the Agents'
+  (only Agents' own models do). The page enables cross-mode per-agent
   assignment when `status.direct_pi` is true, marks downloaded unloaded local
   models with a `Standby` badge in Pi model pickers, pins Thinking Machines'
   Inkling 2 Mini in a `Featured` section of its own
@@ -217,8 +220,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `Show API address` (a loaded model) on the left and Remove or Discard as
   danger text on the right, inset like the header. The page resolves Sponsor-owned Agent
   eligibility and `Pi` runtime switch payloads in
-  `local-model-agents.ts` (`Use` on an idle model of a Computer without direct
-  Pi opening `Make room` when
+  `local-model-agents.ts` (`Use` on an idle model opening `Make room` when
   memory is full and switching the model source once loaded, and `Make room`
   automatic Agent handoff once the replacement model loads when `Pi` is ready;
   rows offer no per-Agent `Use with` or `Open chat`), and maps every code and enum
